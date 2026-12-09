@@ -101,9 +101,7 @@ void SyncEngine::syncAccount(const QString &accountId) {
                                     || !m_db->syncCursor(accountId, "gmail_history_id").isEmpty()
                                     || !m_db->syncCursor(accountId, "imap_last_uid").isEmpty());
 
-    auto locker = std::make_shared<QEventLoopLocker>();
-    auto finish = [this, accountId, hadCursor, locker](const SyncSummary &sum) {
-        Q_UNUSED(locker);
+    auto finish = [this, accountId, hadCursor](const SyncSummary &sum) {
         m_syncingAccounts.remove(accountId);
         if (m_db) {
             if (sum.ok) {
@@ -139,9 +137,7 @@ void SyncEngine::syncMailbox(const QString &accountId, const QString &remoteMail
         return;
 
     m_syncingMailboxes.insert(key);
-    auto locker = std::make_shared<QEventLoopLocker>();
-    p->syncMailbox(remoteMailboxId, [this, accountId, key, locker](const SyncSummary &sum) {
-        Q_UNUSED(locker);
+    p->syncMailbox(remoteMailboxId, [this, accountId, key](const SyncSummary &sum) {
         m_syncingMailboxes.remove(key);
         if (!sum.ok && sum.authError)
             emit accountAuthRequired(accountId, sum.errorText);
