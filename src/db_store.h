@@ -1,5 +1,7 @@
 #pragma once
 
+#include "calendar_types.h"
+#include "contact_types.h"
 #include "mail_types.h"
 
 #include <QRecursiveMutex>
@@ -86,8 +88,35 @@ public:
     QString setting(const QString &key, const QString &defaultValue = {}) const;
     bool setSetting(const QString &key, const QString &value);
 
-    // Contacts / Correspondents autocomplete (Phase 1 past correspondents + identities)
+    // Contacts / Correspondents autocomplete (Phase 1 past correspondents + identities + synced contacts)
     QList<CorrespondentRecord> searchCorrespondents(const QString &query, int limit = 15) const;
+
+    // Calendars & Events
+    bool upsertCalendars(const QString &accountId, const QList<CalendarRecord> &calendars, bool pruneMissing = true);
+    QList<CalendarRecord> calendars(const QString &accountId = {}) const;
+    CalendarRecord calendar(const QString &calendarId) const;
+    bool setCalendarVisible(const QString &calendarId, bool visible);
+
+    bool upsertCalendarEvents(const QString &accountId, const QString &calendarId,
+                              const QList<CalendarEventRecord> &events, bool pruneMissing = false);
+    QList<CalendarEventRecord> calendarEvents(const QString &accountId = {}, const QString &calendarId = {}) const;
+    QList<CalendarEventRecord> calendarEventsInRange(qint64 rangeStartMs, qint64 rangeEndMs,
+                                                     bool onlyVisibleCalendars = true) const;
+    CalendarEventRecord calendarEvent(const QString &eventId) const;
+    CalendarEventRecord calendarEventByUid(const QString &uid) const;
+    bool deleteCalendarEvent(const QString &eventId);
+
+    // Address Books & Contacts
+    bool upsertAddressBooks(const QString &accountId, const QList<AddressBookRecord> &books, bool pruneMissing = true);
+    QList<AddressBookRecord> addressBooks(const QString &accountId = {}) const;
+    AddressBookRecord addressBook(const QString &bookId) const;
+    int addressBookContactCount(const QString &bookId) const;
+
+    bool upsertContacts(const QString &accountId, const QString &bookId,
+                        const QList<ContactRecord> &contacts, bool pruneMissing = false);
+    QList<ContactRecord> contacts(const QString &addressBookId = {}, const QString &searchQuery = {}) const;
+    ContactRecord contact(const QString &contactId) const;
+    bool deleteContact(const QString &contactId);
 
     static QString makeFtsQuery(const QString &raw);
     static QString emailListToJson(const QList<EmailAddress> &list);

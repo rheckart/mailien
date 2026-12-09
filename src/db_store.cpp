@@ -56,6 +56,176 @@ QString emailListToPlain(const QList<EmailAddress> &list) {
     return parts.join(", ");
 }
 
+QString attendeesToJson(const QList<EventAttendee> &list) {
+    QJsonArray arr;
+    for (const auto &a : list) {
+        QJsonObject obj;
+        obj["name"] = a.name;
+        obj["email"] = a.email;
+        obj["partStat"] = a.partStat;
+        obj["role"] = a.role;
+        arr.append(obj);
+    }
+    return QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+}
+
+QList<EventAttendee> attendeesFromJson(const QString &json) {
+    QList<EventAttendee> out;
+    const auto arr = QJsonDocument::fromJson(json.toUtf8()).array();
+    for (const auto &v : arr) {
+        const auto obj = v.toObject();
+        EventAttendee a;
+        a.name = obj.value("name").toString();
+        a.email = obj.value("email").toString();
+        a.partStat = obj.value("partStat").toString("NEEDS-ACTION");
+        a.role = obj.value("role").toString();
+        if (!a.email.isEmpty() || !a.name.isEmpty())
+            out << a;
+    }
+    return out;
+}
+
+QString contactFieldsToJson(const QList<ContactField> &list) {
+    QJsonArray arr;
+    for (const auto &f : list) {
+        QJsonObject obj;
+        obj["label"] = f.label;
+        obj["value"] = f.value;
+        obj["isPrimary"] = f.isPrimary;
+        arr.append(obj);
+    }
+    return QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+}
+
+QList<ContactField> contactFieldsFromJson(const QString &json) {
+    QList<ContactField> out;
+    const auto arr = QJsonDocument::fromJson(json.toUtf8()).array();
+    for (const auto &v : arr) {
+        const auto obj = v.toObject();
+        ContactField f;
+        f.label = obj.value("label").toString();
+        f.value = obj.value("value").toString();
+        f.isPrimary = obj.value("isPrimary").toBool(false);
+        if (!f.value.isEmpty())
+            out << f;
+    }
+    return out;
+}
+
+CalendarRecord readCalendarRow(sqlite3_stmt *stmt) {
+    CalendarRecord rec;
+    rec.id = textCol(stmt, 0);
+    rec.accountId = textCol(stmt, 1);
+    rec.remoteId = textCol(stmt, 2);
+    rec.name = textCol(stmt, 3);
+    rec.color = textCol(stmt, 4);
+    rec.ctag = textCol(stmt, 5);
+    rec.visible = sqlite3_column_int(stmt, 6) != 0;
+    rec.readOnly = sqlite3_column_int(stmt, 7) != 0;
+    rec.isDefault = sqlite3_column_int(stmt, 8) != 0;
+    return rec;
+}
+
+CalendarEventRecord readEventRow(sqlite3_stmt *stmt) {
+    CalendarEventRecord ev;
+    ev.id = textCol(stmt, 0);
+    ev.accountId = textCol(stmt, 1);
+    ev.calendarId = textCol(stmt, 2);
+    ev.remoteId = textCol(stmt, 3);
+    ev.etag = textCol(stmt, 4);
+    ev.uid = textCol(stmt, 5);
+    ev.title = textCol(stmt, 6);
+    ev.description = textCol(stmt, 7);
+    ev.location = textCol(stmt, 8);
+    ev.startMs = sqlite3_column_int64(stmt, 9);
+    ev.endMs = sqlite3_column_int64(stmt, 10);
+    ev.allDay = sqlite3_column_int(stmt, 11) != 0;
+    ev.timezone = textCol(stmt, 12);
+    ev.rrule = textCol(stmt, 13);
+    ev.status = textCol(stmt, 14);
+    ev.organizerName = textCol(stmt, 15);
+    ev.organizerEmail = textCol(stmt, 16);
+    ev.attendees = attendeesFromJson(textCol(stmt, 17));
+    ev.rsvpStatus = textCol(stmt, 18);
+    ev.reminderMinutes = sqlite3_column_int(stmt, 19);
+    ev.rawIcs = textCol(stmt, 20);
+    return ev;
+}
+
+AddressBookRecord readAddressBookRow(sqlite3_stmt *stmt) {
+    AddressBookRecord ab;
+    ab.id = textCol(stmt, 0);
+    ab.accountId = textCol(stmt, 1);
+    ab.remoteId = textCol(stmt, 2);
+    ab.name = textCol(stmt, 3);
+    ab.ctag = textCol(stmt, 4);
+    ab.readOnly = sqlite3_column_int(stmt, 5) != 0;
+    ab.isDefault = sqlite3_column_int(stmt, 6) != 0;
+    return ab;
+}
+
+ContactRecord readContactRow(sqlite3_stmt *stmt) {
+    ContactRecord c;
+    c.id = textCol(stmt, 0);
+    c.accountId = textCol(stmt, 1);
+    c.addressBookId = textCol(stmt, 2);
+    c.remoteId = textCol(stmt, 3);
+    c.etag = textCol(stmt, 4);
+    c.uid = textCol(stmt, 5);
+    c.displayName = textCol(stmt, 6);
+    c.givenName = textCol(stmt, 7);
+    c.familyName = textCol(stmt, 8);
+    const QString primEmail = textCol(stmt, 9);
+    const QString primPhone = textCol(stmt, 10);
+    c.emails = contactFieldsFromJson(textCol(stmt, 11));
+    c.phones = contactFieldsFromJson(textCol(stmt, 12));
+    if (c.emails.isEmpty() && !primEmail.isEmpty())
+        c.emails << ContactField{{}, primEmail, true};
+    if (c.phones.isEmpty() && !primPhone.isEmpty())
+        c.phones << ContactField{{}, primPhone, true};
+    c.organization = textCol(stmt, 13);
+    c.title = textCol(stmt, 14);
+    c.birthday = textCol(stmt, 15);
+    c.notes = textCol(stmt, 16);
+    c.photoDataUri = textCol(stmt, 17);
+    c.rawVcard = textCol(stmt, 18);
+    c.updatedAt = sqlite3_column_int64(stmt, 19);
+    return c;
+}
+
+bool contactMatchesQuery(const ContactRecord &c, const QString &q) {
+    if (q.isEmpty())
+        return true;
+    if (c.displayName.contains(q, Qt::CaseInsensitive)
+        || c.givenName.contains(q, Qt::CaseInsensitive)
+        || c.familyName.contains(q, Qt::CaseInsensitive)
+        || c.organization.contains(q, Qt::CaseInsensitive)
+        || c.title.contains(q, Qt::CaseInsensitive)
+        || c.notes.contains(q, Qt::CaseInsensitive)) {
+        return true;
+    }
+    for (const auto &f : c.emails) {
+        if (f.value.contains(q, Qt::CaseInsensitive))
+            return true;
+    }
+    for (const auto &f : c.phones) {
+        if (f.value.contains(q, Qt::CaseInsensitive))
+            return true;
+    }
+    return false;
+}
+
+QString contactSortKey(const ContactRecord &c) {
+    QString k = c.displayName.trimmed();
+    if (k.isEmpty())
+        k = (c.givenName.trimmed() + " " + c.familyName.trimmed()).trimmed();
+    if (k.isEmpty())
+        k = c.primaryEmail();
+    if (k.isEmpty())
+        k = c.organization.trimmed();
+    return k;
+}
+
 } // namespace
 
 DbStore::DbStore(const QString &dbPath)
@@ -267,6 +437,85 @@ bool DbStore::initSchema(QString *errorOut) {
             key TEXT PRIMARY KEY,
             value TEXT
         );
+
+        CREATE TABLE IF NOT EXISTS calendars (
+            id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            remote_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            color TEXT,
+            ctag TEXT,
+            visible INTEGER NOT NULL DEFAULT 1,
+            read_only INTEGER NOT NULL DEFAULT 0,
+            is_default INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(account_id, remote_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS calendar_events (
+            id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+            remote_id TEXT,
+            etag TEXT,
+            uid TEXT NOT NULL,
+            title TEXT,
+            description TEXT,
+            location TEXT,
+            start_ms INTEGER NOT NULL,
+            end_ms INTEGER NOT NULL,
+            all_day INTEGER NOT NULL DEFAULT 0,
+            timezone TEXT,
+            rrule TEXT,
+            status TEXT,
+            organizer_name TEXT,
+            organizer_email TEXT,
+            attendees_json TEXT,
+            rsvp_status TEXT,
+            reminder_minutes INTEGER NOT NULL DEFAULT -1,
+            raw_ics TEXT,
+            UNIQUE(calendar_id, uid)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_cal_events_range ON calendar_events(calendar_id, start_ms, end_ms);
+        CREATE INDEX IF NOT EXISTS idx_cal_events_uid ON calendar_events(uid);
+
+        CREATE TABLE IF NOT EXISTS address_books (
+            id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            remote_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            ctag TEXT,
+            read_only INTEGER NOT NULL DEFAULT 0,
+            is_default INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(account_id, remote_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS contacts (
+            id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            address_book_id TEXT NOT NULL REFERENCES address_books(id) ON DELETE CASCADE,
+            remote_id TEXT,
+            etag TEXT,
+            uid TEXT NOT NULL,
+            display_name TEXT,
+            given_name TEXT,
+            family_name TEXT,
+            primary_email TEXT,
+            primary_phone TEXT,
+            emails_json TEXT,
+            phones_json TEXT,
+            organization TEXT,
+            title TEXT,
+            birthday TEXT,
+            notes TEXT,
+            photo_data_uri TEXT,
+            raw_vcf TEXT,
+            updated_at INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(address_book_id, uid)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_contacts_book ON contacts(address_book_id, display_name);
+        CREATE INDEX IF NOT EXISTS idx_contacts_email ON contacts(primary_email);
 
         CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
             subject,
@@ -2272,12 +2521,14 @@ bool DbStore::setSetting(const QString &key, const QString &value) {
 QList<CorrespondentRecord> DbStore::searchCorrespondents(const QString &query, int limit) const {
     QMutexLocker lock(&m_mutex);
     QList<CorrespondentRecord> out;
-    if (!m_db)
+    if (!m_db || limit <= 0)
         return out;
     const QString q = query.trimmed().toLower();
     QSet<QString> seen;
 
     auto maybeAdd = [&](const QString &name, const QString &email) {
+        if (out.size() >= limit)
+            return;
         const QString em = email.trimmed();
         if (em.isEmpty())
             return;
@@ -2289,6 +2540,24 @@ QList<CorrespondentRecord> DbStore::searchCorrespondents(const QString &query, i
         seen.insert(key);
         out << CorrespondentRecord{name.trimmed(), em};
     };
+
+    const char *contactSql = "SELECT display_name, given_name, family_name, primary_email, emails_json "
+                             "FROM contacts ORDER BY LOWER(COALESCE(NULLIF(display_name, ''), primary_email)) ASC;";
+    sqlite3_stmt *cStmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, contactSql, -1, &cStmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(cStmt) == SQLITE_ROW && out.size() < limit) {
+            QString name = textCol(cStmt, 0).trimmed();
+            if (name.isEmpty())
+                name = (textCol(cStmt, 1).trimmed() + " " + textCol(cStmt, 2).trimmed()).trimmed();
+            maybeAdd(name, textCol(cStmt, 3));
+            for (const auto &f : contactFieldsFromJson(textCol(cStmt, 4))) {
+                if (out.size() >= limit)
+                    break;
+                maybeAdd(name, f.value);
+            }
+        }
+        sqlite3_finalize(cStmt);
+    }
 
     const char *msgSql = "SELECT from_name, from_email, to_json, cc_json FROM messages "
                          "WHERE from_email != '' ORDER BY date_ms DESC LIMIT 400;";
@@ -2311,4 +2580,780 @@ QList<CorrespondentRecord> DbStore::searchCorrespondents(const QString &query, i
         maybeAdd(id.name, id.email);
     }
     return out;
+}
+
+bool DbStore::upsertCalendars(const QString &accountId, const QList<CalendarRecord> &calendars, bool pruneMissing) {
+    QMutexLocker lock(&m_mutex);
+    if (!m_db)
+        return false;
+    exec("BEGIN IMMEDIATE;");
+    QSet<QString> keepRemoteIds;
+    const char *sql = R"sql(
+        INSERT INTO calendars(id, account_id, remote_id, name, color, ctag, visible, read_only, is_default)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(account_id, remote_id) DO UPDATE SET
+            name = excluded.name,
+            color = excluded.color,
+            ctag = excluded.ctag,
+            read_only = excluded.read_only,
+            is_default = excluded.is_default;
+    )sql";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        exec("ROLLBACK;");
+        return false;
+    }
+    for (const auto &cal : calendars) {
+        const QString remoteId = cal.remoteId.trimmed().isEmpty()
+                                     ? (cal.id.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : cal.id)
+                                     : cal.remoteId;
+        const QString id = cal.id.isEmpty() ? QString("%1::cal::%2").arg(accountId, remoteId) : cal.id;
+        keepRemoteIds.insert(remoteId);
+        sqlite3_reset(stmt);
+        bindStr(stmt, 1, id);
+        bindStr(stmt, 2, accountId);
+        bindStr(stmt, 3, remoteId);
+        bindStr(stmt, 4, cal.name);
+        bindStr(stmt, 5, cal.color);
+        bindStr(stmt, 6, cal.ctag);
+        sqlite3_bind_int(stmt, 7, cal.visible ? 1 : 0);
+        sqlite3_bind_int(stmt, 8, cal.readOnly ? 1 : 0);
+        sqlite3_bind_int(stmt, 9, cal.isDefault ? 1 : 0);
+        if (sqlite3_step(stmt) != SQLITE_DONE) {
+            sqlite3_finalize(stmt);
+            exec("ROLLBACK;");
+            return false;
+        }
+    }
+    sqlite3_finalize(stmt);
+
+    if (pruneMissing) {
+        QStringList existingRemote;
+        sqlite3_stmt *sel = nullptr;
+        if (sqlite3_prepare_v2(m_db, "SELECT remote_id FROM calendars WHERE account_id = ?;", -1, &sel, nullptr) == SQLITE_OK) {
+            bindStr(sel, 1, accountId);
+            while (sqlite3_step(sel) == SQLITE_ROW)
+                existingRemote << textCol(sel, 0);
+            sqlite3_finalize(sel);
+        }
+        sqlite3_stmt *del = nullptr;
+        if (sqlite3_prepare_v2(m_db, "DELETE FROM calendars WHERE account_id = ? AND remote_id = ?;", -1, &del, nullptr) == SQLITE_OK) {
+            for (const QString &rid : existingRemote) {
+                if (!keepRemoteIds.contains(rid)) {
+                    sqlite3_reset(del);
+                    bindStr(del, 1, accountId);
+                    bindStr(del, 2, rid);
+                    sqlite3_step(del);
+                }
+            }
+            sqlite3_finalize(del);
+        }
+    }
+    return exec("COMMIT;");
+}
+
+QList<CalendarRecord> DbStore::calendars(const QString &accountId) const {
+    QMutexLocker lock(&m_mutex);
+    QList<CalendarRecord> out;
+    if (!m_db)
+        return out;
+    const char *sql = accountId.isEmpty()
+                          ? "SELECT c.id, c.account_id, c.remote_id, c.name, c.color, c.ctag, c.visible, c.read_only, c.is_default "
+                            "FROM calendars c LEFT JOIN accounts a ON a.id = c.account_id "
+                            "ORDER BY COALESCE(a.sort_order, 0) ASC, c.is_default DESC, LOWER(c.name) ASC;"
+                          : "SELECT id, account_id, remote_id, name, color, ctag, visible, read_only, is_default "
+                            "FROM calendars WHERE account_id = ? ORDER BY is_default DESC, LOWER(name) ASC;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    if (!accountId.isEmpty())
+        bindStr(stmt, 1, accountId);
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        out << readCalendarRow(stmt);
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+CalendarRecord DbStore::calendar(const QString &calendarId) const {
+    QMutexLocker lock(&m_mutex);
+    CalendarRecord rec;
+    if (!m_db || calendarId.isEmpty())
+        return rec;
+    const char *sql = "SELECT id, account_id, remote_id, name, color, ctag, visible, read_only, is_default "
+                      "FROM calendars WHERE id = ?;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return rec;
+    bindStr(stmt, 1, calendarId);
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+        rec = readCalendarRow(stmt);
+    sqlite3_finalize(stmt);
+    return rec;
+}
+
+bool DbStore::setCalendarVisible(const QString &calendarId, bool visible) {
+    QMutexLocker lock(&m_mutex);
+    if (!m_db)
+        return false;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "UPDATE calendars SET visible = ? WHERE id = ?;", -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_int(stmt, 1, visible ? 1 : 0);
+    bindStr(stmt, 2, calendarId);
+    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+bool DbStore::upsertCalendarEvents(const QString &accountId, const QString &calendarId,
+                                   const QList<CalendarEventRecord> &events, bool pruneMissing) {
+    QMutexLocker lock(&m_mutex);
+    if (!m_db)
+        return false;
+    exec("BEGIN IMMEDIATE;");
+
+    const char *selUidSql = "SELECT id FROM calendar_events WHERE calendar_id = ? AND uid = ?;";
+    const char *selIdSql = "SELECT id FROM calendar_events WHERE id = ?;";
+    const char *insSql = R"sql(
+        INSERT INTO calendar_events(
+            id, account_id, calendar_id, remote_id, etag, uid, title, description, location,
+            start_ms, end_ms, all_day, timezone, rrule, status, organizer_name, organizer_email,
+            attendees_json, rsvp_status, reminder_minutes, raw_ics
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    )sql";
+    const char *updSql = R"sql(
+        UPDATE calendar_events
+        SET id = ?, account_id = ?, calendar_id = ?, remote_id = ?, etag = ?, uid = ?,
+            title = ?, description = ?, location = ?, start_ms = ?, end_ms = ?, all_day = ?,
+            timezone = ?, rrule = ?, status = ?, organizer_name = ?, organizer_email = ?,
+            attendees_json = ?, rsvp_status = ?, reminder_minutes = ?, raw_ics = ?
+        WHERE id = ?;
+    )sql";
+
+    sqlite3_stmt *selUid = nullptr;
+    sqlite3_stmt *selId = nullptr;
+    sqlite3_stmt *insStmt = nullptr;
+    sqlite3_stmt *updStmt = nullptr;
+
+    auto cleanup = [&] {
+        if (selUid) sqlite3_finalize(selUid);
+        if (selId) sqlite3_finalize(selId);
+        if (insStmt) sqlite3_finalize(insStmt);
+        if (updStmt) sqlite3_finalize(updStmt);
+    };
+
+    if (sqlite3_prepare_v2(m_db, selUidSql, -1, &selUid, nullptr) != SQLITE_OK
+        || sqlite3_prepare_v2(m_db, selIdSql, -1, &selId, nullptr) != SQLITE_OK
+        || sqlite3_prepare_v2(m_db, insSql, -1, &insStmt, nullptr) != SQLITE_OK
+        || sqlite3_prepare_v2(m_db, updSql, -1, &updStmt, nullptr) != SQLITE_OK) {
+        cleanup();
+        exec("ROLLBACK;");
+        return false;
+    }
+
+    auto bindEventFields = [&](sqlite3_stmt *stmt, const QString &id, const QString &uid, const CalendarEventRecord &ev) {
+        bindStr(stmt, 1, id);
+        bindStr(stmt, 2, accountId);
+        bindStr(stmt, 3, calendarId);
+        bindStr(stmt, 4, ev.remoteId);
+        bindStr(stmt, 5, ev.etag);
+        bindStr(stmt, 6, uid);
+        bindStr(stmt, 7, ev.title);
+        bindStr(stmt, 8, ev.description);
+        bindStr(stmt, 9, ev.location);
+        sqlite3_bind_int64(stmt, 10, ev.startMs);
+        sqlite3_bind_int64(stmt, 11, ev.endMs);
+        sqlite3_bind_int(stmt, 12, ev.allDay ? 1 : 0);
+        bindStr(stmt, 13, ev.timezone);
+        bindStr(stmt, 14, ev.rrule);
+        bindStr(stmt, 15, ev.status.isEmpty() ? QString("CONFIRMED") : ev.status);
+        bindStr(stmt, 16, ev.organizerName);
+        bindStr(stmt, 17, ev.organizerEmail);
+        bindStr(stmt, 18, attendeesToJson(ev.attendees));
+        bindStr(stmt, 19, ev.rsvpStatus);
+        sqlite3_bind_int(stmt, 20, ev.reminderMinutes);
+        bindStr(stmt, 21, ev.rawIcs);
+    };
+
+    QSet<QString> keepUids;
+    for (const auto &ev : events) {
+        QString uid = ev.uid.trimmed();
+        if (uid.isEmpty()) {
+            uid = !ev.remoteId.trimmed().isEmpty()
+                      ? ev.remoteId.trimmed()
+                      : (!ev.id.trimmed().isEmpty() ? ev.id.trimmed()
+                                                    : QUuid::createUuid().toString(QUuid::WithoutBraces));
+        }
+        keepUids.insert(uid);
+
+        QString existingIdByUid;
+        sqlite3_reset(selUid);
+        bindStr(selUid, 1, calendarId);
+        bindStr(selUid, 2, uid);
+        if (sqlite3_step(selUid) == SQLITE_ROW)
+            existingIdByUid = textCol(selUid, 0);
+
+        if (!existingIdByUid.isEmpty()) {
+            QString targetId = ev.id.trimmed().isEmpty() ? existingIdByUid : ev.id.trimmed();
+            if (targetId != existingIdByUid) {
+                sqlite3_reset(selId);
+                bindStr(selId, 1, targetId);
+                if (sqlite3_step(selId) == SQLITE_ROW)
+                    targetId = existingIdByUid;
+            }
+            sqlite3_reset(updStmt);
+            bindEventFields(updStmt, targetId, uid, ev);
+            bindStr(updStmt, 22, existingIdByUid);
+            if (sqlite3_step(updStmt) != SQLITE_DONE) {
+                cleanup();
+                exec("ROLLBACK;");
+                return false;
+            }
+            continue;
+        }
+
+        const QString reqId = ev.id.trimmed();
+        bool existsById = false;
+        if (!reqId.isEmpty()) {
+            sqlite3_reset(selId);
+            bindStr(selId, 1, reqId);
+            existsById = (sqlite3_step(selId) == SQLITE_ROW);
+        }
+
+        if (existsById) {
+            sqlite3_reset(updStmt);
+            bindEventFields(updStmt, reqId, uid, ev);
+            bindStr(updStmt, 22, reqId);
+            if (sqlite3_step(updStmt) != SQLITE_DONE) {
+                cleanup();
+                exec("ROLLBACK;");
+                return false;
+            }
+        } else {
+            const QString id = !reqId.isEmpty()
+                                   ? reqId
+                                   : QString("%1::ev::%2").arg(calendarId, !ev.remoteId.trimmed().isEmpty() ? ev.remoteId.trimmed() : uid);
+            sqlite3_reset(insStmt);
+            bindEventFields(insStmt, id, uid, ev);
+            if (sqlite3_step(insStmt) != SQLITE_DONE) {
+                cleanup();
+                exec("ROLLBACK;");
+                return false;
+            }
+        }
+    }
+
+    cleanup();
+
+    if (pruneMissing) {
+        QStringList existingUids;
+        sqlite3_stmt *selAll = nullptr;
+        if (sqlite3_prepare_v2(m_db, "SELECT uid FROM calendar_events WHERE calendar_id = ?;", -1, &selAll, nullptr) == SQLITE_OK) {
+            bindStr(selAll, 1, calendarId);
+            while (sqlite3_step(selAll) == SQLITE_ROW)
+                existingUids << textCol(selAll, 0);
+            sqlite3_finalize(selAll);
+        }
+        sqlite3_stmt *del = nullptr;
+        if (sqlite3_prepare_v2(m_db, "DELETE FROM calendar_events WHERE calendar_id = ? AND uid = ?;", -1, &del, nullptr) == SQLITE_OK) {
+            for (const QString &u : existingUids) {
+                if (!keepUids.contains(u)) {
+                    sqlite3_reset(del);
+                    bindStr(del, 1, calendarId);
+                    bindStr(del, 2, u);
+                    sqlite3_step(del);
+                }
+            }
+            sqlite3_finalize(del);
+        }
+    }
+
+    return exec("COMMIT;");
+}
+
+QList<CalendarEventRecord> DbStore::calendarEvents(const QString &accountId, const QString &calendarId) const {
+    QMutexLocker lock(&m_mutex);
+    QList<CalendarEventRecord> out;
+    if (!m_db)
+        return out;
+
+    QStringList clauses;
+    QStringList binds;
+    if (!accountId.isEmpty()) {
+        clauses << "account_id = ?";
+        binds << accountId;
+    }
+    if (!calendarId.isEmpty()) {
+        clauses << "calendar_id = ?";
+        binds << calendarId;
+    }
+    const QString whereSql = clauses.isEmpty() ? QString("1=1") : clauses.join(" AND ");
+    const QString sql = QString(
+        "SELECT id, account_id, calendar_id, remote_id, etag, uid, title, description, location, "
+        "start_ms, end_ms, all_day, timezone, rrule, status, organizer_name, organizer_email, "
+        "attendees_json, rsvp_status, reminder_minutes, raw_ics "
+        "FROM calendar_events WHERE %1 ORDER BY start_ms ASC, end_ms ASC, title ASC;").arg(whereSql);
+
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql.toUtf8().constData(), -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    for (int i = 0; i < binds.size(); ++i)
+        bindStr(stmt, i + 1, binds.at(i));
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        out << readEventRow(stmt);
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+QList<CalendarEventRecord> DbStore::calendarEventsInRange(qint64 rangeStartMs, qint64 rangeEndMs,
+                                                          bool onlyVisibleCalendars) const {
+    QMutexLocker lock(&m_mutex);
+    QList<CalendarEventRecord> out;
+    if (!m_db)
+        return out;
+
+    const QString visClause = onlyVisibleCalendars ? QString("AND c.visible = 1 ") : QString();
+    const QString sql = QString(R"sql(
+        SELECT e.id, e.account_id, e.calendar_id, e.remote_id, e.etag, e.uid, e.title, e.description,
+               e.location, e.start_ms, e.end_ms, e.all_day, e.timezone, e.rrule, e.status,
+               e.organizer_name, e.organizer_email, e.attendees_json, e.rsvp_status, e.reminder_minutes, e.raw_ics
+        FROM calendar_events e
+        JOIN calendars c ON c.id = e.calendar_id
+        WHERE ((e.end_ms > e.start_ms AND e.end_ms > ? AND e.start_ms <= ?)
+               OR (e.end_ms <= e.start_ms AND e.start_ms >= ? AND e.start_ms <= ?)
+               OR (COALESCE(e.rrule, '') != '' AND e.start_ms <= ?))
+        %1
+        ORDER BY e.start_ms ASC, e.end_ms ASC, e.title ASC;
+    )sql").arg(visClause);
+
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql.toUtf8().constData(), -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    sqlite3_bind_int64(stmt, 1, rangeStartMs);
+    sqlite3_bind_int64(stmt, 2, rangeEndMs);
+    sqlite3_bind_int64(stmt, 3, rangeStartMs);
+    sqlite3_bind_int64(stmt, 4, rangeEndMs);
+    sqlite3_bind_int64(stmt, 5, rangeEndMs);
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        out << readEventRow(stmt);
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+CalendarEventRecord DbStore::calendarEvent(const QString &eventId) const {
+    QMutexLocker lock(&m_mutex);
+    CalendarEventRecord ev;
+    if (!m_db || eventId.isEmpty())
+        return ev;
+    const char *sql =
+        "SELECT id, account_id, calendar_id, remote_id, etag, uid, title, description, location, "
+        "start_ms, end_ms, all_day, timezone, rrule, status, organizer_name, organizer_email, "
+        "attendees_json, rsvp_status, reminder_minutes, raw_ics "
+        "FROM calendar_events WHERE id = ?;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return ev;
+    bindStr(stmt, 1, eventId);
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+        ev = readEventRow(stmt);
+    sqlite3_finalize(stmt);
+    return ev;
+}
+
+CalendarEventRecord DbStore::calendarEventByUid(const QString &uid) const {
+    QMutexLocker lock(&m_mutex);
+    CalendarEventRecord ev;
+    if (!m_db || uid.trimmed().isEmpty())
+        return ev;
+    const char *sql =
+        "SELECT id, account_id, calendar_id, remote_id, etag, uid, title, description, location, "
+        "start_ms, end_ms, all_day, timezone, rrule, status, organizer_name, organizer_email, "
+        "attendees_json, rsvp_status, reminder_minutes, raw_ics "
+        "FROM calendar_events WHERE uid = ? LIMIT 1;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return ev;
+    bindStr(stmt, 1, uid);
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+        ev = readEventRow(stmt);
+    sqlite3_finalize(stmt);
+    return ev;
+}
+
+bool DbStore::deleteCalendarEvent(const QString &eventId) {
+    QMutexLocker lock(&m_mutex);
+    if (!m_db)
+        return false;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "DELETE FROM calendar_events WHERE id = ?;", -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    bindStr(stmt, 1, eventId);
+    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+bool DbStore::upsertAddressBooks(const QString &accountId, const QList<AddressBookRecord> &books, bool pruneMissing) {
+    QMutexLocker lock(&m_mutex);
+    if (!m_db)
+        return false;
+    exec("BEGIN IMMEDIATE;");
+    QSet<QString> keepRemoteIds;
+    const char *sql = R"sql(
+        INSERT INTO address_books(id, account_id, remote_id, name, ctag, read_only, is_default)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(account_id, remote_id) DO UPDATE SET
+            name = excluded.name,
+            ctag = excluded.ctag,
+            read_only = excluded.read_only,
+            is_default = excluded.is_default;
+    )sql";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        exec("ROLLBACK;");
+        return false;
+    }
+    for (const auto &ab : books) {
+        const QString remoteId = ab.remoteId.trimmed().isEmpty()
+                                     ? (ab.id.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : ab.id)
+                                     : ab.remoteId;
+        const QString id = ab.id.isEmpty() ? QString("%1::ab::%2").arg(accountId, remoteId) : ab.id;
+        keepRemoteIds.insert(remoteId);
+        sqlite3_reset(stmt);
+        bindStr(stmt, 1, id);
+        bindStr(stmt, 2, accountId);
+        bindStr(stmt, 3, remoteId);
+        bindStr(stmt, 4, ab.name);
+        bindStr(stmt, 5, ab.ctag);
+        sqlite3_bind_int(stmt, 6, ab.readOnly ? 1 : 0);
+        sqlite3_bind_int(stmt, 7, ab.isDefault ? 1 : 0);
+        if (sqlite3_step(stmt) != SQLITE_DONE) {
+            sqlite3_finalize(stmt);
+            exec("ROLLBACK;");
+            return false;
+        }
+    }
+    sqlite3_finalize(stmt);
+
+    if (pruneMissing) {
+        QStringList existingRemote;
+        sqlite3_stmt *sel = nullptr;
+        if (sqlite3_prepare_v2(m_db, "SELECT remote_id FROM address_books WHERE account_id = ?;", -1, &sel, nullptr) == SQLITE_OK) {
+            bindStr(sel, 1, accountId);
+            while (sqlite3_step(sel) == SQLITE_ROW)
+                existingRemote << textCol(sel, 0);
+            sqlite3_finalize(sel);
+        }
+        sqlite3_stmt *del = nullptr;
+        if (sqlite3_prepare_v2(m_db, "DELETE FROM address_books WHERE account_id = ? AND remote_id = ?;", -1, &del, nullptr) == SQLITE_OK) {
+            for (const QString &rid : existingRemote) {
+                if (!keepRemoteIds.contains(rid)) {
+                    sqlite3_reset(del);
+                    bindStr(del, 1, accountId);
+                    bindStr(del, 2, rid);
+                    sqlite3_step(del);
+                }
+            }
+            sqlite3_finalize(del);
+        }
+    }
+    return exec("COMMIT;");
+}
+
+QList<AddressBookRecord> DbStore::addressBooks(const QString &accountId) const {
+    QMutexLocker lock(&m_mutex);
+    QList<AddressBookRecord> out;
+    if (!m_db)
+        return out;
+    const char *sql = accountId.isEmpty()
+                          ? "SELECT ab.id, ab.account_id, ab.remote_id, ab.name, ab.ctag, ab.read_only, ab.is_default "
+                            "FROM address_books ab LEFT JOIN accounts a ON a.id = ab.account_id "
+                            "ORDER BY COALESCE(a.sort_order, 0) ASC, ab.is_default DESC, LOWER(ab.name) ASC;"
+                          : "SELECT id, account_id, remote_id, name, ctag, read_only, is_default "
+                            "FROM address_books WHERE account_id = ? ORDER BY is_default DESC, LOWER(name) ASC;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    if (!accountId.isEmpty())
+        bindStr(stmt, 1, accountId);
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        out << readAddressBookRow(stmt);
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+AddressBookRecord DbStore::addressBook(const QString &bookId) const {
+    QMutexLocker lock(&m_mutex);
+    AddressBookRecord ab;
+    if (!m_db || bookId.isEmpty())
+        return ab;
+    const char *sql = "SELECT id, account_id, remote_id, name, ctag, read_only, is_default "
+                      "FROM address_books WHERE id = ?;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return ab;
+    bindStr(stmt, 1, bookId);
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+        ab = readAddressBookRow(stmt);
+    sqlite3_finalize(stmt);
+    return ab;
+}
+
+int DbStore::addressBookContactCount(const QString &bookId) const {
+    QMutexLocker lock(&m_mutex);
+    if (!m_db || bookId.isEmpty())
+        return 0;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "SELECT COUNT(*) FROM contacts WHERE address_book_id = ?;", -1, &stmt, nullptr) != SQLITE_OK)
+        return 0;
+    bindStr(stmt, 1, bookId);
+    int count = 0;
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+        count = sqlite3_column_int(stmt, 0);
+    sqlite3_finalize(stmt);
+    return count;
+}
+
+bool DbStore::upsertContacts(const QString &accountId, const QString &bookId,
+                             const QList<ContactRecord> &contacts, bool pruneMissing) {
+    QMutexLocker lock(&m_mutex);
+    if (!m_db)
+        return false;
+    exec("BEGIN IMMEDIATE;");
+
+    const char *selUidSql = "SELECT id FROM contacts WHERE address_book_id = ? AND uid = ?;";
+    const char *selIdSql = "SELECT id FROM contacts WHERE id = ?;";
+    const char *insSql = R"sql(
+        INSERT INTO contacts(
+            id, account_id, address_book_id, remote_id, etag, uid, display_name, given_name,
+            family_name, primary_email, primary_phone, emails_json, phones_json, organization,
+            title, birthday, notes, photo_data_uri, raw_vcf, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    )sql";
+    const char *updSql = R"sql(
+        UPDATE contacts
+        SET id = ?, account_id = ?, address_book_id = ?, remote_id = ?, etag = ?, uid = ?,
+            display_name = ?, given_name = ?, family_name = ?, primary_email = ?, primary_phone = ?,
+            emails_json = ?, phones_json = ?, organization = ?, title = ?, birthday = ?, notes = ?,
+            photo_data_uri = ?, raw_vcf = ?, updated_at = ?
+        WHERE id = ?;
+    )sql";
+
+    sqlite3_stmt *selUid = nullptr;
+    sqlite3_stmt *selId = nullptr;
+    sqlite3_stmt *insStmt = nullptr;
+    sqlite3_stmt *updStmt = nullptr;
+
+    auto cleanup = [&] {
+        if (selUid) sqlite3_finalize(selUid);
+        if (selId) sqlite3_finalize(selId);
+        if (insStmt) sqlite3_finalize(insStmt);
+        if (updStmt) sqlite3_finalize(updStmt);
+    };
+
+    if (sqlite3_prepare_v2(m_db, selUidSql, -1, &selUid, nullptr) != SQLITE_OK
+        || sqlite3_prepare_v2(m_db, selIdSql, -1, &selId, nullptr) != SQLITE_OK
+        || sqlite3_prepare_v2(m_db, insSql, -1, &insStmt, nullptr) != SQLITE_OK
+        || sqlite3_prepare_v2(m_db, updSql, -1, &updStmt, nullptr) != SQLITE_OK) {
+        cleanup();
+        exec("ROLLBACK;");
+        return false;
+    }
+
+    auto bindContactFields = [&](sqlite3_stmt *stmt, const QString &id, const QString &uid, const ContactRecord &c) {
+        bindStr(stmt, 1, id);
+        bindStr(stmt, 2, accountId);
+        bindStr(stmt, 3, bookId);
+        bindStr(stmt, 4, c.remoteId);
+        bindStr(stmt, 5, c.etag);
+        bindStr(stmt, 6, uid);
+        bindStr(stmt, 7, c.displayName);
+        bindStr(stmt, 8, c.givenName);
+        bindStr(stmt, 9, c.familyName);
+        bindStr(stmt, 10, c.primaryEmail());
+        bindStr(stmt, 11, c.primaryPhone());
+        bindStr(stmt, 12, contactFieldsToJson(c.emails));
+        bindStr(stmt, 13, contactFieldsToJson(c.phones));
+        bindStr(stmt, 14, c.organization);
+        bindStr(stmt, 15, c.title);
+        bindStr(stmt, 16, c.birthday);
+        bindStr(stmt, 17, c.notes);
+        bindStr(stmt, 18, c.photoDataUri);
+        bindStr(stmt, 19, c.rawVcard);
+        sqlite3_bind_int64(stmt, 20, c.updatedAt);
+    };
+
+    QSet<QString> keepUids;
+    for (const auto &c : contacts) {
+        QString uid = c.uid.trimmed();
+        if (uid.isEmpty()) {
+            uid = !c.remoteId.trimmed().isEmpty()
+                      ? c.remoteId.trimmed()
+                      : (!c.id.trimmed().isEmpty() ? c.id.trimmed()
+                                                   : QUuid::createUuid().toString(QUuid::WithoutBraces));
+        }
+        keepUids.insert(uid);
+
+        QString existingIdByUid;
+        sqlite3_reset(selUid);
+        bindStr(selUid, 1, bookId);
+        bindStr(selUid, 2, uid);
+        if (sqlite3_step(selUid) == SQLITE_ROW)
+            existingIdByUid = textCol(selUid, 0);
+
+        if (!existingIdByUid.isEmpty()) {
+            QString targetId = c.id.trimmed().isEmpty() ? existingIdByUid : c.id.trimmed();
+            if (targetId != existingIdByUid) {
+                sqlite3_reset(selId);
+                bindStr(selId, 1, targetId);
+                if (sqlite3_step(selId) == SQLITE_ROW)
+                    targetId = existingIdByUid;
+            }
+            sqlite3_reset(updStmt);
+            bindContactFields(updStmt, targetId, uid, c);
+            bindStr(updStmt, 21, existingIdByUid);
+            if (sqlite3_step(updStmt) != SQLITE_DONE) {
+                cleanup();
+                exec("ROLLBACK;");
+                return false;
+            }
+            continue;
+        }
+
+        const QString reqId = c.id.trimmed();
+        bool existsById = false;
+        if (!reqId.isEmpty()) {
+            sqlite3_reset(selId);
+            bindStr(selId, 1, reqId);
+            existsById = (sqlite3_step(selId) == SQLITE_ROW);
+        }
+
+        if (existsById) {
+            sqlite3_reset(updStmt);
+            bindContactFields(updStmt, reqId, uid, c);
+            bindStr(updStmt, 21, reqId);
+            if (sqlite3_step(updStmt) != SQLITE_DONE) {
+                cleanup();
+                exec("ROLLBACK;");
+                return false;
+            }
+        } else {
+            QString id = reqId;
+            if (id.isEmpty()) {
+                id = !c.remoteId.trimmed().isEmpty()
+                         ? QString("%1::c::%2").arg(accountId, c.remoteId.trimmed())
+                         : QString("%1::c::%2").arg(bookId, uid);
+                sqlite3_reset(selId);
+                bindStr(selId, 1, id);
+                if (sqlite3_step(selId) == SQLITE_ROW)
+                    id = QString("%1::c::%2").arg(bookId, uid);
+            }
+            sqlite3_reset(insStmt);
+            bindContactFields(insStmt, id, uid, c);
+            if (sqlite3_step(insStmt) != SQLITE_DONE) {
+                cleanup();
+                exec("ROLLBACK;");
+                return false;
+            }
+        }
+    }
+
+    cleanup();
+
+    if (pruneMissing) {
+        QStringList existingUids;
+        sqlite3_stmt *selAll = nullptr;
+        if (sqlite3_prepare_v2(m_db, "SELECT uid FROM contacts WHERE address_book_id = ?;", -1, &selAll, nullptr) == SQLITE_OK) {
+            bindStr(selAll, 1, bookId);
+            while (sqlite3_step(selAll) == SQLITE_ROW)
+                existingUids << textCol(selAll, 0);
+            sqlite3_finalize(selAll);
+        }
+        sqlite3_stmt *del = nullptr;
+        if (sqlite3_prepare_v2(m_db, "DELETE FROM contacts WHERE address_book_id = ? AND uid = ?;", -1, &del, nullptr) == SQLITE_OK) {
+            for (const QString &u : existingUids) {
+                if (!keepUids.contains(u)) {
+                    sqlite3_reset(del);
+                    bindStr(del, 1, bookId);
+                    bindStr(del, 2, u);
+                    sqlite3_step(del);
+                }
+            }
+            sqlite3_finalize(del);
+        }
+    }
+
+    return exec("COMMIT;");
+}
+
+QList<ContactRecord> DbStore::contacts(const QString &addressBookId, const QString &searchQuery) const {
+    QMutexLocker lock(&m_mutex);
+    QList<ContactRecord> out;
+    if (!m_db)
+        return out;
+
+    const char *sql = addressBookId.isEmpty()
+                          ? "SELECT id, account_id, address_book_id, remote_id, etag, uid, display_name, given_name, "
+                            "family_name, primary_email, primary_phone, emails_json, phones_json, organization, "
+                            "title, birthday, notes, photo_data_uri, raw_vcf, updated_at "
+                            "FROM contacts;"
+                          : "SELECT id, account_id, address_book_id, remote_id, etag, uid, display_name, given_name, "
+                            "family_name, primary_email, primary_phone, emails_json, phones_json, organization, "
+                            "title, birthday, notes, photo_data_uri, raw_vcf, updated_at "
+                            "FROM contacts WHERE address_book_id = ?;";
+
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    if (!addressBookId.isEmpty())
+        bindStr(stmt, 1, addressBookId);
+
+    const QString q = searchQuery.trimmed();
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const ContactRecord c = readContactRow(stmt);
+        if (contactMatchesQuery(c, q))
+            out << c;
+    }
+    sqlite3_finalize(stmt);
+
+    std::sort(out.begin(), out.end(), [](const ContactRecord &a, const ContactRecord &b) {
+        const int cmp = QString::compare(contactSortKey(a), contactSortKey(b), Qt::CaseInsensitive);
+        if (cmp != 0)
+            return cmp < 0;
+        return a.id < b.id;
+    });
+    return out;
+}
+
+ContactRecord DbStore::contact(const QString &contactId) const {
+    QMutexLocker lock(&m_mutex);
+    ContactRecord c;
+    if (!m_db || contactId.isEmpty())
+        return c;
+    const char *sql =
+        "SELECT id, account_id, address_book_id, remote_id, etag, uid, display_name, given_name, "
+        "family_name, primary_email, primary_phone, emails_json, phones_json, organization, "
+        "title, birthday, notes, photo_data_uri, raw_vcf, updated_at "
+        "FROM contacts WHERE id = ?;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return c;
+    bindStr(stmt, 1, contactId);
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+        c = readContactRow(stmt);
+    sqlite3_finalize(stmt);
+    return c;
+}
+
+bool DbStore::deleteContact(const QString &contactId) {
+    QMutexLocker lock(&m_mutex);
+    if (!m_db)
+        return false;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "DELETE FROM contacts WHERE id = ?;", -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    bindStr(stmt, 1, contactId);
+    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
 }
