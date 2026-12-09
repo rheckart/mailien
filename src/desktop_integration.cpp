@@ -33,6 +33,28 @@ QString fencedBlock() {
         "-- mailien:end");
 }
 
+void sendDesktopNotification(const QString &summary, const QString &body,
+                             const QVariantMap &hints, int timeoutMs) {
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected())
+        return;
+
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.Notifications"),
+        QStringLiteral("/org/freedesktop/Notifications"),
+        QStringLiteral("org.freedesktop.Notifications"),
+        QStringLiteral("Notify"));
+    msg << QStringLiteral("Mailien")
+        << static_cast<uint>(0)
+        << QStringLiteral("mailien")
+        << summary
+        << body
+        << QStringList()
+        << hints
+        << timeoutMs;
+    bus.asyncCall(msg);
+}
+
 } // namespace
 
 DesktopIntegration::DesktopIntegration(QObject *parent) : QObject(parent) {}
@@ -124,18 +146,16 @@ bool DesktopIntegration::sendToRunningInstance(const QString &argument, const QS
 }
 
 void DesktopIntegration::notifyNewMail(const QString &summary, const QString &body) {
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
-        "org.freedesktop.Notifications", "Notify");
-    msg << QString("Mailien")
-        << static_cast<uint>(0)
-        << QString("mailien")
-        << summary
-        << body
-        << QStringList()
-        << QVariantMap()
-        << 5000;
-    QDBusConnection::sessionBus().asyncCall(msg);
+    sendDesktopNotification(summary, body, QVariantMap(), 5000);
+}
+
+void DesktopIntegration::notifyReminder(const QString &title, const QString &body) {
+    QVariantMap hints;
+    hints.insert(QStringLiteral("urgency"), QVariant::fromValue(static_cast<uchar>(2)));
+    hints.insert(QStringLiteral("category"), QStringLiteral("x-kde.event"));
+    hints.insert(QStringLiteral("desktop-entry"), QStringLiteral("mailien"));
+    const QString summary = title.isEmpty() ? QStringLiteral("Calendar reminder") : title;
+    sendDesktopNotification(summary, body, hints, 0);
 }
 
 bool DesktopIntegration::isDefaultMailClient(const QString &bindingsPath, bool checkXdg) {

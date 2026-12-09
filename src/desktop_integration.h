@@ -28,6 +28,7 @@ public:
 
     // Desktop Notifications (org.freedesktop.Notifications)
     static void notifyNewMail(const QString &summary, const QString &body);
+    static void notifyReminder(const QString &title, const QString &body);
 
     // Default mail client + Hyprland bindings.lua management
     static bool isDefaultMailClient(const QString &bindingsPath = {}, bool checkXdg = true);
