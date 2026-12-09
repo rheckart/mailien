@@ -415,7 +415,7 @@ Rectangle {
                                 horizontalAlignment: Text.AlignHCenter
                                 text: Qt.locale().dayName(root.jsDowToQtDow((root.firstDow + index) % 7), Locale.NarrowFormat)
                                 font.pixelSize: Math.max(10, theme.textSize - 3)
-                                color: theme.textFaint
+                                color: theme.textMuted
                             }
                         }
 
@@ -449,7 +449,7 @@ Rectangle {
                                     font.bold: miniCell.isSelected || miniCell.isToday
                                     color: miniCell.isSelected
                                            ? theme.accentForeground
-                                           : (miniCell.modelData.inMonth ? theme.foreground : theme.textFaint)
+                                           : (miniCell.modelData.inMonth ? theme.foreground : theme.textMuted)
                                 }
 
                                 Rectangle {
@@ -484,7 +484,7 @@ Rectangle {
                     text: qsTr("Calendars")
                     font.pixelSize: Math.max(11, theme.textSize - 2)
                     font.bold: true
-                    color: theme.textFaint
+                    color: theme.textMuted
                 }
 
                 ListView {
@@ -552,7 +552,7 @@ Rectangle {
                                     Layout.fillWidth: true
                                     text: calRow.accountEmail
                                     font.pixelSize: Math.max(10, theme.textSize - 3)
-                                    color: theme.textFaint
+                                    color: theme.textMuted
                                     elide: Text.ElideRight
                                 }
                             }
@@ -562,7 +562,7 @@ Rectangle {
                                 implicitWidth: roLbl.implicitWidth + 8
                                 implicitHeight: 16
                                 radius: Math.min(3, theme.radius)
-                                color: theme.surfaceRaised
+                                color: theme.background
                                 border.color: theme.borderColor
 
                                 Label {
@@ -570,7 +570,7 @@ Rectangle {
                                     anchors.centerIn: parent
                                     text: qsTr("Read-only")
                                     font.pixelSize: Math.max(9, theme.textSize - 4)
-                                    color: theme.textFaint
+                                    color: theme.textMuted
                                 }
                             }
                         }
@@ -591,7 +591,7 @@ Rectangle {
                         wrapMode: Text.Wrap
                         text: qsTr("No calendars yet")
                         font.pixelSize: Math.max(11, theme.textSize - 1)
-                        color: theme.textFaint
+                        color: theme.textMuted
                     }
                 }
             }
@@ -807,7 +807,7 @@ Rectangle {
                                     Layout.preferredWidth: 46
                                     text: qsTr("All Day")
                                     font.pixelSize: Math.max(10, theme.textSize - 3)
-                                    color: theme.textFaint
+                                    color: theme.textMuted
                                 }
 
                                 Flow {
@@ -934,7 +934,7 @@ Rectangle {
                                                 text: hourSlot.slotTime
                                                 font.family: theme.fontMono
                                                 font.pixelSize: Math.max(10, theme.textSize - 2)
-                                                color: theme.textFaint
+                                                color: theme.textMuted
                                             }
 
                                             Rectangle {
@@ -1237,7 +1237,7 @@ Rectangle {
                                                 Layout.fillWidth: true
                                                 text: detailCard.modelData.description
                                                 font.pixelSize: Math.max(11, theme.textSize - 2)
-                                                color: theme.textFaint
+                                                color: theme.textMuted
                                                 wrapMode: Text.Wrap
                                                 maximumLineCount: 4
                                                 elide: Text.ElideRight
@@ -1265,7 +1265,7 @@ Rectangle {
                                         horizontalAlignment: Text.AlignHCenter
                                         wrapMode: Text.Wrap
                                         text: qsTr("No events scheduled for this day")
-                                        color: theme.textFaint
+                                        color: theme.textMuted
                                     }
 
                                     AccentButton {
@@ -1399,7 +1399,7 @@ Rectangle {
                                     anchors.centerIn: parent
                                     text: qsTr("All Day")
                                     font.pixelSize: Math.max(10, theme.textSize - 3)
-                                    color: theme.textFaint
+                                    color: theme.textMuted
                                 }
 
                                 Rectangle {
@@ -1540,7 +1540,7 @@ Rectangle {
                                         anchors.topMargin: 10
                                         text: qsTr("Events")
                                         font.pixelSize: Math.max(10, theme.textSize - 3)
-                                        color: theme.textFaint
+                                        color: theme.textMuted
                                     }
 
                                     Rectangle {
@@ -1634,7 +1634,7 @@ Rectangle {
                                                                 visible: wkCard.modelData.isRecurring
                                                                 text: "↻"
                                                                 font.pixelSize: Math.max(10, theme.textSize - 3)
-                                                                color: theme.textFaint
+                                                                color: theme.textMuted
                                                             }
                                                         }
 
@@ -1808,7 +1808,7 @@ Rectangle {
                                                         font.bold: monthCell.isToday || monthCell.isSelected
                                                         color: monthCell.isToday
                                                                ? theme.accentForeground
-                                                               : (monthCell.cellDay.inMonth ? theme.foreground : theme.textFaint)
+                                                               : (monthCell.cellDay.inMonth ? theme.foreground : theme.textMuted)
                                                     }
                                                 }
 
@@ -1819,7 +1819,7 @@ Rectangle {
                                                     text: "+"
                                                     font.bold: true
                                                     font.pixelSize: Math.max(11, theme.textSize - 1)
-                                                    color: theme.textFaint
+                                                    color: theme.textMuted
                                                 }
                                             }
 
@@ -2057,7 +2057,7 @@ Rectangle {
                                                 font.family: theme.fontMono
                                                 font.pixelSize: Math.max(9, theme.textSize - 4)
                                                 font.bold: true
-                                                color: agRow.dateIso === root.todayIso ? theme.accentForeground : theme.textFaint
+                                                color: agRow.dateIso === root.todayIso ? theme.accentForeground : theme.foreground
                                             }
                                             Label {
                                                 Layout.alignment: Qt.AlignHCenter
@@ -2147,7 +2147,7 @@ Rectangle {
                                             Layout.fillWidth: true
                                             text: agRow.attendeesText
                                             font.pixelSize: Math.max(10, theme.textSize - 2)
-                                            color: theme.textFaint
+                                            color: theme.textMuted
                                             elide: Text.ElideRight
                                         }
                                     }

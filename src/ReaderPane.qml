@@ -250,7 +250,7 @@ Rectangle {
                                             text: msgDelegate.fromEmail.length > 0 ? ("<" + msgDelegate.fromEmail + ">") : ""
                                             font.family: theme.fontMono
                                             font.pixelSize: Math.max(11, theme.textSize - 2)
-                                            color: theme.textFaint
+                                            color: theme.textMuted
                                             elide: Text.ElideRight
                                         }
                                     }
@@ -280,7 +280,7 @@ Rectangle {
                                     text: msgDelegate.dateText
                                     font.family: theme.fontMono
                                     font.pixelSize: Math.max(11, theme.textSize - 2)
-                                    color: theme.textFaint
+                                    color: theme.textMuted
                                 }
                             }
 
@@ -327,7 +327,7 @@ Rectangle {
                             Layout.fillWidth: true
                             implicitHeight: inviteCol.implicitHeight + 20
                             visible: msgDelegate.expanded && msgDelegate.hasInvite
-                            color: theme.surfaceMuted
+                            color: theme.surfaceRaised
                             border.color: theme.borderStrong
                             border.width: 1
                             radius: Math.min(4, theme.radius)
@@ -408,7 +408,6 @@ Rectangle {
                                         objectName: "inviteAcceptBtn"
                                         text: qsTr("Accept")
                                         highlighted: msgDelegate.inviteRsvpStatus === "ACCEPTED"
-                                        flat: msgDelegate.inviteRsvpStatus !== "ACCEPTED"
                                         implicitHeight: 26
                                         onClicked: backend.rsvpMessageInvite(msgDelegate.messageId, "ACCEPTED")
                                     }
@@ -417,7 +416,6 @@ Rectangle {
                                         objectName: "inviteMaybeBtn"
                                         text: qsTr("Maybe")
                                         highlighted: msgDelegate.inviteRsvpStatus === "TENTATIVE"
-                                        flat: msgDelegate.inviteRsvpStatus !== "TENTATIVE"
                                         implicitHeight: 26
                                         onClicked: backend.rsvpMessageInvite(msgDelegate.messageId, "TENTATIVE")
                                     }
@@ -426,7 +424,6 @@ Rectangle {
                                         objectName: "inviteDeclineBtn"
                                         text: qsTr("Decline")
                                         highlighted: msgDelegate.inviteRsvpStatus === "DECLINED"
-                                        flat: msgDelegate.inviteRsvpStatus !== "DECLINED"
                                         implicitHeight: 26
                                         onClicked: backend.rsvpMessageInvite(msgDelegate.messageId, "DECLINED")
                                     }
@@ -434,7 +431,6 @@ Rectangle {
                                     AccentButton {
                                         objectName: "inviteOpenCalBtn"
                                         text: qsTr("Add / Open Calendar")
-                                        flat: true
                                         implicitHeight: 26
                                         onClicked: backend.openInviteInCalendar(msgDelegate.messageId)
                                     }
@@ -485,7 +481,7 @@ Rectangle {
                                     implicitWidth: attRow.implicitWidth + 16
                                     implicitHeight: 30
                                     radius: Math.min(4, theme.radius)
-                                    color: theme.surfaceMuted
+                                    color: theme.surfaceRaised
                                     border.color: theme.borderColor
 
                                     RowLayout {
@@ -501,17 +497,15 @@ Rectangle {
                                             text: modelData.sizeText
                                             font.family: theme.fontMono
                                             font.pixelSize: Math.max(10, theme.textSize - 2)
-                                            color: theme.textFaint
+                                            color: theme.textMuted
                                         }
                                         AccentButton {
                                             text: qsTr("Open")
-                                            flat: true
                                             implicitHeight: 24
                                             onClicked: backend.openAttachment(modelData.id, modelData.filename)
                                         }
                                         AccentButton {
                                             text: qsTr("Save")
-                                            flat: true
                                             implicitHeight: 24
                                             onClicked: backend.saveAttachment(modelData.id, modelData.filename)
                                         }
@@ -530,7 +524,7 @@ Rectangle {
         anchors.centerIn: parent
         visible: backend.selectedThreadId.length === 0
         text: qsTr("Select a conversation to read")
-        color: theme.textFaint
+        color: theme.textMuted
         font.pixelSize: theme.textSize + 1
     }
 }

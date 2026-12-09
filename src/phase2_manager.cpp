@@ -475,7 +475,8 @@ void Phase2Manager::syncCalendarsInternal(const QString &onlyAccountId, bool use
             refreshCalendars();
             refreshOccurrences();
             emit inviteUpdated();
-            checkRemindersNow();
+            if (!isOffscreenRun())
+                checkRemindersNow();
         }
     };
 
@@ -798,7 +799,8 @@ void Phase2Manager::saveEditingEvent(const QVariantMap &fields) {
     emit eventEditorChanged();
     refreshOccurrences();
     emit inviteUpdated();
-    checkRemindersNow();
+    if (!isOffscreenRun())
+        checkRemindersNow();
 
     if (!m_demoMode) {
         if (movedCalendar && !previousRemoteId.isEmpty()) {
@@ -1316,7 +1318,8 @@ void Phase2Manager::rsvpMessageInvite(const QString &messageId, const QString &p
     m_db->upsertCalendarEvents(ev.accountId, ev.calendarId, {ev}, false);
     refreshOccurrences();
     emit inviteUpdated();
-    checkRemindersNow();
+    if (!isOffscreenRun())
+        checkRemindersNow();
 
     const QString statusLabel = (normStat == "ACCEPTED")
                                     ? QStringLiteral("Accepted")

@@ -250,7 +250,7 @@ Rectangle {
                     text: qsTr("Address Books")
                     font.pixelSize: Math.max(11, theme.textSize - 2)
                     font.bold: true
-                    color: theme.textFaint
+                    color: theme.textMuted
                 }
 
                 ListView {
@@ -305,7 +305,7 @@ Rectangle {
                                     Layout.fillWidth: true
                                     text: bookRow.accountEmail
                                     font.pixelSize: Math.max(10, theme.textSize - 3)
-                                    color: theme.textFaint
+                                    color: theme.textMuted
                                     elide: Text.ElideRight
                                 }
                             }
@@ -315,7 +315,7 @@ Rectangle {
                                 implicitWidth: bookRoLbl.implicitWidth + 8
                                 implicitHeight: 16
                                 radius: Math.min(3, theme.radius)
-                                color: theme.surfaceRaised
+                                color: theme.background
                                 border.color: theme.borderColor
 
                                 Label {
@@ -324,7 +324,7 @@ Rectangle {
                                     text: qsTr("RO")
                                     font.family: theme.fontMono
                                     font.pixelSize: Math.max(9, theme.textSize - 4)
-                                    color: theme.textFaint
+                                    color: theme.textMuted
                                 }
                             }
 
@@ -354,7 +354,7 @@ Rectangle {
                         wrapMode: Text.Wrap
                         text: qsTr("No address books")
                         font.pixelSize: Math.max(11, theme.textSize - 1)
-                        color: theme.textFaint
+                        color: theme.textMuted
                     }
                 }
             }
@@ -596,7 +596,7 @@ Rectangle {
                 anchors.centerIn: parent
                 visible: !root.isEditing && (!backend.selectedContactId || backend.selectedContactId.length === 0)
                 text: qsTr("Select a contact to view details")
-                color: theme.textFaint
+                color: theme.textMuted
                 font.pixelSize: theme.textSize + 1
             }
 
@@ -750,7 +750,7 @@ Rectangle {
                             id: fieldsCard
                             Layout.fillWidth: true
                             implicitHeight: fieldsCol.implicitHeight + 8
-                            color: theme.surfaceMuted
+                            color: theme.background
                             border.color: theme.borderColor
                             border.width: 1
                             radius: Math.min(4, theme.radius)
@@ -781,7 +781,7 @@ Rectangle {
                                         Label {
                                             Layout.preferredWidth: 110
                                             text: qsTr("Email")
-                                            color: theme.textFaint
+                                            color: theme.textMuted
                                             font.pixelSize: Math.max(11, theme.textSize - 1)
                                         }
                                         Label {
@@ -794,7 +794,7 @@ Rectangle {
                                         Label {
                                             text: qsTr("Compose")
                                             font.pixelSize: Math.max(10, theme.textSize - 2)
-                                            color: emMouse.containsMouse ? theme.foreground : theme.textFaint
+                                            color: emMouse.containsMouse ? theme.foreground : theme.accent
                                         }
                                     }
 
@@ -832,7 +832,7 @@ Rectangle {
                                         Label {
                                             Layout.preferredWidth: 110
                                             text: qsTr("Secondary Email")
-                                            color: theme.textFaint
+                                            color: theme.textMuted
                                             font.pixelSize: Math.max(11, theme.textSize - 1)
                                         }
                                         Label {
@@ -845,7 +845,7 @@ Rectangle {
                                         Label {
                                             text: qsTr("Compose")
                                             font.pixelSize: Math.max(10, theme.textSize - 2)
-                                            color: secEmMouse.containsMouse ? theme.foreground : theme.textFaint
+                                            color: secEmMouse.containsMouse ? theme.foreground : theme.accent
                                         }
                                     }
 
@@ -883,7 +883,7 @@ Rectangle {
                                         Label {
                                             Layout.preferredWidth: 110
                                             text: qsTr("Phone")
-                                            color: theme.textFaint
+                                            color: theme.textMuted
                                             font.pixelSize: Math.max(11, theme.textSize - 1)
                                         }
                                         Label {
@@ -898,7 +898,7 @@ Rectangle {
                                             font.pixelSize: Math.max(10, theme.textSize - 2)
                                             color: root.copiedFieldKey === "phone"
                                                    ? theme.success
-                                                   : (phMouse.containsMouse ? theme.foreground : theme.textFaint)
+                                                   : (phMouse.containsMouse ? theme.foreground : theme.textMuted)
                                         }
                                     }
 
@@ -936,7 +936,7 @@ Rectangle {
                                         Label {
                                             Layout.preferredWidth: 110
                                             text: qsTr("Organization")
-                                            color: theme.textFaint
+                                            color: theme.textMuted
                                             font.pixelSize: Math.max(11, theme.textSize - 1)
                                         }
                                         Label {
@@ -950,7 +950,7 @@ Rectangle {
                                             font.pixelSize: Math.max(10, theme.textSize - 2)
                                             color: root.copiedFieldKey === "org"
                                                    ? theme.success
-                                                   : (orgMouse.containsMouse ? theme.foreground : theme.textFaint)
+                                                   : (orgMouse.containsMouse ? theme.foreground : theme.textMuted)
                                         }
                                     }
 
@@ -988,7 +988,7 @@ Rectangle {
                                         Label {
                                             Layout.preferredWidth: 110
                                             text: qsTr("Birthday")
-                                            color: theme.textFaint
+                                            color: theme.textMuted
                                             font.pixelSize: Math.max(11, theme.textSize - 1)
                                         }
                                         Label {
@@ -1003,7 +1003,7 @@ Rectangle {
                                             font.pixelSize: Math.max(10, theme.textSize - 2)
                                             color: root.copiedFieldKey === "birthday"
                                                    ? theme.success
-                                                   : (bdMouse.containsMouse ? theme.foreground : theme.textFaint)
+                                                   : (bdMouse.containsMouse ? theme.foreground : theme.textMuted)
                                         }
                                     }
 
@@ -1045,7 +1045,7 @@ Rectangle {
                                             Layout.preferredWidth: 110
                                             Layout.alignment: Qt.AlignTop
                                             text: qsTr("Notes")
-                                            color: theme.textFaint
+                                            color: theme.textMuted
                                             font.pixelSize: Math.max(11, theme.textSize - 1)
                                         }
                                         Label {
@@ -1060,7 +1060,7 @@ Rectangle {
                                             font.pixelSize: Math.max(10, theme.textSize - 2)
                                             color: root.copiedFieldKey === "notes"
                                                    ? theme.success
-                                                   : (notesMouse.containsMouse ? theme.foreground : theme.textFaint)
+                                                   : (notesMouse.containsMouse ? theme.foreground : theme.textMuted)
                                         }
                                     }
 
@@ -1298,7 +1298,7 @@ Rectangle {
                                 Rectangle {
                                     Layout.fillWidth: true
                                     Layout.preferredHeight: 130
-                                    color: theme.surfaceMuted
+                                    color: theme.background
                                     border.color: notesEditor.activeFocus ? theme.accent : theme.borderColor
                                     border.width: 1
                                     radius: Math.min(4, theme.radius)
@@ -1327,7 +1327,7 @@ Rectangle {
                                                 anchors.margins: 10
                                                 text: qsTr("Add notes about this contact...")
                                                 font: notesEditor.font
-                                                color: theme.textFaint
+                                                color: theme.textMuted
                                                 visible: notesEditor.length === 0 && !notesEditor.preeditText
                                                 wrapMode: Text.Wrap
                                             }
