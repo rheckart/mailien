@@ -211,7 +211,7 @@ TrayIconImageList renderIconPixmaps() {
         return images;
 
     const QIcon icon = QIcon::fromTheme(QStringLiteral("mailien"),
-                                        QIcon(QStringLiteral(":/mailien.svg")));
+                                        QIcon(QStringLiteral(":/mailien.png")));
     if (icon.isNull())
         return images;
 

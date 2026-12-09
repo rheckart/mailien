@@ -40,7 +40,7 @@ int main(int argc, char *argv[]) {
     app.setApplicationName("mailien");
     app.setApplicationVersion("0.1.0");
     app.setDesktopFileName("mailien");
-    app.setWindowIcon(QIcon::fromTheme("mailien", QIcon(":/mailien.svg")));
+    app.setWindowIcon(QIcon::fromTheme("mailien", QIcon(":/mailien.png")));
 
     if (!demoMode && !offscreen) {
         const QString forwardArg = !launchArg.isEmpty()

@@ -14,7 +14,7 @@
         <file alias="EventEditorDialog.qml">EventEditorDialog.qml</file>
         <file alias="ContactsView.qml">ContactsView.qml</file>
         <file alias="Phase2Placeholder.qml">Phase2Placeholder.qml</file>
-        <file alias="mailien.svg">../share/mailien.svg</file>
+        <file alias="mailien.png">../share/icons/hicolor/512x512/apps/mailien.png</file>
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/da.json">i18n/da.json</file>
     </qresource>

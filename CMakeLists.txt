@@ -40,5 +40,5 @@ set_tests_properties(mailien_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscr
 include(GNUInstallDirs)
 install(TARGETS mailien RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES share/mailien.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
-install(FILES share/mailien.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+install(DIRECTORY share/icons/hicolor DESTINATION ${CMAKE_INSTALL_DATADIR}/icons)
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/mailien)
