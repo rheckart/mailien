@@ -15,6 +15,7 @@
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QUrl>
 #include <QUuid>
@@ -28,12 +29,27 @@ QString colorHex(const QColor &c) {
     return c.name(QColor::HexRgb);
 }
 
-QString quoteHtmlReply(const MessageRecord &msg) {
+QString cleanPlainMessageBody(const MessageRecord &msg) {
+    QString raw = !msg.bodyText.trimmed().isEmpty()
+                      ? msg.bodyText
+                      : HtmlSanitizer::htmlToPlainText(msg.bodyHtml);
+    raw.replace("\r\n", "\n");
+    raw.replace('\r', '\n');
+    static const QRegularExpression multiBlankRe("\n{3,}");
+    raw.replace(multiBlankRe, "\n\n");
+    return raw.trimmed();
+}
+
+QString quotePlainReply(const MessageRecord &msg) {
     const QString dateStr = QDateTime::fromMSecsSinceEpoch(msg.dateMs).toString(Qt::RFC2822Date);
-    const QString sender = EmailAddress{msg.fromName, msg.fromEmail}.formatted().toHtmlEscaped();
-    const QString body = !msg.bodyHtml.isEmpty() ? msg.bodyHtml : HtmlSanitizer::plainTextToHtml(msg.bodyText);
-    return QString("<p><br></p><div>On %1, %2 wrote:</div><blockquote style=\"margin:8px 0;padding-left:12px;border-left:2px solid #888;\">%3</blockquote>")
-        .arg(dateStr.toHtmlEscaped(), sender, body);
+    const QString sender = EmailAddress{msg.fromName, msg.fromEmail}.formatted();
+    const QString raw = cleanPlainMessageBody(msg);
+    QStringList quotedLines;
+    if (!raw.isEmpty()) {
+        for (const QString &line : raw.split('\n'))
+            quotedLines << (line.trimmed().isEmpty() ? QString(">") : QString("> " + line));
+    }
+    return QString("\n\nOn %1, %2 wrote:\n%3").arg(dateStr, sender, quotedLines.join('\n'));
 }
 
 } // namespace
@@ -545,9 +561,10 @@ void Backend::openExternalLink(const QString &url) {
 
 // Composer
 QString Backend::activeComposeHtmlBodyWithSignature(const IdentityRecord &id) const {
-    if (id.signatureHtml.isEmpty())
+    const QString sigText = HtmlSanitizer::htmlToPlainText(id.signatureHtml).trimmed();
+    if (sigText.isEmpty())
         return {};
-    return "<p><br></p><div class=\"mailien-sig\">" + id.signatureHtml + "</div>";
+    return "\n\n-- \n" + sigText;
 }
 
 void Backend::openNewCompose() {
@@ -618,7 +635,7 @@ void Backend::openReply(bool replyAll) {
     m_composeBcc.clear();
 
     const QString sig = (pickedIdx >= 0 && pickedIdx < ids.size()) ? activeComposeHtmlBodyWithSignature(ids[pickedIdx]) : QString();
-    m_composeBodyHtml = sig + quoteHtmlReply(last);
+    m_composeBodyHtml = sig + quotePlainReply(last);
     m_composeOpen = true;
     emit composeChanged();
 }
@@ -658,10 +675,10 @@ void Backend::openForward() {
     m_composeAccountId = last.accountId;
 
     const QString sig = (pickedIdx >= 0 && pickedIdx < ids.size()) ? activeComposeHtmlBodyWithSignature(ids[pickedIdx]) : QString();
-    const QString fwdBody = !last.bodyHtml.isEmpty() ? last.bodyHtml : HtmlSanitizer::plainTextToHtml(last.bodyText);
-    m_composeBodyHtml = sig + QString("<p><br></p><div>---------- Forwarded message ----------<br>From: %1<br>Subject: %2</div>%3")
-                                  .arg(EmailAddress{last.fromName, last.fromEmail}.formatted().toHtmlEscaped(),
-                                       last.subject.toHtmlEscaped(), fwdBody);
+    const QString fwdBody = cleanPlainMessageBody(last);
+    m_composeBodyHtml = sig + QString("\n\n---------- Forwarded message ----------\nFrom: %1\nSubject: %2\n\n%3")
+                                  .arg(EmailAddress{last.fromName, last.fromEmail}.formatted(),
+                                       last.subject, fwdBody);
     m_composeOpen = true;
     emit composeChanged();
 }
@@ -676,7 +693,7 @@ void Backend::openMailto(const QString &uri) {
     m_composeBcc = data.bcc.join(", ");
     m_composeSubject = data.subject;
     if (!data.body.isEmpty())
-        m_composeBodyHtml = HtmlSanitizer::plainTextToHtml(data.body) + m_composeBodyHtml;
+        m_composeBodyHtml = data.body + "\n\n" + m_composeBodyHtml;
     emit composeChanged();
 }
 
@@ -704,7 +721,7 @@ void Backend::saveDraftNow() {
     if (!m_db || m_composeAccountId.isEmpty())
         return;
     if (m_composeTo.trimmed().isEmpty() && m_composeSubject.trimmed().isEmpty()
-        && HtmlSanitizer::htmlToPlainText(m_composeBodyHtml).trimmed().isEmpty()) {
+        && m_composeBodyHtml.trimmed().isEmpty()) {
         return;
     }
 
@@ -720,8 +737,8 @@ void Backend::saveDraftNow() {
     d.cc = MimeCodec::parseAddressList(m_composeCc);
     d.bcc = MimeCodec::parseAddressList(m_composeBcc);
     d.subject = m_composeSubject;
-    d.bodyHtml = m_composeBodyHtml;
-    d.bodyText = HtmlSanitizer::htmlToPlainText(m_composeBodyHtml);
+    d.bodyText = m_composeBodyHtml;
+    d.bodyHtml = HtmlSanitizer::composeTextToHtml(m_composeBodyHtml);
     d.attachmentPaths = m_composeAttachmentsModel.paths();
     d.updatedAt = QDateTime::currentMSecsSinceEpoch();
     m_db->saveDraft(d);
@@ -830,8 +847,8 @@ void Backend::sendCompose() {
     draft.cc = ccAddrs;
     draft.bcc = bccAddrs;
     draft.subject = m_composeSubject;
-    draft.bodyHtml = m_composeBodyHtml;
-    draft.bodyText = HtmlSanitizer::htmlToPlainText(m_composeBodyHtml);
+    draft.bodyText = m_composeBodyHtml;
+    draft.bodyHtml = HtmlSanitizer::composeTextToHtml(m_composeBodyHtml);
     draft.attachmentPaths = m_composeAttachmentsModel.paths();
 
     m_composeSending = true;

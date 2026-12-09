@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import QtQuick.Templates as T
 
 Popup {
     id: root
@@ -17,6 +18,10 @@ Popup {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     padding: 0
     onClosed: backend.setSettingsOpen(false)
+
+    Overlay.modal: Rectangle {
+        color: theme.light ? Qt.rgba(0, 0, 0, 0.30) : Qt.rgba(0, 0, 0, 0.58)
+    }
 
     background: Rectangle {
         color: theme.background
@@ -214,18 +219,18 @@ Popup {
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: 8
-                                    TextField {
+                                    FlatTextField {
                                         id: fmName
                                         Layout.fillWidth: true
                                         placeholderText: qsTr("Your Name")
                                     }
-                                    TextField {
+                                    FlatTextField {
                                         id: fmEmail
                                         Layout.fillWidth: true
                                         placeholderText: qsTr("you@fastmail.com")
                                     }
                                 }
-                                TextField {
+                                FlatTextField {
                                     id: fmToken
                                     Layout.fillWidth: true
                                     echoMode: TextInput.Password
@@ -234,13 +239,13 @@ Popup {
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: 8
-                                    TextField {
+                                    FlatTextField {
                                         id: fmAppPw
                                         Layout.fillWidth: true
                                         echoMode: TextInput.Password
                                         placeholderText: qsTr("Optional CalDAV/CardDAV App Password (for Phase 2)")
                                     }
-                                    TextField {
+                                    FlatTextField {
                                         id: fmUrl
                                         Layout.fillWidth: true
                                         Layout.minimumWidth: 270
@@ -312,13 +317,13 @@ Popup {
                                             text: qsTr("Import client_secret.json")
                                             onClicked: backend.importGoogleOAuthJson()
                                         }
-                                        TextField {
+                                        FlatTextField {
                                             id: oauthClientIdField
                                             Layout.fillWidth: true
                                             text: backend.importedOAuthClientId
                                             placeholderText: qsTr("OAuth Client ID")
                                         }
-                                        TextField {
+                                        FlatTextField {
                                             id: oauthClientSecretField
                                             Layout.fillWidth: true
                                             text: backend.importedOAuthClientSecret
@@ -374,17 +379,17 @@ Popup {
                                     RowLayout {
                                         Layout.fillWidth: true
                                         spacing: 8
-                                        TextField {
+                                        FlatTextField {
                                             id: gmImapName
                                             Layout.fillWidth: true
                                             placeholderText: qsTr("Your Name")
                                         }
-                                        TextField {
+                                        FlatTextField {
                                             id: gmImapEmail
                                             Layout.fillWidth: true
                                             placeholderText: qsTr("you@gmail.com")
                                         }
-                                        TextField {
+                                        FlatTextField {
                                             id: gmImapPw
                                             Layout.fillWidth: true
                                             echoMode: TextInput.Password
@@ -424,25 +429,60 @@ Popup {
                     ComboBox {
                         id: sigIdBox
                         Layout.fillWidth: true
+                        implicitHeight: 32
+                        topInset: 0
+                        bottomInset: 0
+                        leftPadding: 10
+                        rightPadding: 28
+                        font.pixelSize: theme.textSize
                         model: backend.identitiesModel
                         textRole: "formatted"
                         valueRole: "signatureHtml"
                         Material.roundedScale: theme.radius
+                        background: Rectangle {
+                            color: theme.background
+                            border.color: sigIdBox.activeFocus || sigIdBox.popup.visible ? theme.accent : theme.borderColor
+                            border.width: 1
+                            radius: Math.min(4, theme.radius)
+                        }
                         onActivated: sigEditor.text = currentValue || ""
                         onCountChanged: if (count > 0 && currentIndex >= 0 && sigEditor.text.length === 0) sigEditor.text = currentValue || ""
                     }
 
-                    ScrollView {
+                    Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        TextArea {
-                            id: sigEditor
-                            wrapMode: TextEdit.Wrap
-                            placeholderText: qsTr("<p>Best regards,<br>Your Name</p>")
-                            background: Rectangle {
-                                color: theme.surfaceMuted
-                                border.color: theme.borderColor
-                                radius: Math.min(4, theme.radius)
+                        color: theme.surfaceMuted
+                        border.color: sigEditor.activeFocus ? theme.accent : theme.borderColor
+                        border.width: 1
+                        radius: Math.min(4, theme.radius)
+                        clip: true
+
+                        ScrollView {
+                            anchors.fill: parent
+                            anchors.margins: 1
+                            contentWidth: availableWidth
+                            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                            T.TextArea {
+                                id: sigEditor
+                                wrapMode: TextEdit.Wrap
+                                selectByMouse: true
+                                padding: 10
+                                color: theme.foreground
+                                selectionColor: theme.accent
+                                selectedTextColor: theme.accentForeground
+                                font.pixelSize: theme.textSize
+
+                                Text {
+                                    anchors.fill: parent
+                                    anchors.margins: 10
+                                    text: qsTr("<p>Best regards,<br>Your Name</p>")
+                                    font: sigEditor.font
+                                    color: theme.textFaint
+                                    visible: sigEditor.length === 0 && !sigEditor.preeditText
+                                    wrapMode: Text.Wrap
+                                }
                             }
                         }
                     }

@@ -2,6 +2,7 @@
     <qresource prefix="/">
         <file alias="Main.qml">Main.qml</file>
         <file alias="AccentButton.qml">AccentButton.qml</file>
+        <file alias="FlatTextField.qml">FlatTextField.qml</file>
         <file alias="SidebarPane.qml">SidebarPane.qml</file>
         <file alias="ThreadListPane.qml">ThreadListPane.qml</file>
         <file alias="ReaderPane.qml">ReaderPane.qml</file>

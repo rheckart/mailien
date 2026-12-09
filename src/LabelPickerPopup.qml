@@ -15,6 +15,10 @@ Popup {
     focus: true
     padding: 16
 
+    Overlay.modal: Rectangle {
+        color: theme.light ? Qt.rgba(0, 0, 0, 0.30) : Qt.rgba(0, 0, 0, 0.58)
+    }
+
     background: Rectangle {
         color: theme.background
         border.color: theme.borderStrong
@@ -40,7 +44,7 @@ Popup {
             font.pixelSize: theme.textSize + 2
         }
 
-        TextField {
+        FlatTextField {
             id: filterField
             objectName: "labelFilterField"
             Layout.fillWidth: true

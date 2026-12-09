@@ -487,6 +487,16 @@ private slots:
         const QString wrappedPlain = HtmlSanitizer::wrapForViewer(HtmlSanitizer::plainTextToHtml("Hello"), "#dfede5", "#142620", "#8bcbb1", "#91ad9f", 14);
         QVERIFY(wrappedPlain.contains("#142620"));
         QVERIFY(!wrappedPlain.contains("#FAFAF7"));
+
+        const QString composedHtml = HtmlSanitizer::composeTextToHtml(
+            "Hello **bold** and *italic* <script>\n\n> quoted line");
+        QVERIFY(composedHtml.contains("<strong>bold</strong>"));
+        QVERIFY(composedHtml.contains("<em>italic</em>"));
+        QVERIFY(composedHtml.contains("&lt;script&gt;"));
+        QVERIFY(!composedHtml.contains("<script>"));
+        QVERIFY(composedHtml.contains("<blockquote"));
+        QVERIFY(composedHtml.contains("quoted line</blockquote>"));
+        QVERIFY(!composedHtml.contains("background"));
     }
 
     void jmapProviderMockServerAndSyncEngine() {
@@ -1134,6 +1144,20 @@ private slots:
         QTRY_VERIFY(window->activeFocusItem() != nullptr && window->activeFocusItem()->objectName() == QString("composeToField"));
         QTest::keyClick(window, 'z');
         QTRY_COMPARE(backend.composeTo(), QString("z"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!backend.composeOpen());
+        QTRY_VERIFY(!composeOverlay->property("visible").toBool());
+
+        // Reply opens with plain quoted text (no raw HTML tables) and cursor at top of composeBodyEditor
+        QTest::keyClick(window, 'r');
+        QTRY_VERIFY(backend.composeOpen());
+        QTRY_VERIFY(composeOverlay->property("opened").toBool());
+        QTRY_VERIFY(window->activeFocusItem() != nullptr && window->activeFocusItem()->objectName() == QString("composeBodyEditor"));
+        QCOMPARE(window->activeFocusItem()->property("cursorPosition").toInt(), 0);
+        QVERIFY(backend.composeBodyHtml().contains("wrote:"));
+        QVERIFY(backend.composeBodyHtml().contains("> "));
+        QVERIFY(!backend.composeBodyHtml().contains("<table"));
+        QVERIFY(!backend.composeBodyHtml().contains("bgcolor"));
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!backend.composeOpen());
         QTRY_VERIFY(!composeOverlay->property("visible").toBool());

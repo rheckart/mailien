@@ -143,3 +143,48 @@ QString HtmlSanitizer::plainTextToHtml(const QString &text) {
     esc.replace('\n', "<br>");
     return QString("<div style=\"white-space: pre-wrap;\">%1</div>").arg(esc);
 }
+
+QString HtmlSanitizer::composeTextToHtml(const QString &plainText) {
+    QString norm = plainText;
+    norm.replace("\r\n", "\n");
+    norm.replace('\r', '\n');
+    if (norm.trimmed().isEmpty())
+        return {};
+
+    auto formatInline = [](const QString &line) {
+        QString esc = line.toHtmlEscaped();
+        static const QRegularExpression boldRe(R"re(\*\*([^*\n]+?)\*\*)re");
+        static const QRegularExpression italicRe(R"re(\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*)re");
+        esc.replace(boldRe, "<strong>\\1</strong>");
+        esc.replace(italicRe, "<em>\\1</em>");
+        return esc;
+    };
+
+    const QStringList lines = norm.split('\n');
+    QStringList blocks;
+    int i = 0;
+    while (i < lines.size()) {
+        if (lines[i].startsWith('>')) {
+            QStringList quoteLines;
+            while (i < lines.size() && lines[i].startsWith('>')) {
+                QString q = lines[i].mid(1);
+                if (q.startsWith(' '))
+                    q.remove(0, 1);
+                quoteLines << formatInline(q);
+                ++i;
+            }
+            blocks << QString("<blockquote style=\"margin:8px 0;padding-left:12px;border-left:2px solid #888;\">%1</blockquote>")
+                          .arg(quoteLines.join("<br>"));
+        } else if (lines[i].trimmed().isEmpty()) {
+            ++i;
+        } else {
+            QStringList paraLines;
+            while (i < lines.size() && !lines[i].startsWith('>') && !lines[i].trimmed().isEmpty()) {
+                paraLines << formatInline(lines[i]);
+                ++i;
+            }
+            blocks << QString("<p>%1</p>").arg(paraLines.join("<br>"));
+        }
+    }
+    return blocks.join('\n');
+}

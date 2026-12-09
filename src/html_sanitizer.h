@@ -24,4 +24,5 @@ public:
 
     static QString htmlToPlainText(const QString &html);
     static QString plainTextToHtml(const QString &text);
+    static QString composeTextToHtml(const QString &plainText);
 };

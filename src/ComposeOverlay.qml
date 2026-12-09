@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import QtQuick.Templates as T
 
 Popup {
     id: root
@@ -18,6 +19,10 @@ Popup {
     padding: 0
     onClosed: if (backend.composeOpen) backend.closeCompose()
 
+    Overlay.modal: Rectangle {
+        color: theme.light ? Qt.rgba(0, 0, 0, 0.30) : Qt.rgba(0, 0, 0, 0.58)
+    }
+
     background: Rectangle {
         color: theme.background
         border.color: theme.borderStrong
@@ -25,14 +30,49 @@ Popup {
         radius: theme.radius
     }
 
+    function wrapSelection(prefix, suffix) {
+        let s = bodyEditor.selectionStart
+        let e = bodyEditor.selectionEnd
+        if (e > s) {
+            let sel = bodyEditor.text.slice(s, e)
+            bodyEditor.remove(s, e)
+            bodyEditor.insert(s, prefix + sel + suffix)
+        } else {
+            let pos = bodyEditor.cursorPosition
+            bodyEditor.insert(pos, prefix + suffix)
+            bodyEditor.cursorPosition = pos + prefix.length
+        }
+        backend.setComposeBodyHtml(bodyEditor.text)
+        bodyEditor.forceActiveFocus()
+    }
+
+    function quoteSelection() {
+        let txt = bodyEditor.text
+        let s = bodyEditor.selectionStart
+        let e = bodyEditor.selectionEnd
+        let lineStart = txt.lastIndexOf("\n", Math.max(0, s - 1))
+        lineStart = lineStart < 0 ? 0 : lineStart + 1
+        let lineEnd = txt.indexOf("\n", e)
+        if (lineEnd < 0)
+            lineEnd = txt.length
+        let slice = txt.slice(lineStart, lineEnd)
+        let quoted = slice.split("\n").map(function(line) { return "> " + line }).join("\n")
+        bodyEditor.remove(lineStart, lineEnd)
+        bodyEditor.insert(lineStart, quoted)
+        backend.setComposeBodyHtml(bodyEditor.text)
+        bodyEditor.forceActiveFocus()
+    }
+
     onVisibleChanged: if (visible) {
         bodyEditor.text = backend.composeBodyHtml
+        bodyEditor.cursorPosition = 0
         if (toField.text.length === 0)
             toField.forceActiveFocus()
         else
             bodyEditor.forceActiveFocus()
     }
     onOpened: {
+        bodyEditor.cursorPosition = 0
         if (toField.text.length === 0)
             toField.forceActiveFocus()
         else
@@ -107,13 +147,26 @@ Popup {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
-                Label { Layout.preferredWidth: 58; text: qsTr("From"); color: theme.textMuted }
+                Label { Layout.preferredWidth: 68; text: qsTr("From"); color: theme.textMuted }
                 ComboBox {
+                    id: fromBox
                     Layout.fillWidth: true
+                    implicitHeight: 32
+                    topInset: 0
+                    bottomInset: 0
+                    leftPadding: 10
+                    rightPadding: 28
+                    font.pixelSize: theme.textSize
                     model: backend.identitiesModel
                     textRole: "formatted"
                     currentIndex: backend.composeIdentityIndex
                     Material.roundedScale: theme.radius
+                    background: Rectangle {
+                        color: theme.background
+                        border.color: fromBox.activeFocus || fromBox.popup.visible ? theme.accent : theme.borderColor
+                        border.width: 1
+                        radius: Math.min(4, theme.radius)
+                    }
                     onActivated: function(idx) { backend.setComposeIdentityIndex(idx) }
                 }
             }
@@ -121,11 +174,12 @@ Popup {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
-                Label { Layout.preferredWidth: 58; text: qsTr("To"); color: theme.textMuted }
-                TextField {
+                Label { Layout.preferredWidth: 68; text: qsTr("To"); color: theme.textMuted }
+                FlatTextField {
                     id: toField
                     objectName: "composeToField"
                     Layout.fillWidth: true
+                    implicitHeight: 32
                     text: backend.composeTo
                     placeholderText: qsTr("recipient@example.com")
                     onTextEdited: {
@@ -191,15 +245,17 @@ Popup {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
-                Label { Layout.preferredWidth: 58; text: qsTr("Cc / Bcc"); color: theme.textMuted }
-                TextField {
+                Label { Layout.preferredWidth: 68; text: qsTr("Cc / Bcc"); color: theme.textMuted }
+                FlatTextField {
                     Layout.fillWidth: true
+                    implicitHeight: 32
                     text: backend.composeCc
                     placeholderText: qsTr("Cc")
                     onTextEdited: backend.setComposeCc(text)
                 }
-                TextField {
+                FlatTextField {
                     Layout.fillWidth: true
+                    implicitHeight: 32
                     text: backend.composeBcc
                     placeholderText: qsTr("Bcc")
                     onTextEdited: backend.setComposeBcc(text)
@@ -209,18 +265,19 @@ Popup {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
-                Label { Layout.preferredWidth: 58; text: qsTr("Subject"); color: theme.textMuted }
-                TextField {
+                Label { Layout.preferredWidth: 68; text: qsTr("Subject"); color: theme.textMuted }
+                FlatTextField {
                     id: subjectField
                     objectName: "composeSubjectField"
                     Layout.fillWidth: true
+                    implicitHeight: 32
                     text: backend.composeSubject
                     placeholderText: qsTr("Subject")
                     onTextEdited: backend.setComposeSubject(text)
                 }
             }
 
-            // Simple HTML formatting strip
+            // Simple formatting strip
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 4
@@ -228,18 +285,18 @@ Popup {
                     text: "B"
                     font.bold: true
                     flat: true
-                    onClicked: bodyEditor.insert(bodyEditor.cursorPosition, "<b></b>")
+                    onClicked: root.wrapSelection("**", "**")
                 }
                 AccentButton {
                     text: "I"
                     font.italic: true
                     flat: true
-                    onClicked: bodyEditor.insert(bodyEditor.cursorPosition, "<i></i>")
+                    onClicked: root.wrapSelection("*", "*")
                 }
                 AccentButton {
                     text: "Quote"
                     flat: true
-                    onClicked: bodyEditor.insert(bodyEditor.cursorPosition, "<blockquote></blockquote>")
+                    onClicked: root.quoteSelection()
                 }
                 Item { Layout.fillWidth: true }
                 AccentButton {
@@ -251,26 +308,38 @@ Popup {
         }
 
         // Body editor
-        ScrollView {
+        Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.leftMargin: 14
             Layout.rightMargin: 14
+            color: theme.surfaceMuted
+            border.color: bodyEditor.activeFocus ? theme.accent : theme.borderColor
+            border.width: 1
+            radius: Math.min(4, theme.radius)
+            clip: true
 
-            TextArea {
-                id: bodyEditor
-                objectName: "composeBodyEditor"
-                textFormat: TextEdit.RichText
-                wrapMode: TextEdit.Wrap
-                selectByMouse: true
-                background: Rectangle {
-                    color: theme.surfaceMuted
-                    border.color: theme.borderColor
-                    radius: Math.min(4, theme.radius)
-                }
-                onTextChanged: {
-                    if (activeFocus)
-                        backend.setComposeBodyHtml(text)
+            ScrollView {
+                anchors.fill: parent
+                anchors.margins: 1
+                contentWidth: availableWidth
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                T.TextArea {
+                    id: bodyEditor
+                    objectName: "composeBodyEditor"
+                    textFormat: TextEdit.PlainText
+                    wrapMode: TextEdit.Wrap
+                    selectByMouse: true
+                    padding: 12
+                    color: theme.foreground
+                    selectionColor: theme.accent
+                    selectedTextColor: theme.accentForeground
+                    font.pixelSize: theme.textSize
+                    onTextChanged: {
+                        if (activeFocus)
+                            backend.setComposeBodyHtml(text)
+                    }
                 }
             }
         }

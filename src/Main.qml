@@ -122,21 +122,15 @@ ApplicationWindow {
                     }
 
                     // Search field
-                    TextField {
+                    FlatTextField {
                         id: searchField
                         objectName: "searchField"
                         Layout.fillWidth: true
                         Layout.maximumWidth: 420
-                        implicitHeight: 30
+                        implicitHeight: 28
                         placeholderText: qsTr("Search mail (/)")
                         text: backend.searchQuery
                         onTextChanged: backend.setSearchQuery(text)
-                        background: Rectangle {
-                            color: theme.background
-                            border.color: searchField.activeFocus ? theme.accent : theme.borderColor
-                            border.width: 1
-                            radius: Math.min(4, theme.radius)
-                        }
                     }
 
                     Item { Layout.fillWidth: true }
@@ -434,6 +428,9 @@ ApplicationWindow {
         modal: true
         focus: true
         padding: 24
+        Overlay.modal: Rectangle {
+            color: theme.light ? Qt.rgba(0, 0, 0, 0.30) : Qt.rgba(0, 0, 0, 0.58)
+        }
         background: Rectangle {
             color: theme.background
             border.color: theme.borderStrong
