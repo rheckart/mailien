@@ -37,10 +37,26 @@ public:
     static QString mapSystemLabelRole(const QString &gmailLabelId);
 
 private:
+    using ApiCallback = std::function<void(bool ok, int httpStatus, const QJsonObject &json,
+                                           const QString &error, bool authError, bool networkError)>;
+    using TokenCallback = std::function<void(bool ok, const QString &token, const QString &error, bool authError)>;
+
     QString apiBase() const;
-    void withAccessToken(std::function<void(bool ok, const QString &token, const QString &error, bool authError)> cb);
-    void apiRequest(const QString &method, const QString &path, const QByteArray &body,
-                    std::function<void(bool ok, int httpStatus, const QJsonObject &json, const QString &error, bool authError, bool networkError)> cb);
+    bool isLoopbackApi() const;
+    void withAccessToken(TokenCallback cb);
+    void apiRequest(const QString &method, const QString &path, const QByteArray &body, ApiCallback cb);
+    void apiRequestAttempt(const QString &method, const QString &path, const QByteArray &body,
+                           int attempt, ApiCallback cb);
+    void fetchBatchPaced(const QStringList &ids, const QString &pathPrefix, bool isThread,
+                         std::function<void(bool ok, const QList<MessageRecord> &msgs,
+                                            const QString &error, bool authError)> cb);
+    void fetchThreadsPaced(const QStringList &threadIds,
+                           std::function<void(bool ok, const QList<MessageRecord> &msgs,
+                                              const QString &error, bool authError)> cb);
+    void fetchMessagesPaced(const QStringList &messageIds,
+                            std::function<void(bool ok, const QList<MessageRecord> &msgs,
+                                               const QString &error, bool authError)> cb);
+    void refreshInboxLabelCount(std::function<void()> cb);
 
     void processLabelsJson(const QJsonArray &labels);
     void processSendAsJson(const QJsonArray &sendAs);
@@ -53,5 +69,7 @@ private:
     GmailOAuth m_oauth;
     QString m_accessToken;
     qint64 m_tokenExpiresAtMs = 0;
+    bool m_refreshingToken = false;
+    QList<TokenCallback> m_pendingTokenCbs;
     QTimer m_syncTimer;
 };

@@ -725,17 +725,27 @@ private slots:
     void gmailApiProviderMockServer() {
         MiniHttpServer server;
         QList<MiniHttpServer::Req> captured;
+        int gt1Attempts = 0;
         server.handler = [&](const MiniHttpServer::Req &req) -> QPair<int, QByteArray> {
             captured << req;
             if (req.path == "/profile")
                 return {200, R"({"emailAddress":"maya@gmail.example","historyId":"100"})"};
             if (req.path == "/labels")
                 return {200, R"({"labels":[{"id":"INBOX","name":"INBOX"},{"id":"TRASH","name":"TRASH"},{"id":"Label_1","name":"Engineering"}]})"};
+            if (req.path == "/labels/INBOX")
+                return {200, R"({"id":"INBOX","name":"INBOX","messagesUnread":7,"messagesTotal":42})"};
             if (req.path == "/settings/sendAs")
                 return {200, R"({"sendAs":[{"sendAsEmail":"maya@gmail.example","displayName":"Maya","isDefault":true}]})"};
             if (req.path.startsWith("/threads?"))
                 return {200, R"({"threads":[{"id":"gt1"}]})"};
             if (req.path.startsWith("/threads/gt1?format=full")) {
+                ++gt1Attempts;
+                if (gt1Attempts == 1) {
+                    return {403, R"({"error":{"code":403,"message":"Quota exceeded for quota metric 'Total Query Cost'","errors":[{"reason":"rateLimitExceeded"}]}})"};
+                }
+                if (gt1Attempts == 2) {
+                    return {429, R"({"error":{"code":429,"message":"Too Many Requests"}})"};
+                }
                 const QByteArray bodyB64 = QByteArray("Hello Gmail").toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
                 const QJsonObject msg{
                     {"id", "gm1"}, {"threadId", "gt1"},
@@ -774,9 +784,16 @@ private slots:
 
         GmailApiProvider gm(acc, &db, &secrets);
         bool synced = false;
-        gm.syncInitial([&](const SyncSummary &s) { synced = s.ok; });
+        bool syncAuthErr = true;
+        gm.syncInitial([&](const SyncSummary &s) {
+            synced = s.ok;
+            syncAuthErr = s.authError;
+        });
         QTRY_VERIFY(synced);
+        QVERIFY(!syncAuthErr);
+        QCOMPARE(gt1Attempts, 3);
         QCOMPARE(db.mailboxes(acc.id).size(), 3);
+        QCOMPARE(db.mailboxByRemoteId(acc.id, "INBOX").unreadCount, 7);
         QCOMPARE(db.queryThreads("mailbox:test_gm::mb::Label_1").size(), 1);
 
         OutboxOpRecord archiveOp;
