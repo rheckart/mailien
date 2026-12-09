@@ -1,5 +1,6 @@
 #include "html_sanitizer.h"
 
+#include <QColor>
 #include <QRegularExpression>
 #include <QTextDocument>
 
@@ -85,21 +86,42 @@ QString HtmlSanitizer::wrapForViewer(const QString &sanitizedFragmentOrHtml,
                                      const QString &accentHex,
                                      const QString &mutedHex,
                                      int fontSizePx) {
+    // Authored rich HTML emails (tables, explicit CSS colors, backgrounds) often assume
+    // a light paper background and specify dark text without setting root background.
+    static const QRegularExpression authoredRichRe(
+        R"re(<\s*(?:table|style)\b|\b(?:bgcolor|color\s*:|background(?:-color)?\s*:))re",
+        QRegularExpression::CaseInsensitiveOption);
+    const bool isDarkBg = QColor(bgHex).lightness() < 128;
+    const bool authoredRich = authoredRichRe.match(sanitizedFragmentOrHtml).hasMatch();
+
+    const QString effFg = (authoredRich && isDarkBg) ? QString("#1F2330") : fgHex;
+    const QString effBg = (authoredRich && isDarkBg) ? QString("#FAFAF7") : bgHex;
+    const QString effLink = (authoredRich && isDarkBg) ? QString("#2F5FD0") : accentHex;
+    const QString effMuted = (authoredRich && isDarkBg) ? QString("#5B6273") : mutedHex;
+    const QString padCss = (authoredRich && isDarkBg) ? QString("14px") : QString("0");
+    const QString radiusCss = (authoredRich && isDarkBg) ? QString("4px") : QString("0");
+
     const QString css = QString(R"css(
         :root { color: %1; background-color: %2; font-family: system-ui, -apple-system, sans-serif; font-size: %3px; line-height: 1.55; }
-        html, body { margin: 0; padding: 0; color: %1; background-color: %2; word-wrap: break-word; overflow-wrap: anywhere; }
+        html, body { margin: 0; padding: %6; border-radius: %7; color: %1; background-color: %2; word-wrap: break-word; overflow-wrap: anywhere; }
         a { color: %4; }
         img { max-width: 100%; height: auto; }
         pre, code { font-family: monospace; white-space: pre-wrap; }
         blockquote { margin: 8px 0; padding-left: 12px; border-left: 2px solid %5; color: %5; }
         table { max-width: 100%; }
-    )css").arg(fgHex, bgHex, QString::number(fontSizePx), accentHex, mutedHex);
+    )css").arg(effFg, effBg, QString::number(fontSizePx), effLink, effMuted, padCss, radiusCss);
 
     if (sanitizedFragmentOrHtml.contains("<html", Qt::CaseInsensitive)) {
         const int headEnd = sanitizedFragmentOrHtml.indexOf("</head>", 0, Qt::CaseInsensitive);
         if (headEnd >= 0) {
             QString copy = sanitizedFragmentOrHtml;
             copy.insert(headEnd, "<style>" + css + "</style>");
+            return copy;
+        }
+        const int bodyStart = sanitizedFragmentOrHtml.indexOf("<body", 0, Qt::CaseInsensitive);
+        if (bodyStart >= 0) {
+            QString copy = sanitizedFragmentOrHtml;
+            copy.insert(bodyStart, "<head><meta charset=\"utf-8\"><style>" + css + "</style></head>");
             return copy;
         }
     }

@@ -4,13 +4,14 @@ import QtWebEngine
 Item {
     id: root
     property string htmlContent: ""
-    property int contentHeight: 220
+    property int contentHeight: 240
 
-    implicitHeight: Math.max(120, contentHeight)
+    implicitHeight: Math.max(180, contentHeight)
 
     WebEngineView {
         id: web
         anchors.fill: parent
+        visible: root.htmlContent.length > 0
         profile: backend.webProfile
         backgroundColor: theme.background
         settings.javascriptEnabled: false
@@ -19,16 +20,14 @@ Item {
         settings.localContentCanAccessFileUrls: false
         settings.autoLoadImages: true
 
-        onHtmlChanged: reloadTimer.restart()
         onLoadingChanged: function(info) {
-            if (info.status === WebEngineView.LoadSucceededStatus) {
-                if (web.contentsSize.height > 0)
-                    root.contentHeight = Math.ceil(web.contentsSize.height) + 8
+            if (info.status === WebEngineView.LoadSucceededStatus && web.contentsSize.height > 0) {
+                root.contentHeight = Math.max(180, Math.min(4800, Math.ceil(web.contentsSize.height) + 16))
             }
         }
         onContentsSizeChanged: {
             if (web.contentsSize.height > 0)
-                root.contentHeight = Math.ceil(web.contentsSize.height) + 8
+                root.contentHeight = Math.max(180, Math.min(4800, Math.ceil(web.contentsSize.height) + 16))
         }
         onNavigationRequested: function(request) {
             if (request.navigationType === WebEngineNavigationRequest.LinkClickedNavigation) {
@@ -37,14 +36,15 @@ Item {
             }
         }
 
-        Component.onCompleted: web.loadHtml(root.htmlContent, "about:blank")
+        Component.onCompleted: {
+            if (root.htmlContent.length > 0)
+                web.loadHtml(root.htmlContent, "about:blank")
+        }
     }
 
-    Timer {
-        id: reloadTimer
-        interval: 20
-        onTriggered: web.loadHtml(root.htmlContent, "about:blank")
+    onHtmlContentChanged: {
+        root.contentHeight = 240
+        if (root.htmlContent.length > 0)
+            web.loadHtml(root.htmlContent, "about:blank")
     }
-
-    onHtmlContentChanged: web.loadHtml(root.htmlContent, "about:blank")
 }

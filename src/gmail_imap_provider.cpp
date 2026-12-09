@@ -328,7 +328,7 @@ void GmailImapProvider::syncInitial(std::function<void(const SyncSummary &summar
         client.disconnect();
 
         if (m_db) {
-            m_db->upsertMessagesBatch(m_account.id, allMessages);
+            m_db->upsertMessagesBatch(m_account.id, allMessages, true);
             if (maxAllUid > 0)
                 m_db->setSyncCursor(m_account.id, "imap_last_uid", QString::number(maxAllUid));
             m_db->setSyncCursor(m_account.id, "imap_all_mail_box", allMailRaw);
@@ -341,6 +341,11 @@ void GmailImapProvider::syncInitial(std::function<void(const SyncSummary &summar
             cb({true, false, 0, {}, {}, {}});
         }, Qt::QueuedConnection);
     });
+}
+
+void GmailImapProvider::syncMailbox(const QString &remoteMailboxId, std::function<void(const SyncSummary &summary)> cb) {
+    Q_UNUSED(remoteMailboxId);
+    syncChanges(std::move(cb));
 }
 
 void GmailImapProvider::syncChanges(std::function<void(const SyncSummary &summary)> cb) {
@@ -431,7 +436,7 @@ void GmailImapProvider::syncChanges(std::function<void(const SyncSummary &summar
         client.disconnect();
         if (m_db) {
             if (!newMsgs.isEmpty())
-                m_db->upsertMessagesBatch(m_account.id, newMsgs);
+                m_db->upsertMessagesBatch(m_account.id, newMsgs, true);
             if (newMaxUid > lastUid)
                 m_db->setSyncCursor(m_account.id, "imap_last_uid", QString::number(newMaxUid));
             m_db->updateAccountStatus(m_account.id, "ok", {}, QDateTime::currentMSecsSinceEpoch());

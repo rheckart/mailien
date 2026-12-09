@@ -40,6 +40,12 @@ int roleSortOrder(const QString &role) {
         return 5;
     if (role == "trash")
         return 6;
+    if (role == "scheduled")
+        return 7;
+    if (role == "snoozed")
+        return 8;
+    if (role == "memos")
+        return 9;
     return 100;
 }
 
@@ -976,7 +982,8 @@ void DbStore::recalculateThreadRollup(const QString &threadId) {
     }
 }
 
-bool DbStore::upsertMessagesBatch(const QString &accountId, const QList<MessageRecord> &messages) {
+bool DbStore::upsertMessagesBatch(const QString &accountId, const QList<MessageRecord> &messages,
+                                  bool recalculateCounts) {
     QMutexLocker lock(&m_mutex);
     if (!m_db)
         return false;
@@ -1151,7 +1158,8 @@ bool DbStore::upsertMessagesBatch(const QString &accountId, const QList<MessageR
 
     for (const QString &tid : touchedThreads)
         recalculateThreadRollup(tid);
-    recalculateMailboxCounts(accountId);
+    if (recalculateCounts)
+        recalculateMailboxCounts(accountId);
     return exec("COMMIT;");
 }
 
@@ -1255,7 +1263,8 @@ bool DbStore::deleteMessagesByRemoteIds(const QString &accountId, const QStringL
     sqlite3_finalize(del);
     for (const QString &tid : touchedThreads)
         recalculateThreadRollup(tid);
-    recalculateMailboxCounts(accountId);
+    if (account(accountId).provider == "gmail_imap" || accountId.startsWith("demo_"))
+        recalculateMailboxCounts(accountId);
     return exec("COMMIT;");
 }
 
@@ -1853,7 +1862,53 @@ bool DbStore::applyLocalThreadMutation(const QString &threadId, const QString &o
     }
 
     recalculateThreadRollup(threadId);
-    recalculateMailboxCounts(tr.accountId);
+    const AccountRecord acc = account(tr.accountId);
+    if (acc.provider == "gmail_imap" || tr.accountId.startsWith("demo_")) {
+        recalculateMailboxCounts(tr.accountId);
+    } else {
+        auto adjustUnread = [&](const QString &mbId, int delta) {
+            if (mbId.isEmpty() || delta == 0)
+                return;
+            sqlite3_stmt *adj = nullptr;
+            if (sqlite3_prepare_v2(m_db, "UPDATE mailboxes SET unread_count = MAX(0, unread_count + ?) WHERE id = ?;", -1, &adj, nullptr) == SQLITE_OK) {
+                sqlite3_bind_int(adj, 1, delta);
+                bindStr(adj, 2, mbId);
+                sqlite3_step(adj);
+                sqlite3_finalize(adj);
+            }
+        };
+        if (opType == "mark_read") {
+            for (const auto &m : msgs)
+                if (!m.isRead)
+                    for (const auto &lb : m.labels)
+                        adjustUnread(lb.id, -1);
+        } else if (opType == "mark_unread") {
+            for (const auto &m : msgs)
+                if (m.isRead)
+                    for (const auto &lb : m.labels)
+                        adjustUnread(lb.id, 1);
+        } else if (opType == "archive") {
+            for (const auto &m : msgs)
+                if (!m.isRead)
+                    adjustUnread(inboxMb.id, -1);
+        } else if (opType == "trash" || opType == "spam") {
+            const MailboxRecord &dest = (opType == "trash") ? trashMb : junkMb;
+            for (const auto &m : msgs) {
+                if (!m.isRead) {
+                    for (const auto &lb : m.labels)
+                        adjustUnread(lb.id, -1);
+                    adjustUnread(dest.id, 1);
+                }
+            }
+        } else if (opType == "untrash") {
+            for (const auto &m : msgs) {
+                if (!m.isRead) {
+                    adjustUnread(trashMb.id, -1);
+                    adjustUnread(inboxMb.id, 1);
+                }
+            }
+        }
+    }
     return exec("COMMIT;");
 }
 

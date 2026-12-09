@@ -413,7 +413,7 @@ void GmailApiProvider::syncInitial(std::function<void(const SyncSummary &summary
                                        }
                                        if (--(*remaining) == 0) {
                                            if (!msgs->isEmpty() && m_db)
-                                               m_db->upsertMessagesBatch(m_account.id, *msgs);
+                                               m_db->upsertMessagesBatch(m_account.id, *msgs, false);
                                            if (failedErr->isEmpty()) {
                                                if (m_db) {
                                                    if (!historyId.isEmpty())
@@ -432,6 +432,54 @@ void GmailApiProvider::syncInitial(std::function<void(const SyncSummary &summary
             });
         });
     });
+}
+
+void GmailApiProvider::syncMailbox(const QString &remoteMailboxId, std::function<void(const SyncSummary &summary)> cb) {
+    if (remoteMailboxId.isEmpty()) {
+        cb({true, false, 0, {}, {}, {}});
+        return;
+    }
+    apiRequest("GET", QString("/threads?labelIds=%1&maxResults=50").arg(QString::fromLatin1(QUrl::toPercentEncoding(remoteMailboxId))),
+               {}, [this, cb = std::move(cb)](bool okT, int, const QJsonObject &thList, const QString &errT,
+                                             bool authErrT, bool) mutable {
+                   if (!okT) {
+                       cb({false, authErrT, 0, {}, {}, errT});
+                       return;
+                   }
+                   QStringList threadIds;
+                   for (const auto &tv : thList.value("threads").toArray()) {
+                       const QString tid = tv.toObject().value("id").toString();
+                       if (!tid.isEmpty())
+                           threadIds << tid;
+                   }
+                   if (threadIds.isEmpty()) {
+                       cb({true, false, 0, {}, {}, {}});
+                       return;
+                   }
+                   auto msgs = std::make_shared<QList<MessageRecord>>();
+                   auto remaining = std::make_shared<int>(threadIds.size());
+                   auto failedErr = std::make_shared<QString>();
+                   auto failedAuth = std::make_shared<bool>(false);
+                   for (const QString &tid : threadIds) {
+                       apiRequest("GET", QString("/threads/%1?format=full").arg(tid), {},
+                                  [this, msgs, remaining, failedErr, failedAuth, cb](
+                                      bool okM, int, const QJsonObject &thObj, const QString &errM,
+                                      bool authErrM, bool) mutable {
+                                      if (okM) {
+                                          for (const auto &mv : thObj.value("messages").toArray())
+                                              msgs->append(messageJsonToRecord(mv.toObject()));
+                                      } else if (failedErr->isEmpty()) {
+                                          *failedErr = errM;
+                                          *failedAuth = authErrM;
+                                      }
+                                      if (--(*remaining) == 0) {
+                                          if (!msgs->isEmpty() && m_db)
+                                              m_db->upsertMessagesBatch(m_account.id, *msgs, false);
+                                          cb({failedErr->isEmpty(), *failedAuth, 0, {}, {}, *failedErr});
+                                      }
+                                  });
+                   }
+               });
 }
 
 void GmailApiProvider::syncChanges(std::function<void(const SyncSummary &summary)> cb) {

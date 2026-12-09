@@ -315,12 +315,12 @@ Rectangle {
                             }
                         }
 
-                        // Body: WebEngineView in desktop mode, TextEdit offscreen
+                        // Body: WebEngineView in desktop mode, TextEdit offscreen or on loader error
                         Loader {
                             id: webBodyLoader
                             Layout.fillWidth: true
-                            Layout.preferredHeight: item ? (item as Item).implicitHeight : 160
-                            visible: msgDelegate.expanded && backend.webEngineAvailable
+                            Layout.preferredHeight: item ? (item as Item).implicitHeight : 200
+                            visible: msgDelegate.expanded && backend.webEngineAvailable && status !== Loader.Error
                             active: msgDelegate.expanded && backend.webEngineAvailable
                             source: "qrc:/HtmlWebView.qml"
                         }
@@ -334,7 +334,7 @@ Rectangle {
 
                         TextEdit {
                             Layout.fillWidth: true
-                            visible: msgDelegate.expanded && !backend.webEngineAvailable
+                            visible: msgDelegate.expanded && (!backend.webEngineAvailable || webBodyLoader.status === Loader.Error)
                             readOnly: true
                             selectByMouse: true
                             textFormat: TextEdit.RichText

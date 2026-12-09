@@ -22,6 +22,7 @@ public:
     void testConnection(std::function<void(bool ok, const QString &error, bool authError)> cb) override;
     void syncInitial(std::function<void(const SyncSummary &summary)> cb) override;
     void syncChanges(std::function<void(const SyncSummary &summary)> cb) override;
+    void syncMailbox(const QString &remoteMailboxId, std::function<void(const SyncSummary &summary)> cb) override;
     void fetchMessageBody(const QString &messageId, std::function<void(bool ok, const QString &error)> cb) override;
     void downloadAttachment(const QString &attachmentId, const QString &destPath,
                             std::function<void(bool ok, const QString &error)> cb) override;
@@ -57,7 +58,7 @@ private:
                   std::function<void(bool ok, const QJsonArray &responses, const QString &error, bool authError, bool networkError)> cb);
 
     void fetchThreadsAndMessages(const QStringList &emailIds, const QString &newEmailState,
-                                 const QString &newMailboxState,
+                                 const QString &newMailboxState, bool updateCursors,
                                  std::function<void(const SyncSummary &summary)> cb);
     MessageRecord emailJsonToRecord(const QJsonObject &obj) const;
     void processMailboxesJson(const QJsonArray &list);

@@ -544,11 +544,24 @@ void JmapProvider::syncInitial(std::function<void(const SyncSummary &summary)> c
                 return;
             }
 
-            // Fetch threadIds for queried emails so we sync complete conversations.
+            // Fetch Inbox emails too so the full Inbox is loaded even if older than the latest 120 global messages.
+            const QString inboxRemoteId = m_db ? m_db->mailboxByRole(m_account.id, "inbox").remoteId : QString();
             QJsonArray qIdsArr;
             for (const QString &eid : queryEmailIds)
                 qIdsArr.append(eid);
             QJsonArray getThreadsCalls;
+            if (!inboxRemoteId.isEmpty()) {
+                getThreadsCalls.append(QJsonArray{
+                    "Email/query",
+                    QJsonObject{
+                        {"accountId", m_session.mailAccountId},
+                        {"filter", QJsonObject{{"inMailbox", inboxRemoteId}}},
+                        {"sort", QJsonArray{QJsonObject{{"property", "receivedAt"}, {"isAscending", false}}}},
+                        {"collapseThreads", true},
+                        {"limit", 100},
+                    },
+                    "qi"});
+            }
             getThreadsCalls.append(QJsonArray{
                 "Email/get",
                 QJsonObject{{"accountId", m_session.mailAccountId},
@@ -564,22 +577,95 @@ void JmapProvider::syncInitial(std::function<void(const SyncSummary &summary)> c
                     return;
                 }
                 QSet<QString> threadIds;
+                QStringList extraInboxIds;
+                QSet<QString> knownQuerySet(queryEmailIds.begin(), queryEmailIds.end());
                 QString emailState;
                 for (const auto &r : resps3) {
                     const auto arr = r.toArray();
-                    if (arr.size() >= 2 && arr[0].toString() == "Email/get") {
+                    if (arr.size() < 3)
+                        continue;
+                    if (arr[2].toString() == "qi" && arr[0].toString() == "Email/query") {
+                        for (const auto &v : arr[1].toObject().value("ids").toArray()) {
+                            const QString id = v.toString();
+                            if (!id.isEmpty() && !knownQuerySet.contains(id)) {
+                                knownQuerySet.insert(id);
+                                extraInboxIds << id;
+                            }
+                        }
+                    } else if (arr[0].toString() == "Email/get") {
                         emailState = arr[1].toObject().value("state").toString();
                         for (const auto &e : arr[1].toObject().value("list").toArray())
                             threadIds.insert(e.toObject().value("threadId").toString());
                     }
                 }
+                const QStringList combinedQueryIds = queryEmailIds + extraInboxIds;
+                if (!extraInboxIds.isEmpty()) {
+                    QJsonArray extraArr;
+                    for (const QString &id : extraInboxIds)
+                        extraArr.append(id);
+                    QJsonArray extraCall;
+                    extraCall.append(QJsonArray{
+                        "Email/get",
+                        QJsonObject{{"accountId", m_session.mailAccountId},
+                                    {"ids", extraArr},
+                                    {"properties", QJsonArray{"id", "threadId"}}},
+                        "e1"});
+                    callJmap(extraCall, [this, combinedQueryIds, threadIds, emailState, mailboxState, cb = std::move(cb)](
+                                            bool okE, const QJsonArray &respsE, const QString &, bool, bool) mutable {
+                        if (okE) {
+                            for (const auto &r : respsE) {
+                                const auto arr = r.toArray();
+                                if (arr.size() >= 2 && arr[0].toString() == "Email/get") {
+                                    for (const auto &e : arr[1].toObject().value("list").toArray())
+                                        threadIds.insert(e.toObject().value("threadId").toString());
+                                }
+                            }
+                        }
+                        QJsonArray thArr;
+                        for (const QString &tid : threadIds)
+                            if (!tid.isEmpty())
+                                thArr.append(tid);
+                        if (thArr.isEmpty()) {
+                            fetchThreadsAndMessages(combinedQueryIds, emailState, mailboxState, true, std::move(cb));
+                            return;
+                        }
+                        QJsonArray thCalls;
+                        thCalls.append(QJsonArray{"Thread/get", QJsonObject{{"accountId", m_session.mailAccountId}, {"ids", thArr}}, "t0"});
+                        callJmap(thCalls, [this, combinedQueryIds, emailState, mailboxState, cb = std::move(cb)](
+                                              bool ok4, const QJsonArray &resps4, const QString &, bool, bool) mutable {
+                            QStringList allEmailIds;
+                            QSet<QString> seen;
+                            if (ok4) {
+                                for (const auto &r : resps4) {
+                                    const auto arr = r.toArray();
+                                    if (arr.size() >= 2 && arr[0].toString() == "Thread/get") {
+                                        for (const auto &th : arr[1].toObject().value("list").toArray()) {
+                                            for (const auto &eid : th.toObject().value("emailIds").toArray()) {
+                                                const QString s = eid.toString();
+                                                if (!s.isEmpty() && !seen.contains(s)) {
+                                                    seen.insert(s);
+                                                    allEmailIds << s;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (allEmailIds.isEmpty())
+                                allEmailIds = combinedQueryIds;
+                            fetchThreadsAndMessages(allEmailIds, emailState, mailboxState, true, std::move(cb));
+                        });
+                    });
+                    return;
+                }
+
                 QJsonArray thArr;
                 for (const QString &tid : threadIds)
                     if (!tid.isEmpty())
                         thArr.append(tid);
 
                 if (thArr.isEmpty()) {
-                    fetchThreadsAndMessages(queryEmailIds, emailState, mailboxState, std::move(cb));
+                    fetchThreadsAndMessages(combinedQueryIds, emailState, mailboxState, true, std::move(cb));
                     return;
                 }
 
@@ -588,7 +674,7 @@ void JmapProvider::syncInitial(std::function<void(const SyncSummary &summary)> c
                     "Thread/get",
                     QJsonObject{{"accountId", m_session.mailAccountId}, {"ids", thArr}},
                     "t0"});
-                callJmap(thCalls, [this, queryEmailIds, emailState, mailboxState, cb = std::move(cb)](
+                callJmap(thCalls, [this, combinedQueryIds, emailState, mailboxState, cb = std::move(cb)](
                                       bool ok4, const QJsonArray &resps4, const QString &, bool, bool) mutable {
                     QStringList allEmailIds;
                     QSet<QString> seen;
@@ -609,8 +695,124 @@ void JmapProvider::syncInitial(std::function<void(const SyncSummary &summary)> c
                         }
                     }
                     if (allEmailIds.isEmpty())
-                        allEmailIds = queryEmailIds;
-                    fetchThreadsAndMessages(allEmailIds, emailState, mailboxState, std::move(cb));
+                        allEmailIds = combinedQueryIds;
+                    fetchThreadsAndMessages(allEmailIds, emailState, mailboxState, true, std::move(cb));
+                });
+            });
+        });
+    });
+}
+
+void JmapProvider::syncMailbox(const QString &remoteMailboxId, std::function<void(const SyncSummary &summary)> cb) {
+    if (remoteMailboxId.isEmpty()) {
+        cb({true, false, 0, {}, {}, {}});
+        return;
+    }
+    ensureSession([this, remoteMailboxId, cb = std::move(cb)](bool ok, const QString &error, bool authError) mutable {
+        if (!ok) {
+            cb({false, authError, 0, {}, {}, error});
+            return;
+        }
+        QJsonArray calls;
+        calls.append(QJsonArray{"Mailbox/get", QJsonObject{{"accountId", m_session.mailAccountId}}, "mb"});
+        calls.append(QJsonArray{
+            "Email/query",
+            QJsonObject{
+                {"accountId", m_session.mailAccountId},
+                {"filter", QJsonObject{{"inMailbox", remoteMailboxId}}},
+                {"sort", QJsonArray{QJsonObject{{"property", "receivedAt"}, {"isAscending", false}}}},
+                {"collapseThreads", true},
+                {"limit", 80},
+            },
+            "qm"});
+
+        callJmap(calls, [this, cb = std::move(cb)](bool ok2, const QJsonArray &resps, const QString &err2,
+                                                  bool authErr2, bool) mutable {
+            if (!ok2) {
+                cb({false, authErr2, 0, {}, {}, err2});
+                return;
+            }
+            QString mbState;
+            QStringList queryIds;
+            for (const auto &r : resps) {
+                const auto arr = r.toArray();
+                if (arr.size() < 3)
+                    continue;
+                if (arr[0].toString() == "Mailbox/get") {
+                    mbState = arr[1].toObject().value("state").toString();
+                    processMailboxesJson(arr[1].toObject().value("list").toArray());
+                } else if (arr[0].toString() == "Email/query") {
+                    for (const auto &v : arr[1].toObject().value("ids").toArray())
+                        queryIds << v.toString();
+                } else if (arr[0].toString() == "error") {
+                    cb({false, false, 0, {}, {}, formatJmapError(arr[1].toObject(), tr("JMAP mailbox sync failed."))});
+                    return;
+                }
+            }
+            if (queryIds.isEmpty()) {
+                if (m_db && !mbState.isEmpty())
+                    m_db->setSyncCursor(m_account.id, "jmap_mailbox_state", mbState);
+                cb({true, false, 0, {}, {}, {}});
+                return;
+            }
+            QJsonArray qArr;
+            for (const QString &id : queryIds)
+                qArr.append(id);
+            QJsonArray egCall;
+            egCall.append(QJsonArray{
+                "Email/get",
+                QJsonObject{{"accountId", m_session.mailAccountId},
+                            {"ids", qArr},
+                            {"properties", QJsonArray{"id", "threadId"}}},
+                "e0"});
+            callJmap(egCall, [this, queryIds, mbState, cb = std::move(cb)](
+                                 bool ok3, const QJsonArray &resps3, const QString &err3,
+                                 bool authErr3, bool) mutable {
+                if (!ok3) {
+                    cb({false, authErr3, 0, {}, {}, err3});
+                    return;
+                }
+                QSet<QString> threadIds;
+                for (const auto &r : resps3) {
+                    const auto arr = r.toArray();
+                    if (arr.size() >= 2 && arr[0].toString() == "Email/get") {
+                        for (const auto &e : arr[1].toObject().value("list").toArray())
+                            threadIds.insert(e.toObject().value("threadId").toString());
+                    }
+                }
+                QJsonArray thArr;
+                for (const QString &tid : threadIds)
+                    if (!tid.isEmpty())
+                        thArr.append(tid);
+                if (thArr.isEmpty()) {
+                    fetchThreadsAndMessages(queryIds, {}, mbState, false, std::move(cb));
+                    return;
+                }
+                QJsonArray thCalls;
+                thCalls.append(QJsonArray{"Thread/get", QJsonObject{{"accountId", m_session.mailAccountId}, {"ids", thArr}}, "t0"});
+                callJmap(thCalls, [this, queryIds, mbState, cb = std::move(cb)](
+                                      bool ok4, const QJsonArray &resps4, const QString &, bool, bool) mutable {
+                    QStringList allEmailIds;
+                    QSet<QString> seen;
+                    if (ok4) {
+                        for (const auto &r : resps4) {
+                            const auto arr = r.toArray();
+                            if (arr.size() >= 2 && arr[0].toString() == "Thread/get") {
+                                for (const auto &th : arr[1].toObject().value("list").toArray()) {
+                                    for (const auto &eid : th.toObject().value("emailIds").toArray()) {
+                                        const QString s = eid.toString();
+                                        if (!s.isEmpty() && !seen.contains(s)) {
+                                            seen.insert(s);
+                                            allEmailIds << s;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (allEmailIds.isEmpty())
+                        allEmailIds = queryIds;
+                    fetchThreadsAndMessages(allEmailIds, {}, mbState, false, std::move(cb));
                 });
             });
         });
@@ -618,10 +820,10 @@ void JmapProvider::syncInitial(std::function<void(const SyncSummary &summary)> c
 }
 
 void JmapProvider::fetchThreadsAndMessages(const QStringList &emailIds, const QString &newEmailState,
-                                           const QString &newMailboxState,
+                                           const QString &newMailboxState, bool updateCursors,
                                            std::function<void(const SyncSummary &summary)> cb) {
     if (emailIds.isEmpty()) {
-        if (m_db) {
+        if (m_db && updateCursors) {
             if (!newEmailState.isEmpty())
                 m_db->setSyncCursor(m_account.id, "jmap_email_state", newEmailState);
             if (!newMailboxState.isEmpty())
@@ -632,60 +834,75 @@ void JmapProvider::fetchThreadsAndMessages(const QStringList &emailIds, const QS
         return;
     }
 
-    QJsonArray idsArr;
-    for (const QString &id : emailIds)
-        idsArr.append(id);
-
+    // Batch Email/get in chunks of 100 IDs so large threads stay within JMAP server maxObjectsInGet.
+    auto allMsgs = std::make_shared<QList<MessageRecord>>();
+    auto finalEmailState = std::make_shared<QString>(newEmailState);
+    auto fetchChunk = std::make_shared<std::function<void(int)>>();
     const QJsonArray props{
         "id", "blobId", "threadId", "mailboxIds", "keywords", "size", "receivedAt",
         "from", "to", "cc", "bcc", "subject", "preview", "messageId", "inReplyTo",
         "references", "hasAttachment", "attachments", "textBody", "htmlBody", "bodyValues"};
 
-    QJsonArray calls;
-    calls.append(QJsonArray{
-        "Email/get",
-        QJsonObject{
-            {"accountId", m_session.mailAccountId},
-            {"ids", idsArr},
-            {"properties", props},
-            {"bodyProperties", QJsonArray{"partId", "blobId", "size", "name", "type", "charset", "disposition", "cid"}},
-            {"fetchTextBodyValues", true},
-            {"fetchHTMLBodyValues", true},
-            {"maxBodyValueBytes", 524288},
-        },
-        "eg"});
-
-    callJmap(calls, [this, newEmailState, newMailboxState, cb = std::move(cb)](
-                        bool ok, const QJsonArray &resps, const QString &err, bool authErr, bool) mutable {
-        if (!ok) {
-            cb({false, authErr, 0, {}, {}, err});
+    *fetchChunk = [this, emailIds, props, allMsgs, finalEmailState, newMailboxState, updateCursors, fetchChunk, cb](int offset) mutable {
+        if (offset >= emailIds.size()) {
+            if (m_db) {
+                m_db->upsertMessagesBatch(m_account.id, *allMsgs, false);
+                if (updateCursors) {
+                    if (!finalEmailState->isEmpty())
+                        m_db->setSyncCursor(m_account.id, "jmap_email_state", *finalEmailState);
+                    if (!newMailboxState.isEmpty())
+                        m_db->setSyncCursor(m_account.id, "jmap_mailbox_state", newMailboxState);
+                    m_db->updateAccountStatus(m_account.id, "ok", {}, QDateTime::currentMSecsSinceEpoch());
+                } else if (!newMailboxState.isEmpty()) {
+                    m_db->setSyncCursor(m_account.id, "jmap_mailbox_state", newMailboxState);
+                }
+            }
+            cb({true, false, 0, {}, {}, {}});
             return;
         }
-        QList<MessageRecord> msgs;
-        QString finalEmailState = newEmailState;
-        for (const auto &r : resps) {
-            const auto arr = r.toArray();
-            if (arr.size() >= 2 && arr[0].toString() == "Email/get") {
-                const auto args = arr[1].toObject();
-                if (!args.value("state").toString().isEmpty())
-                    finalEmailState = args.value("state").toString();
-                for (const auto &v : args.value("list").toArray())
-                    msgs << emailJsonToRecord(v.toObject());
-            } else if (arr.size() >= 2 && arr[0].toString() == "error") {
-                cb({false, false, 0, {}, {}, formatJmapError(arr[1].toObject(), tr("Failed to fetch JMAP messages."))});
+
+        const int end = std::min(offset + 100, static_cast<int>(emailIds.size()));
+        QJsonArray idsArr;
+        for (int i = offset; i < end; ++i)
+            idsArr.append(emailIds.at(i));
+
+        QJsonArray calls;
+        calls.append(QJsonArray{
+            "Email/get",
+            QJsonObject{
+                {"accountId", m_session.mailAccountId},
+                {"ids", idsArr},
+                {"properties", props},
+                {"bodyProperties", QJsonArray{"partId", "blobId", "size", "name", "type", "charset", "disposition", "cid"}},
+                {"fetchTextBodyValues", true},
+                {"fetchHTMLBodyValues", true},
+                {"maxBodyValueBytes", 524288},
+            },
+            "eg"});
+
+        callJmap(calls, [this, end, allMsgs, finalEmailState, fetchChunk, cb](
+                            bool ok, const QJsonArray &resps, const QString &err, bool authErr, bool) mutable {
+            if (!ok) {
+                cb({false, authErr, 0, {}, {}, err});
                 return;
             }
-        }
-        if (m_db) {
-            m_db->upsertMessagesBatch(m_account.id, msgs);
-            if (!finalEmailState.isEmpty())
-                m_db->setSyncCursor(m_account.id, "jmap_email_state", finalEmailState);
-            if (!newMailboxState.isEmpty())
-                m_db->setSyncCursor(m_account.id, "jmap_mailbox_state", newMailboxState);
-            m_db->updateAccountStatus(m_account.id, "ok", {}, QDateTime::currentMSecsSinceEpoch());
-        }
-        cb({true, false, 0, {}, {}, {}});
-    });
+            for (const auto &r : resps) {
+                const auto arr = r.toArray();
+                if (arr.size() >= 2 && arr[0].toString() == "Email/get") {
+                    const auto args = arr[1].toObject();
+                    if (!args.value("state").toString().isEmpty())
+                        *finalEmailState = args.value("state").toString();
+                    for (const auto &v : args.value("list").toArray())
+                        allMsgs->append(emailJsonToRecord(v.toObject()));
+                } else if (arr.size() >= 2 && arr[0].toString() == "error") {
+                    cb({false, false, 0, {}, {}, formatJmapError(arr[1].toObject(), tr("Failed to fetch JMAP messages."))});
+                    return;
+                }
+            }
+            (*fetchChunk)(end);
+        });
+    };
+    (*fetchChunk)(0);
 }
 
 void JmapProvider::syncChanges(std::function<void(const SyncSummary &summary)> cb) {

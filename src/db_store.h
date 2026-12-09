@@ -40,7 +40,8 @@ public:
     void recalculateMailboxCounts(const QString &accountId);
 
     // Messages & Threads
-    bool upsertMessagesBatch(const QString &accountId, const QList<MessageRecord> &messages);
+    bool upsertMessagesBatch(const QString &accountId, const QList<MessageRecord> &messages,
+                             bool recalculateCounts = false);
     bool updateMessageBody(const QString &messageId, const QString &bodyText, const QString &bodyHtml,
                            bool hasRemoteImages, const QList<AttachmentRecord> &attachments = {});
     bool updateAttachmentCachePath(const QString &attachmentId, const QString &localPath);

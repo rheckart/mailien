@@ -194,40 +194,76 @@ Rectangle {
                             elide: Text.ElideRight
                         }
 
-                        // Line 3: snippet + custom label chips
-                        RowLayout {
+                        // Line 3: snippet
+                        Label {
                             Layout.fillWidth: true
-                            spacing: 6
+                            text: row.snippet
+                            font.pixelSize: Math.max(11, theme.textSize - 1)
+                            color: theme.textMuted
+                            elide: Text.ElideRight
+                        }
 
-                            Label {
-                                Layout.fillWidth: true
-                                text: row.snippet
-                                font.pixelSize: Math.max(11, theme.textSize - 1)
-                                color: theme.textMuted
-                                elide: Text.ElideRight
-                            }
+                        // Line 4: custom label chips (explicit required index so row >= 2 shows labels)
+                        Flow {
+                            Layout.fillWidth: true
+                            visible: row.labels.length > 0
+                            spacing: 6
 
                             Repeater {
                                 model: row.labels
                                 delegate: Rectangle {
+                                    id: lbChip
+                                    required property int index
                                     required property var modelData
-                                    visible: index < 2
-                                    implicitWidth: lbName.implicitWidth + 10
+                                    visible: index < 4
+                                    implicitWidth: lbRow.implicitWidth + 10
                                     implicitHeight: 18
                                     radius: Math.min(3, theme.radius)
                                     color: theme.surfaceMuted
-                                    border.color: modelData.color && modelData.color.length > 0
-                                                  ? modelData.color
+                                    border.color: lbChip.modelData.color && lbChip.modelData.color.length > 0
+                                                  ? lbChip.modelData.color
                                                   : theme.borderStrong
                                     border.width: 1
 
-                                    Label {
-                                        id: lbName
+                                    Row {
+                                        id: lbRow
                                         anchors.centerIn: parent
-                                        text: modelData.name
-                                        font.pixelSize: Math.max(10, theme.textSize - 3)
-                                        color: theme.textMuted
+                                        spacing: 4
+
+                                        Rectangle {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: 6
+                                            height: 6
+                                            radius: 3
+                                            color: lbChip.modelData.color && lbChip.modelData.color.length > 0
+                                                   ? lbChip.modelData.color
+                                                   : theme.accent
+                                        }
+                                        Label {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: lbChip.modelData.name
+                                            font.pixelSize: Math.max(10, theme.textSize - 3)
+                                            color: theme.foreground
+                                        }
                                     }
+                                }
+                            }
+
+                            Rectangle {
+                                visible: row.labels.length > 4
+                                implicitWidth: moreLbl.implicitWidth + 10
+                                implicitHeight: 18
+                                radius: Math.min(3, theme.radius)
+                                color: theme.surfaceMuted
+                                border.color: theme.borderColor
+
+                                Label {
+                                    id: moreLbl
+                                    anchors.centerIn: parent
+                                    text: "+" + (row.labels.length - 4)
+                                    font.family: theme.fontMono
+                                    font.pixelSize: Math.max(10, theme.textSize - 3)
+                                    color: theme.textMuted
                                 }
                             }
                         }

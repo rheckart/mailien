@@ -132,6 +132,25 @@ void SyncEngine::syncAccount(const QString &accountId) {
         p->syncInitial(std::move(finish));
 }
 
+void SyncEngine::syncMailbox(const QString &accountId, const QString &remoteMailboxId) {
+    auto *p = m_providers.value(accountId);
+    const QString key = accountId + ":" + remoteMailboxId;
+    if (!p || remoteMailboxId.isEmpty() || m_syncingMailboxes.contains(key))
+        return;
+
+    m_syncingMailboxes.insert(key);
+    auto locker = std::make_shared<QEventLoopLocker>();
+    p->syncMailbox(remoteMailboxId, [this, accountId, key, locker](const SyncSummary &sum) {
+        Q_UNUSED(locker);
+        m_syncingMailboxes.remove(key);
+        if (!sum.ok && sum.authError)
+            emit accountAuthRequired(accountId, sum.errorText);
+        emit mailboxesChanged();
+        emit threadsChanged();
+        emit syncStateChanged();
+    });
+}
+
 void SyncEngine::queueAndExecuteMutation(const QString &threadId, const QString &opType,
                                          const QString &labelRemoteId) {
     if (!m_db)

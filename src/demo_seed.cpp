@@ -182,7 +182,7 @@ void DemoSeed::seed(DbStore *db) {
         fmMsgs << m6;
     }
 
-    db->upsertMessagesBatch(fm.id, fmMsgs);
+    db->upsertMessagesBatch(fm.id, fmMsgs, true);
 
     QList<MessageRecord> gmMsgs;
     {
@@ -218,5 +218,5 @@ void DemoSeed::seed(DbStore *db) {
         g2.remoteMailboxIds = {"INBOX", "lbl_inv"};
         gmMsgs << g2;
     }
-    db->upsertMessagesBatch(gm.id, gmMsgs);
+    db->upsertMessagesBatch(gm.id, gmMsgs, true);
 }

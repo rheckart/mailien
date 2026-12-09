@@ -480,6 +480,13 @@ private slots:
 
         const auto cleanRemote = HtmlSanitizer::sanitize("<img src=\"https://cdn.example/pic.jpg\">");
         QVERIFY(cleanRemote.hasRemoteImages);
+
+        // Authored rich HTML gets a light paper canvas on dark themes; plain text uses theme bg.
+        const QString wrappedRich = HtmlSanitizer::wrapForViewer("<table><tr><td>Alert</td></tr></table>", "#dfede5", "#142620", "#8bcbb1", "#91ad9f", 14);
+        QVERIFY(wrappedRich.contains("#FAFAF7"));
+        const QString wrappedPlain = HtmlSanitizer::wrapForViewer(HtmlSanitizer::plainTextToHtml("Hello"), "#dfede5", "#142620", "#8bcbb1", "#91ad9f", 14);
+        QVERIFY(wrappedPlain.contains("#142620"));
+        QVERIFY(!wrappedPlain.contains("#FAFAF7"));
     }
 
     void jmapProviderMockServerAndSyncEngine() {
@@ -518,10 +525,11 @@ private slots:
                         {"accountId", "u1"},
                         {"state", "mb1"},
                         {"list", QJsonArray{
-                            QJsonObject{{"id", "in"}, {"name", "Inbox"}, {"role", "inbox"}, {"sortOrder", 0}},
-                            QJsonObject{{"id", "ar"}, {"name", "Archive"}, {"role", "archive"}, {"sortOrder", 1}},
-                            QJsonObject{{"id", "tr"}, {"name", "Trash"}, {"role", "trash"}, {"sortOrder", 2}},
-                            QJsonObject{{"id", "lbl_work"}, {"name", "Work"}, {"role", QJsonValue::Null}, {"sortOrder", 10}},
+                            QJsonObject{{"id", "in"}, {"name", "Inbox"}, {"role", "inbox"}, {"sortOrder", 0}, {"unreadEmails", 1}, {"totalEmails", 2}},
+                            QJsonObject{{"id", "ar"}, {"name", "Archive"}, {"role", "archive"}, {"sortOrder", 1}, {"unreadEmails", 0}, {"totalEmails", 0}},
+                            QJsonObject{{"id", "tr"}, {"name", "Trash"}, {"role", "trash"}, {"sortOrder", 2}, {"unreadEmails", 0}, {"totalEmails", 0}},
+                            QJsonObject{{"id", "lbl_work"}, {"name", "Work"}, {"role", QJsonValue::Null}, {"sortOrder", 10}, {"unreadEmails", 5}, {"totalEmails", 9}},
+                            QJsonObject{{"id", "lbl_travel"}, {"name", "Travel"}, {"role", QJsonValue::Null}, {"sortOrder", 11}, {"unreadEmails", 3}, {"totalEmails", 4}},
                         }},
                     }, tag});
                 } else if (name == "Identity/get") {
@@ -533,16 +541,24 @@ private slots:
                         }},
                     }, tag});
                 } else if (name == "Email/query") {
-                    resps.append(QJsonArray{"Email/query", QJsonObject{
-                        {"ids", QJsonArray{"e_labelled", "e_plain"}},
-                    }, tag});
+                    const QString filterMb = args.value("filter").toObject().value("inMailbox").toString();
+                    if (filterMb == "lbl_travel") {
+                        resps.append(QJsonArray{"Email/query", QJsonObject{
+                            {"ids", QJsonArray{"e_travel"}},
+                        }, tag});
+                    } else {
+                        resps.append(QJsonArray{"Email/query", QJsonObject{
+                            {"ids", QJsonArray{"e_labelled", "e_plain"}},
+                        }, tag});
+                    }
                 } else if (name == "Thread/get") {
-                    resps.append(QJsonArray{"Thread/get", QJsonObject{
-                        {"list", QJsonArray{
-                            QJsonObject{{"id", "th_labelled"}, {"emailIds", QJsonArray{"e_labelled"}}},
-                            QJsonObject{{"id", "th_plain"}, {"emailIds", QJsonArray{"e_plain"}}},
-                        }},
-                    }, tag});
+                    QJsonArray tList{
+                        QJsonObject{{"id", "th_labelled"}, {"emailIds", QJsonArray{"e_labelled"}}},
+                        QJsonObject{{"id", "th_plain"}, {"emailIds", QJsonArray{"e_plain"}}},
+                    };
+                    if (args.value("ids").toArray().contains("th_travel"))
+                        tList.append(QJsonObject{{"id", "th_travel"}, {"emailIds", QJsonArray{"e_travel"}}});
+                    resps.append(QJsonArray{"Thread/get", QJsonObject{{"list", tList}}, tag});
                 } else if (name == "Email/get") {
                     const QJsonArray reqIds = args.value("ids").toArray();
                     QJsonArray list;
@@ -566,6 +582,16 @@ private slots:
                                 {"from", QJsonArray{QJsonObject{{"name", "Dan"}, {"email", "dan@test.example"}}}},
                                 {"textBody", QJsonArray{QJsonObject{{"partId", "p1"}}}},
                                 {"bodyValues", QJsonObject{{"p1", QJsonObject{{"value", "Body 2"}}}}},
+                            });
+                        } else if (id == "e_travel") {
+                            list.append(QJsonObject{
+                                {"id", "e_travel"}, {"threadId", "th_travel"},
+                                {"mailboxIds", QJsonObject{{"lbl_travel", true}}},
+                                {"keywords", QJsonObject{{"$seen", false}}},
+                                {"subject", "Flight Confirmation"}, {"receivedAt", "2026-11-01T09:00:00Z"},
+                                {"from", QJsonArray{QJsonObject{{"name", "Air"}, {"email", "fly@test.example"}}}},
+                                {"textBody", QJsonArray{QJsonObject{{"partId", "p1"}}}},
+                                {"bodyValues", QJsonObject{{"p1", QJsonObject{{"value", "Boarding pass"}}}}},
                             });
                         }
                     };
@@ -614,9 +640,17 @@ private slots:
         engine.registerProviderForTest(acc.id, provider);
 
         engine.syncAccount(acc.id);
-        QTRY_COMPARE(db.mailboxes(acc.id).size(), 4);
+        QTRY_COMPARE(db.mailboxes(acc.id).size(), 5);
         QTRY_COMPARE(db.queryThreads("mailbox:test_fm::mb::lbl_work").size(), 1);
         QCOMPARE(db.identities(acc.id).size(), 2);
+
+        // Server unread counts must NOT be wiped to local-only counts!
+        QCOMPARE(db.mailboxByRemoteId(acc.id, "lbl_work").unreadCount, 5);
+        QCOMPARE(db.mailboxByRemoteId(acc.id, "lbl_travel").unreadCount, 3);
+
+        // On-demand syncMailbox loads emails for custom labels on click!
+        engine.syncMailbox(acc.id, "lbl_travel");
+        QTRY_COMPARE(db.queryThreads("mailbox:test_fm::mb::lbl_travel").size(), 1);
 
         // 1. Archive labelled message -> removes inbox only, does NOT add archive!
         engine.queueAndExecuteMutation("test_fm::t::th_labelled", "archive");
@@ -880,6 +914,34 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(window));
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // Verify row index >= 2 label chips render visibly (regression for Repeater index shadowing)
+        auto *threadList = window->findChild<QQuickItem *>("threadList");
+        if (!threadList) {
+            std::function<QQuickItem *(QQuickItem *)> findItem = [&](QQuickItem *p) -> QQuickItem * {
+                for (auto *c : p->childItems()) {
+                    if (c->objectName() == "threadList") return c;
+                    if (auto *found = findItem(c)) return found;
+                }
+                return nullptr;
+            };
+            threadList = findItem(window->contentItem());
+        }
+        QVERIFY(threadList);
+        bool sawTravelChip = false;
+        std::function<void(QQuickItem *)> scanChips = [&](QQuickItem *p) {
+            if (p->property("text").toString() == "Travel" && p->isVisible())
+                sawTravelChip = true;
+            for (auto *c : p->childItems())
+                scanChips(c);
+        };
+        scanChips(threadList);
+        QVERIFY2(sawTravelChip, "Label chip on thread row >= 2 was hidden!");
+
+        // Regression: HtmlWebView.qml must not reference invalid WebEngineView.html property
+        QFile webQml(":/HtmlWebView.qml");
+        QVERIFY(webQml.open(QIODevice::ReadOnly));
+        QVERIFY(!webQml.readAll().contains("onHtmlChanged"));
 
         // Demo mode loaded Fastmail + Gmail threads
         const QString firstThread = backend.selectedThreadId();

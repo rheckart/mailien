@@ -33,6 +33,7 @@ public:
     virtual void testConnection(std::function<void(bool ok, const QString &error, bool authError)> cb) = 0;
     virtual void syncInitial(std::function<void(const SyncSummary &summary)> cb) = 0;
     virtual void syncChanges(std::function<void(const SyncSummary &summary)> cb) = 0;
+    virtual void syncMailbox(const QString &remoteMailboxId, std::function<void(const SyncSummary &summary)> cb) = 0;
     virtual void fetchMessageBody(const QString &messageId, std::function<void(bool ok, const QString &error)> cb) = 0;
     virtual void downloadAttachment(const QString &attachmentId, const QString &destPath,
                                     std::function<void(bool ok, const QString &error)> cb) = 0;

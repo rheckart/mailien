@@ -27,6 +27,7 @@ public:
 
     void syncAll();
     void syncAccount(const QString &accountId);
+    void syncMailbox(const QString &accountId, const QString &remoteMailboxId);
 
     void queueAndExecuteMutation(const QString &threadId, const QString &opType, const QString &labelRemoteId = {});
     void flushOutbox(const QString &accountId = {});
@@ -53,6 +54,7 @@ private:
     SecretStore *m_secrets = nullptr;
     QHash<QString, MailProvider *> m_providers;
     QSet<QString> m_syncingAccounts;
+    QSet<QString> m_syncingMailboxes;
     QSet<QString> m_flushingAccounts;
     QTimer m_retryTimer;
     bool m_notificationsEnabled = true;

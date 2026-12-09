@@ -107,6 +107,7 @@
   "JMAP apiUrl must use HTTPS.": "JMAP apiUrl must use HTTPS.",
   "JMAP delta sync failed.": "JMAP delta sync failed.",
   "JMAP discovery redirected to an unsafe or invalid URL.": "JMAP discovery redirected to an unsafe or invalid URL.",
+  "JMAP mailbox sync failed.": "JMAP mailbox sync failed.",
   "JMAP mutation rejected.": "JMAP mutation rejected.",
   "JMAP server URL must use HTTPS.": "JMAP server URL must use HTTPS.",
   "JMAP session does not advertise mail capabilities.": "JMAP session does not advertise mail capabilities.",

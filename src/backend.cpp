@@ -94,7 +94,10 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
     connect(m_syncEngine, &SyncEngine::mailboxesChanged, this, &Backend::refreshSidebar);
     connect(m_syncEngine, &SyncEngine::threadsChanged, this, [this] {
         refreshThreads();
-        refreshSelectedThread();
+        if (m_selectedThreadId.isEmpty() && !m_threadListModel.threads().isEmpty())
+            selectThread(m_threadListModel.threads().first().id);
+        else
+            refreshSelectedThread();
     });
     connect(m_syncEngine, &SyncEngine::accountAuthRequired, this, [this](const QString &accId, const QString &err) {
         m_bannerAccountId = accId;
@@ -200,6 +203,11 @@ void Backend::selectScope(const QString &scope) {
             selectThread(m_threadListModel.threads().first().id);
         else
             selectThread({});
+        if (!m_demoMode && m_db && scope.startsWith("mailbox:")) {
+            const MailboxRecord mb = m_db->mailbox(scope.mid(8));
+            if (!mb.remoteId.isEmpty())
+                m_syncEngine->syncMailbox(mb.accountId, mb.remoteId);
+        }
     }
 }
 
@@ -253,7 +261,16 @@ void Backend::refreshSidebar() {
             continue;
 
         const auto mbs = m_db->mailboxes(acc.id);
+        bool insertedLabelsHdr = false;
         for (const auto &mb : mbs) {
+            if ((mb.role == "memos" || mb.role == "snoozed" || mb.role == "scheduled")
+                && mb.totalCount == 0 && mb.unreadCount == 0) {
+                continue;
+            }
+            if (mb.role.isEmpty() && !insertedLabelsHdr) {
+                insertedLabelsHdr = true;
+                entries << SidebarEntry{true, false, {}, acc.id, tr("Labels"), {}, {}, {}, {}, 0, 0, false, true};
+            }
             SidebarEntry item;
             item.scope = "mailbox:" + mb.id;
             item.accountId = acc.id;
@@ -290,6 +307,16 @@ void Backend::selectThread(const QString &threadId) {
         const auto tr = m_db->thread(threadId);
         if (tr.unreadCount > 0) {
             m_syncEngine->queueAndExecuteMutation(threadId, "mark_read");
+        }
+        if (!m_demoMode) {
+            for (const auto &msg : m_db->threadMessages(threadId)) {
+                if (msg.bodyHtml.isEmpty() && msg.bodyText.isEmpty()) {
+                    m_syncEngine->fetchMessageBody(msg.id, [this, threadId](bool ok, const QString &) {
+                        if (ok && m_selectedThreadId == threadId)
+                            refreshSelectedThread();
+                    });
+                }
+            }
         }
     }
 }
