@@ -1,5 +1,7 @@
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -14,21 +16,34 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTimeZone>
+#include <QUrlQuery>
 #include <QtTest>
 
 #include "backend.h"
+#include "caldav_provider.h"
+#include "calendar_types.h"
+#include "carddav_provider.h"
+#include "contact_types.h"
 #include "db_store.h"
+#include "demo_seed.h"
 #include "desktop_integration.h"
 #include "gmail_api_provider.h"
 #include "gmail_imap_provider.h"
+#include "google_calendar_provider.h"
+#include "google_contacts_provider.h"
 #include "html_sanitizer.h"
+#include "ical_codec.h"
 #include "imap_client.h"
 #include "jmap_provider.h"
 #include "mime_codec.h"
+#include "phase2_models.h"
 #include "secret_store.h"
 #include "sync_engine.h"
 #include "theme.h"
 #include "translator.h"
+#include "tray_service.h"
+#include "vcard_codec.h"
 
 namespace {
 
@@ -160,8 +175,17 @@ public:
         QString method;
         QString path;
         QByteArray body;
+        QHash<QByteArray, QByteArray> headers;
+        QByteArray header(const QByteArray &name) const { return headers.value(name.toLower()); }
+    };
+    struct Resp {
+        int status = 200;
+        QByteArray body;
+        QByteArray contentType = "application/json";
+        QList<QPair<QByteArray, QByteArray>> headers;
     };
     std::function<QPair<int, QByteArray>(const Req &)> handler;
+    std::function<Resp(const Req &)> richHandler;
     QList<Req> requests;
 
     bool start() { return listen(QHostAddress::LocalHost, 0); }
@@ -171,33 +195,82 @@ protected:
         auto *sock = new QTcpSocket(this);
         sock->setSocketDescriptor(handle);
         auto buf = std::make_shared<QByteArray>();
-        connect(sock, &QTcpSocket::readyRead, this, [this, sock, buf] {
+        auto handled = std::make_shared<bool>(false);
+        connect(sock, &QTcpSocket::readyRead, this, [this, sock, buf, handled] {
+            if (*handled)
+                return;
             *buf += sock->readAll();
             const int hdrEnd = buf->indexOf("\r\n\r\n");
             if (hdrEnd < 0)
                 return;
             const QByteArray hdrs = buf->left(hdrEnd);
+            const QList<QByteArray> hdrLines = hdrs.split('\n');
             int contentLen = 0;
-            for (const QByteArray &line : hdrs.split('\n')) {
-                if (line.toLower().startsWith("content-length:"))
-                    contentLen = line.mid(15).trimmed().toInt();
+            QHash<QByteArray, QByteArray> parsedHeaders;
+            for (int i = 1; i < hdrLines.size(); ++i) {
+                const QByteArray line = hdrLines.at(i).trimmed();
+                const int colon = line.indexOf(':');
+                if (colon <= 0)
+                    continue;
+                const QByteArray key = line.left(colon).trimmed().toLower();
+                const QByteArray val = line.mid(colon + 1).trimmed();
+                parsedHeaders.insert(key, val);
+                if (key == "content-length")
+                    contentLen = val.toInt();
             }
             if (buf->size() < hdrEnd + 4 + contentLen)
                 return;
-            const QByteArray first = hdrs.split('\n').value(0).trimmed();
+            *handled = true;
+
+            const QByteArray first = hdrLines.value(0).trimmed();
             const QList<QByteArray> parts = first.split(' ');
             Req req;
             req.method = QString::fromLatin1(parts.value(0));
             req.path = QString::fromLatin1(parts.value(1));
             req.body = buf->mid(hdrEnd + 4, contentLen);
+            req.headers = parsedHeaders;
             requests << req;
 
-            const auto resp = handler ? handler(req) : qMakePair(200, QByteArray("{}"));
-            const QByteArray wire = QString("HTTP/1.1 %1 OK\r\nContent-Type: application/json\r\nContent-Length: %2\r\nConnection: close\r\n\r\n")
-                                        .arg(resp.first)
-                                        .arg(resp.second.size())
-                                        .toLatin1()
-                                    + resp.second;
+            Resp resp;
+            if (richHandler) {
+                resp = richHandler(req);
+            } else if (handler) {
+                const auto simple = handler(req);
+                resp.status = simple.first;
+                resp.body = simple.second;
+            } else {
+                resp.status = 200;
+                resp.body = "{}";
+            }
+
+            auto reasonForStatus = [](int s) -> QByteArray {
+                switch (s) {
+                case 200: return "OK";
+                case 201: return "Created";
+                case 204: return "No Content";
+                case 207: return "Multi-Status";
+                case 301: return "Moved Permanently";
+                case 302: return "Found";
+                case 401: return "Unauthorized";
+                case 403: return "Forbidden";
+                case 404: return "Not Found";
+                case 412: return "Precondition Failed";
+                case 429: return "Too Many Requests";
+                case 500: return "Internal Server Error";
+                case 503: return "Service Unavailable";
+                default: return "OK";
+                }
+            };
+
+            QByteArray wire = "HTTP/1.1 " + QByteArray::number(resp.status) + " "
+                              + reasonForStatus(resp.status) + "\r\n";
+            if (!resp.contentType.isEmpty() && resp.status != 204)
+                wire += "Content-Type: " + resp.contentType + "\r\n";
+            for (const auto &h : resp.headers)
+                wire += h.first + ": " + h.second + "\r\n";
+            wire += "Content-Length: " + QByteArray::number(resp.body.size()) + "\r\n";
+            wire += "Connection: close\r\n\r\n";
+            wire += resp.body;
             sock->write(wire);
             sock->flush();
             sock->disconnectFromHost();
@@ -1198,6 +1271,1495 @@ private slots:
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
+    }
+
+    void icalCodecAndOccurrences() {
+        // 1. Line folding / unfolding (BOM, CRLF/LF, space & tab folds, multi-byte UTF-8 boundary safety)
+        const QString longSummary = QStringLiteral("SUMMARY:")
+                                    + QStringLiteral("Nordic Roadmap — København Café Review 🚀 ")
+                                    + QStringLiteral("with very long agenda items, deliverables, and attendees!");
+        const QByteArray folded = IcalCodec::foldLine(longSummary);
+        QVERIFY(folded.contains("\r\n "));
+        for (const QByteArray &physLine : folded.split('\n')) {
+            QByteArray stripped = physLine;
+            if (stripped.endsWith('\r'))
+                stripped.chop(1);
+            QVERIFY2(stripped.size() <= 75, "Folded line exceeded 75 octets");
+        }
+        const QStringList unfolded = IcalCodec::unfoldLines("\xEF\xBB\xBF" + folded + "\r\nDESCRIPTION:Line1\r\n\tContinued\n");
+        QCOMPARE(unfolded.size(), 2);
+        QCOMPARE(unfolded.at(0), longSummary);
+        QCOMPARE(unfolded.at(1), QString("DESCRIPTION:Line1Continued"));
+
+        QCOMPARE(IcalCodec::escapeText("a\\b;c,d\ne\r\nf"), QString("a\\\\b\\;c\\,d\\ne\\nf"));
+        QCOMPARE(IcalCodec::unescapeText("a\\\\b\\;c\\,d\\ne\\Nf\\:g"), QString("a\\b;c,d\ne\nf:g"));
+
+        // 2. VEVENT parsing: VTIMEZONE skip, escaped text, DURATION fallback, VALARM triggers, ORGANIZER, ATTENDEEs
+        const QByteArray sampleIcs =
+            "BEGIN:VCALENDAR\r\n"
+            "VERSION:2.0\r\n"
+            "PRODID:-//Test//Test//EN\r\n"
+            "BEGIN:VTIMEZONE\r\n"
+            "TZID:Europe/Copenhagen\r\n"
+            "BEGIN:STANDARD\r\n"
+            "DTSTART:19701025T030000\r\n"
+            "TZOFFSETFROM:+0200\r\n"
+            "TZOFFSETTO:+0100\r\n"
+            "END:STANDARD\r\n"
+            "END:VTIMEZONE\r\n"
+            "BEGIN:VEVENT\r\n"
+            "UID:ev-cph-001@mailien.example\r\n"
+            "DTSTART;TZID=Europe/Copenhagen:20261215T093000\r\n"
+            "DURATION:PT1H30M\r\n"
+            "SUMMARY:Q1 Planning\\, Phase 2\\; Review\r\n"
+            "DESCRIPTION:Agenda:\\n1. CalDAV\\n2. Contacts\r\n"
+            "LOCATION:Boardroom North\r\n"
+            "STATUS:CONFIRMED\r\n"
+            "ORGANIZER;CN=\"Vance, Clara\":mailto:clara@designworks.example\r\n"
+            "ATTENDEE;CN=\"Maya Lin\";ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION:mailto:maya@fastmail.example\r\n"
+            "ATTENDEE;CN=Soren;ROLE=OPT-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:soren@nordic.example\r\n"
+            "BEGIN:VALARM\r\n"
+            "ACTION:DISPLAY\r\n"
+            "TRIGGER:-PT45M\r\n"
+            "END:VALARM\r\n"
+            "BEGIN:VALARM\r\n"
+            "ACTION:DISPLAY\r\n"
+            "TRIGGER:-PT15M\r\n"
+            "END:VALARM\r\n"
+            "END:VEVENT\r\n"
+            "END:VCALENDAR\r\n";
+
+        bool ok = false;
+        const CalendarEventRecord parsed = IcalCodec::parseEvent(sampleIcs, &ok);
+        QVERIFY(ok);
+        QCOMPARE(parsed.uid, QString("ev-cph-001@mailien.example"));
+        QCOMPARE(parsed.title, QString("Q1 Planning, Phase 2; Review"));
+        QCOMPARE(parsed.description, QString("Agenda:\n1. CalDAV\n2. Contacts"));
+        QCOMPARE(parsed.location, QString("Boardroom North"));
+        QCOMPARE(parsed.timezone, QString("Europe/Copenhagen"));
+        QVERIFY(!parsed.allDay);
+        QCOMPARE(parsed.endMs - parsed.startMs, 90LL * 60LL * 1000LL);
+        QCOMPARE(parsed.organizerName, QString("Vance, Clara"));
+        QCOMPARE(parsed.organizerEmail, QString("clara@designworks.example"));
+        QCOMPARE(parsed.attendees.size(), 2);
+        QCOMPARE(parsed.attendees.at(0).email, QString("maya@fastmail.example"));
+        QCOMPARE(parsed.attendees.at(0).partStat, QString("NEEDS-ACTION"));
+        QCOMPARE(parsed.attendees.at(1).role, QString("OPT-PARTICIPANT"));
+        QCOMPARE(parsed.attendees.at(1).partStat, QString("ACCEPTED"));
+        QCOMPARE(parsed.reminderMinutes, 15); // Picks earliest/smallest non-negative VALARM trigger
+
+        // Zero-second and multi-day VALARM triggers
+        const CalendarEventRecord alarmZero = IcalCodec::parseEvent(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:az\r\nDTSTART:20261215T100000Z\r\n"
+            "BEGIN:VALARM\r\nTRIGGER:PT0S\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR", &ok);
+        QVERIFY(ok);
+        QCOMPARE(alarmZero.reminderMinutes, 0);
+
+        const CalendarEventRecord alarmDay = IcalCodec::parseEvent(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:ad\r\nDTSTART:20261215T100000Z\r\n"
+            "BEGIN:VALARM\r\nTRIGGER:-P1D\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR", &ok);
+        QVERIFY(ok);
+        QCOMPARE(alarmDay.reminderMinutes, 1440);
+
+        // Serialization round-trip (timed + all-day)
+        CalendarEventRecord toSer = parsed;
+        toSer.rrule = "FREQ=WEEKLY;BYDAY=TU;COUNT=4";
+        const QByteArray serBytes = IcalCodec::serializeEvent(toSer);
+        const CalendarEventRecord roundTrip = IcalCodec::parseEvent(serBytes, &ok);
+        QVERIFY(ok);
+        QCOMPARE(roundTrip.uid, toSer.uid);
+        QCOMPARE(roundTrip.title, toSer.title);
+        QCOMPARE(roundTrip.description, toSer.description);
+        QCOMPARE(roundTrip.location, toSer.location);
+        QCOMPARE(roundTrip.startMs, toSer.startMs);
+        QCOMPARE(roundTrip.endMs, toSer.endMs);
+        QCOMPARE(roundTrip.rrule, toSer.rrule);
+        QCOMPARE(roundTrip.reminderMinutes, 15);
+        QCOMPARE(roundTrip.attendees.size(), 2);
+
+        CalendarEventRecord allDayEv;
+        allDayEv.uid = "allday-01@mailien.example";
+        allDayEv.title = "Winter Summit";
+        allDayEv.allDay = true;
+        allDayEv.startMs = QDate(2026, 12, 20).startOfDay(QTimeZone::LocalTime).toMSecsSinceEpoch();
+        allDayEv.endMs = QDate(2026, 12, 22).startOfDay(QTimeZone::LocalTime).toMSecsSinceEpoch();
+        allDayEv.reminderMinutes = -1;
+        const QByteArray allDayBytes = IcalCodec::serializeEvent(allDayEv);
+        QVERIFY(allDayBytes.contains("DTSTART;VALUE=DATE:20261220"));
+        QVERIFY(allDayBytes.contains("DTEND;VALUE=DATE:20261222"));
+        QVERIFY(!allDayBytes.contains("BEGIN:VALARM"));
+        const CalendarEventRecord allDayParsed = IcalCodec::parseEvent(allDayBytes, &ok);
+        QVERIFY(ok);
+        QVERIFY(allDayParsed.allDay);
+        QCOMPARE(allDayParsed.startMs, allDayEv.startMs);
+        QCOMPARE(allDayParsed.endMs, allDayEv.endMs);
+
+        const QByteArray multiIcs =
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+            "BEGIN:VEVENT\r\nUID:m1\r\nDTSTART:20261201T100000Z\r\nDTEND:20261201T110000Z\r\nSUMMARY:First\r\nEND:VEVENT\r\n"
+            "BEGIN:VEVENT\r\nUID:m2\r\nDTSTART:20261202T100000Z\r\nDTEND:20261202T110000Z\r\nSUMMARY:Second\r\nEND:VEVENT\r\n"
+            "END:VCALENDAR\r\n";
+        const QList<CalendarEventRecord> multiParsed = IcalCodec::parseEvents(multiIcs, "acc1", "cal1");
+        QCOMPARE(multiParsed.size(), 2);
+        QCOMPARE(multiParsed.at(0).title, QString("First"));
+        QCOMPARE(multiParsed.at(1).title, QString("Second"));
+        QCOMPARE(multiParsed.at(1).accountId, QString("acc1"));
+        QCOMPARE(multiParsed.at(1).calendarId, QString("cal1"));
+
+        // 3. Invite parsing + PARTSTAT RSVP reply generation
+        const QByteArray inviteIcs =
+            "BEGIN:VCALENDAR\r\n"
+            "VERSION:2.0\r\n"
+            "METHOD:REQUEST\r\n"
+            "BEGIN:VEVENT\r\n"
+            "UID:inv-900@mailien.example\r\n"
+            "DTSTART:20261218T140000Z\r\n"
+            "DTEND:20261218T150000Z\r\n"
+            "SUMMARY:Architecture Sync\r\n"
+            "LOCATION:Room 4B\r\n"
+            "ORGANIZER;CN=Clara Vance:mailto:clara@designworks.example\r\n"
+            "ATTENDEE;CN=Maya Lin;PARTSTAT=NEEDS-ACTION:mailto:maya@fastmail.example\r\n"
+            "END:VEVENT\r\n"
+            "END:VCALENDAR\r\n";
+        const CalendarInviteInfo invite = IcalCodec::parseInvite(inviteIcs);
+        QVERIFY(invite.valid);
+        QCOMPARE(invite.method, QString("REQUEST"));
+        QCOMPARE(invite.uid, QString("inv-900@mailien.example"));
+        QCOMPARE(invite.organizerEmail, QString("clara@designworks.example"));
+
+        for (const QString &stat : QStringList{"ACCEPTED", "TENTATIVE", "DECLINED"}) {
+            const QByteArray replyIcs = IcalCodec::buildRsvpReplyIcs(
+                invite, "maya@fastmail.example", "Maya Lin", stat);
+            const CalendarInviteInfo parsedReply = IcalCodec::parseInvite(replyIcs);
+            QVERIFY(parsedReply.valid);
+            QCOMPARE(parsedReply.method, QString("REPLY"));
+            QCOMPARE(parsedReply.uid, invite.uid);
+            const CalendarEventRecord replyEv = IcalCodec::parseEvent(replyIcs, &ok);
+            QVERIFY(ok);
+            QCOMPARE(replyEv.attendees.size(), 1);
+            QCOMPARE(replyEv.attendees.first().email, QString("maya@fastmail.example"));
+            QCOMPARE(replyEv.attendees.first().partStat, stat);
+        }
+
+        // 4. RRULE expansion: DAILY, WEEKLY + BYDAY, MONTHLY, YEARLY, COUNT, UNTIL, EXDATE, CANCELLED
+        auto utcMs = [](int y, int m, int d, int hh, int mm) {
+            return QDateTime(QDate(y, m, d), QTime(hh, mm, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+        };
+        const QHash<QString, QString> colors{{"cal1", "#529972"}};
+        const QHash<QString, bool> readOnly{{"cal1", false}};
+
+        // DAILY INTERVAL=2 COUNT=4, plus EXDATE skipping the 2nd date (2026-12-03)
+        CalendarEventRecord dailyEv;
+        dailyEv.id = "ev_daily";
+        dailyEv.calendarId = "cal1";
+        dailyEv.title = "Morning Run";
+        dailyEv.timezone = "UTC";
+        dailyEv.startMs = utcMs(2026, 12, 1, 7, 30);
+        dailyEv.endMs = utcMs(2026, 12, 1, 8, 15);
+        dailyEv.rrule = "FREQ=DAILY;INTERVAL=2;COUNT=4";
+        dailyEv.rawIcs = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nEXDATE:20261203T073000Z\r\nEND:VEVENT\r\nEND:VCALENDAR";
+        const auto dailyOccs = IcalCodec::expandOccurrences(
+            {dailyEv}, colors, readOnly, utcMs(2026, 12, 1, 0, 0), utcMs(2026, 12, 31, 0, 0));
+        QCOMPARE(dailyOccs.size(), 3); // Dec 1, (Dec 3 excluded), Dec 5, Dec 7
+        QCOMPARE(dailyOccs.at(0).startMs, utcMs(2026, 12, 1, 7, 30));
+        QCOMPARE(dailyOccs.at(1).startMs, utcMs(2026, 12, 5, 7, 30));
+        QCOMPARE(dailyOccs.at(2).startMs, utcMs(2026, 12, 7, 7, 30));
+        QVERIFY(dailyOccs.at(0).isRecurring);
+        QCOMPARE(dailyOccs.at(0).calendarColor, QString("#529972"));
+
+        // WEEKLY with BYDAY=MO,WE,FR and COUNT=6 starting Monday 2026-12-07
+        CalendarEventRecord weeklyEv;
+        weeklyEv.id = "ev_weekly";
+        weeklyEv.calendarId = "cal1";
+        weeklyEv.title = "Standup";
+        weeklyEv.timezone = "UTC";
+        weeklyEv.startMs = utcMs(2026, 12, 7, 9, 0); // Monday
+        weeklyEv.endMs = utcMs(2026, 12, 7, 9, 30);
+        weeklyEv.rrule = "FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=6";
+        const auto weeklyOccs = IcalCodec::expandOccurrences(
+            {weeklyEv}, colors, readOnly, utcMs(2026, 12, 1, 0, 0), utcMs(2027, 1, 15, 0, 0));
+        QCOMPARE(weeklyOccs.size(), 6);
+        QCOMPARE(weeklyOccs.at(0).startMs, utcMs(2026, 12, 7, 9, 0));
+        QCOMPARE(weeklyOccs.at(1).startMs, utcMs(2026, 12, 9, 9, 0));
+        QCOMPARE(weeklyOccs.at(2).startMs, utcMs(2026, 12, 11, 9, 0));
+        QCOMPARE(weeklyOccs.at(3).startMs, utcMs(2026, 12, 14, 9, 0));
+        QCOMPARE(weeklyOccs.at(5).startMs, utcMs(2026, 12, 18, 9, 0));
+
+        // WEEKLY with UNTIL (inclusive boundary check)
+        CalendarEventRecord untilEv = weeklyEv;
+        untilEv.id = "ev_until";
+        untilEv.rrule = "FREQ=WEEKLY;BYDAY=MO,FR;UNTIL=20261214T090000Z";
+        const auto untilOccs = IcalCodec::expandOccurrences(
+            {untilEv}, colors, readOnly, utcMs(2026, 12, 1, 0, 0), utcMs(2027, 1, 15, 0, 0));
+        QCOMPARE(untilOccs.size(), 3); // Dec 7 (Mo), Dec 11 (Fr), Dec 14 (Mo)
+        QCOMPARE(untilOccs.last().startMs, utcMs(2026, 12, 14, 9, 0));
+
+        // MONTHLY with nth weekday (2nd Tuesday) & BYMONTHDAY=-1 (month end)
+        CalendarEventRecord monthlyByDay;
+        monthlyByDay.id = "ev_m_byday";
+        monthlyByDay.calendarId = "cal1";
+        monthlyByDay.title = "Patch Tuesday";
+        monthlyByDay.timezone = "UTC";
+        monthlyByDay.startMs = utcMs(2026, 1, 13, 10, 0); // 2nd Tue of Jan 2026
+        monthlyByDay.endMs = utcMs(2026, 1, 13, 11, 0);
+        monthlyByDay.rrule = "FREQ=MONTHLY;BYDAY=2TU;COUNT=3";
+        const auto mDayOccs = IcalCodec::expandOccurrences(
+            {monthlyByDay}, colors, readOnly, utcMs(2026, 1, 1, 0, 0), utcMs(2026, 6, 1, 0, 0));
+        QCOMPARE(mDayOccs.size(), 3);
+        QCOMPARE(mDayOccs.at(0).startMs, utcMs(2026, 1, 13, 10, 0));
+        QCOMPARE(mDayOccs.at(1).startMs, utcMs(2026, 2, 10, 10, 0));
+        QCOMPARE(mDayOccs.at(2).startMs, utcMs(2026, 3, 10, 10, 0));
+
+        CalendarEventRecord monthlyLastDay;
+        monthlyLastDay.id = "ev_m_last";
+        monthlyLastDay.calendarId = "cal1";
+        monthlyLastDay.title = "Month Close";
+        monthlyLastDay.timezone = "UTC";
+        monthlyLastDay.startMs = utcMs(2026, 1, 31, 17, 0);
+        monthlyLastDay.endMs = utcMs(2026, 1, 31, 18, 0);
+        monthlyLastDay.rrule = "FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=3";
+        const auto mLastOccs = IcalCodec::expandOccurrences(
+            {monthlyLastDay}, colors, readOnly, utcMs(2026, 1, 1, 0, 0), utcMs(2026, 6, 1, 0, 0));
+        QCOMPARE(mLastOccs.size(), 3);
+        QCOMPARE(mLastOccs.at(0).startMs, utcMs(2026, 1, 31, 17, 0));
+        QCOMPARE(mLastOccs.at(1).startMs, utcMs(2026, 2, 28, 17, 0));
+        QCOMPARE(mLastOccs.at(2).startMs, utcMs(2026, 3, 31, 17, 0));
+
+        // YEARLY with BYMONTH + BYDAY + COUNT and CANCELLED exclusion
+        CalendarEventRecord yearlyEv;
+        yearlyEv.id = "ev_yearly";
+        yearlyEv.calendarId = "cal1";
+        yearlyEv.title = "Annual Gathering";
+        yearlyEv.timezone = "UTC";
+        yearlyEv.startMs = utcMs(2025, 11, 27, 12, 0);
+        yearlyEv.endMs = utcMs(2025, 11, 27, 14, 0);
+        yearlyEv.rrule = "FREQ=YEARLY;BYMONTH=11;BYDAY=4TH;COUNT=3";
+
+        CalendarEventRecord cancelledEv = yearlyEv;
+        cancelledEv.id = "ev_cancelled";
+        cancelledEv.status = "CANCELLED";
+
+        const auto yOccs = IcalCodec::expandOccurrences(
+            {yearlyEv, cancelledEv}, colors, readOnly, utcMs(2025, 1, 1, 0, 0), utcMs(2028, 12, 31, 0, 0));
+        QCOMPARE(yOccs.size(), 3);
+        QCOMPARE(yOccs.at(0).startMs, utcMs(2025, 11, 27, 12, 0));
+        QCOMPARE(yOccs.at(1).startMs, utcMs(2026, 11, 26, 12, 0));
+        QCOMPARE(yOccs.at(2).startMs, utcMs(2027, 11, 25, 12, 0));
+
+        // Unbounded RRULE range-jump + date-only UNTIL check
+        CalendarEventRecord jumpedDaily;
+        jumpedDaily.id = "ev_jump";
+        jumpedDaily.calendarId = "cal1";
+        jumpedDaily.title = "Jumped Daily";
+        jumpedDaily.timezone = "UTC";
+        jumpedDaily.startMs = utcMs(2026, 1, 1, 8, 0);
+        jumpedDaily.endMs = utcMs(2026, 1, 1, 8, 30);
+        jumpedDaily.rrule = "FREQ=DAILY;UNTIL=20260303";
+        const auto jumpedOccs = IcalCodec::expandOccurrences(
+            {jumpedDaily}, colors, readOnly, utcMs(2026, 3, 1, 0, 0), utcMs(2026, 3, 10, 0, 0));
+        QCOMPARE(jumpedOccs.size(), 3); // Mar 1, Mar 2, Mar 3
+        QCOMPARE(jumpedOccs.first().startMs, utcMs(2026, 3, 1, 8, 0));
+        QCOMPARE(jumpedOccs.last().startMs, utcMs(2026, 3, 3, 8, 0));
+    }
+
+    void caldavAndGoogleCalendarMockServers() {
+        // --- Part 1: CalDavProvider mock HTTP server ---
+        {
+            MiniHttpServer davServer;
+            const QByteArray expectedAuth = "Basic " + QByteArray("maya@fastmail.example:app-secret-123").toBase64();
+            bool allAuthMatched = true;
+            QString putCreateIfMatch;
+            QString putUpdateIfMatch;
+            QByteArray putRsvpBody;
+            QString deleteIfMatch;
+            QString reportBodySeen;
+            QString reportDepthSeen;
+            bool force401 = false;
+
+            davServer.richHandler = [&](const MiniHttpServer::Req &req) -> MiniHttpServer::Resp {
+                if (req.header("authorization") != expectedAuth)
+                    allAuthMatched = false;
+                if (force401)
+                    return {401, "Unauthorized", "text/plain", {}};
+
+                if (req.method == "PROPFIND" && req.path == "/.well-known/caldav") {
+                    const QByteArray xml =
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                        "<d:multistatus xmlns:d=\"DAV:\">"
+                        "  <d:response>"
+                        "    <d:href>/.well-known/caldav</d:href>"
+                        "    <d:propstat>"
+                        "      <d:prop>"
+                        "        <d:current-user-principal><d:href>/dav/principals/maya/</d:href></d:current-user-principal>"
+                        "      </d:prop>"
+                        "      <d:status>HTTP/1.1 200 OK</d:status>"
+                        "    </d:propstat>"
+                        "  </d:response>"
+                        "</d:multistatus>";
+                    return {207, xml, "application/xml; charset=utf-8", {}};
+                }
+
+                if (req.method == "PROPFIND" && req.path == "/dav/principals/maya/") {
+                    const QByteArray xml =
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                        "<d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">"
+                        "  <d:response>"
+                        "    <d:href>/dav/principals/maya/</d:href>"
+                        "    <d:propstat>"
+                        "      <d:prop>"
+                        "        <c:calendar-home-set><d:href>/dav/calendars/maya/</d:href></c:calendar-home-set>"
+                        "      </d:prop>"
+                        "      <d:status>HTTP/1.1 200 OK</d:status>"
+                        "    </d:propstat>"
+                        "  </d:response>"
+                        "</d:multistatus>";
+                    return {207, xml, "application/xml; charset=utf-8", {}};
+                }
+
+                if (req.method == "PROPFIND" && req.path == "/dav/calendars/maya/") {
+                    const QByteArray xml =
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                        "<d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" "
+                        "xmlns:cs=\"http://calendarserver.org/ns/\" xmlns:apple=\"http://apple.com/ns/ical/\">"
+                        "  <d:response>"
+                        "    <d:href>/dav/calendars/maya/</d:href>"
+                        "    <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>"
+                        "      <d:status>HTTP/1.1 200 OK</d:status></d:propstat>"
+                        "  </d:response>"
+                        "  <d:response>"
+                        "    <d:href>/dav/calendars/maya/tasks/</d:href>"
+                        "    <d:propstat><d:prop>"
+                        "      <d:resourcetype><d:collection/><c:calendar/></d:resourcetype>"
+                        "      <d:displayname>Tasks Only</d:displayname>"
+                        "      <c:supported-calendar-component-set><c:comp name=\"VTODO\"/></c:supported-calendar-component-set>"
+                        "    </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>"
+                        "  </d:response>"
+                        "  <d:response>"
+                        "    <d:href>/dav/calendars/maya/work/</d:href>"
+                        "    <d:propstat><d:prop>"
+                        "      <d:resourcetype><d:collection/><c:calendar/></d:resourcetype>"
+                        "      <d:displayname>Work</d:displayname>"
+                        "      <apple:calendar-color>#3B82F6FF</apple:calendar-color>"
+                        "      <cs:getctag>ctag-work-1</cs:getctag>"
+                        "      <c:supported-calendar-component-set><c:comp name=\"VEVENT\"/></c:supported-calendar-component-set>"
+                        "      <d:current-user-privilege-set><d:privilege><d:read/></d:privilege><d:privilege><d:write/></d:privilege></d:current-user-privilege-set>"
+                        "    </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>"
+                        "  </d:response>"
+                        "  <d:response>"
+                        "    <d:href>/dav/calendars/maya/holidays/</d:href>"
+                        "    <d:propstat><d:prop>"
+                        "      <d:resourcetype><d:collection/><c:calendar/></d:resourcetype>"
+                        "      <d:displayname>Holidays</d:displayname>"
+                        "      <apple:calendar-color>#8B5CF6</apple:calendar-color>"
+                        "      <cs:getctag>ctag-hol-1</cs:getctag>"
+                        "      <d:current-user-privilege-set><d:privilege><d:read/></d:privilege></d:current-user-privilege-set>"
+                        "    </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>"
+                        "  </d:response>"
+                        "</d:multistatus>";
+                    return {207, xml, "application/xml; charset=utf-8", {}};
+                }
+
+                if (req.method == "REPORT" && req.path == "/dav/calendars/maya/work/") {
+                    reportDepthSeen = QString::fromLatin1(req.header("depth"));
+                    reportBodySeen = QString::fromUtf8(req.body);
+                    const QByteArray xml =
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                        "<d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">"
+                        "  <d:response>"
+                        "    <d:href>/dav/calendars/maya/work/ev-1.ics</d:href>"
+                        "    <d:propstat>"
+                        "      <d:prop>"
+                        "        <d:getetag>\"etag-1\"</d:getetag>"
+                        "        <c:calendar-data>BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+                        "UID:dav-ev-1@mailien\r\nDTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n"
+                        "SUMMARY:CalDAV Standup\r\n"
+                        "ORGANIZER;CN=Clara:mailto:clara@designworks.example\r\n"
+                        "ATTENDEE;CN=Maya;PARTSTAT=NEEDS-ACTION:mailto:maya@fastmail.example\r\n"
+                        "END:VEVENT\r\nEND:VCALENDAR\r\n</c:calendar-data>"
+                        "      </d:prop>"
+                        "      <d:status>HTTP/1.1 200 OK</d:status>"
+                        "    </d:propstat>"
+                        "  </d:response>"
+                        "</d:multistatus>";
+                    return {207, xml, "application/xml; charset=utf-8", {}};
+                }
+
+                if (req.method == "PUT" && req.path == "/dav/calendars/maya/work/new-ev-1@mailien.ics") {
+                    putCreateIfMatch = QString::fromLatin1(req.header("if-match"));
+                    return {201, {}, "text/plain", {{"ETag", "\"etag-created-1\""}}};
+                }
+
+                if (req.method == "PUT" && req.path == "/dav/calendars/maya/work/ev-1.ics") {
+                    if (req.body.contains("PARTSTAT=ACCEPTED"))
+                        putRsvpBody = req.body;
+                    else
+                        putUpdateIfMatch = QString::fromLatin1(req.header("if-match"));
+                    return {204, {}, {}, {{"ETag", "\"etag-updated-2\""}}};
+                }
+
+                if (req.method == "DELETE" && req.path == "/dav/calendars/maya/work/ev-1.ics") {
+                    deleteIfMatch = QString::fromLatin1(req.header("if-match"));
+                    return {204, {}, {}, {}};
+                }
+
+                return {404, "Not Found", "text/plain", {}};
+            };
+            QVERIFY(davServer.start());
+
+            InMemorySecretStore secrets;
+            AccountRecord acc;
+            acc.id = "acc_caldav";
+            acc.provider = "fastmail_jmap";
+            acc.displayName = "Maya Lin";
+            acc.email = "maya@fastmail.example";
+            acc.caldavUrl = QString("http://127.0.0.1:%1").arg(davServer.serverPort());
+            secrets.storeSecret(acc.id, "fastmail_app_password", "app-secret-123");
+
+            CalDavProvider caldav(acc, &secrets);
+
+            // 1. Discover principal -> calendar-home -> list calendars
+            bool calDone = false, calOk = false, calAuthErr = true;
+            QList<CalendarRecord> cals;
+            caldav.syncCalendars([&](bool ok, const QList<CalendarRecord> &list, const QString &, bool authErr) {
+                calOk = ok; cals = list; calAuthErr = authErr; calDone = true;
+            });
+            QTRY_VERIFY(calDone);
+            QVERIFY(calOk);
+            QVERIFY(!calAuthErr);
+            QVERIFY(allAuthMatched);
+            QCOMPARE(cals.size(), 2); // VTODO-only collection skipped
+            QCOMPARE(cals.at(0).name, QString("Work"));
+            QCOMPARE(cals.at(0).color, QString("#3B82F6"));
+            QCOMPARE(cals.at(0).ctag, QString("ctag-work-1"));
+            QVERIFY(!cals.at(0).readOnly);
+            QVERIFY(cals.at(0).isDefault);
+            QCOMPARE(cals.at(1).name, QString("Holidays"));
+            QVERIFY(cals.at(1).readOnly);
+
+            const CalendarRecord workCal = cals.at(0);
+
+            // 2. REPORT calendar-query
+            bool evDone = false, evOk = false;
+            QList<CalendarEventRecord> events;
+            const qint64 rStart = QDateTime(QDate(2026, 12, 1), QTime(0, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+            const qint64 rEnd = QDateTime(QDate(2026, 12, 31), QTime(0, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+            caldav.syncEvents(workCal, rStart, rEnd, [&](bool ok, const QList<CalendarEventRecord> &list, const QString &, bool) {
+                evOk = ok; events = list; evDone = true;
+            });
+            QTRY_VERIFY(evDone);
+            QVERIFY(evOk);
+            QCOMPARE(reportDepthSeen, QString("1"));
+            QVERIFY(reportBodySeen.contains("calendar-query"));
+            QVERIFY(reportBodySeen.contains("time-range"));
+            QCOMPARE(events.size(), 1);
+            QCOMPARE(events.first().uid, QString("dav-ev-1@mailien"));
+            QCOMPARE(events.first().etag, QString("\"etag-1\""));
+            QCOMPARE(events.first().rsvpStatus, QString("NEEDS-ACTION"));
+
+            // 3. PUT create
+            CalendarEventRecord newEv;
+            newEv.uid = "new-ev-1@mailien";
+            newEv.title = "Release Sync";
+            newEv.startMs = rStart + 3600000;
+            newEv.endMs = rStart + 7200000;
+            bool createDone = false, createOk = false;
+            CalendarEventRecord created;
+            caldav.upsertEvent(workCal, newEv, [&](bool ok, const CalendarEventRecord &saved, const QString &, bool) {
+                createOk = ok; created = saved; createDone = true;
+            });
+            QTRY_VERIFY(createDone);
+            QVERIFY(createOk);
+            QVERIFY(putCreateIfMatch.isEmpty());
+            QVERIFY(created.remoteId.endsWith("/dav/calendars/maya/work/new-ev-1@mailien.ics"));
+            QCOMPARE(created.etag, QString("\"etag-created-1\""));
+
+            // 4. PUT update (verifies If-Match)
+            CalendarEventRecord toUpdate = events.first();
+            toUpdate.title = "CalDAV Standup (Updated)";
+            bool updDone = false, updOk = false;
+            CalendarEventRecord updated;
+            caldav.upsertEvent(workCal, toUpdate, [&](bool ok, const CalendarEventRecord &saved, const QString &, bool) {
+                updOk = ok; updated = saved; updDone = true;
+            });
+            QTRY_VERIFY(updDone);
+            QVERIFY(updOk);
+            QCOMPARE(putUpdateIfMatch, QString("\"etag-1\""));
+            QCOMPARE(updated.etag, QString("\"etag-updated-2\""));
+
+            // 5. RSVP update via CalDAV PUT
+            bool rsvpDone = false, rsvpOk = false;
+            CalendarEventRecord rsvpSaved;
+            caldav.respondToInvite(workCal, updated, "ACCEPTED", [&](bool ok, const CalendarEventRecord &saved, const QString &, bool) {
+                rsvpOk = ok; rsvpSaved = saved; rsvpDone = true;
+            });
+            QTRY_VERIFY(rsvpDone);
+            QVERIFY(rsvpOk);
+            QCOMPARE(rsvpSaved.rsvpStatus, QString("ACCEPTED"));
+            QVERIFY(putRsvpBody.contains("PARTSTAT=ACCEPTED"));
+
+            // 6. DELETE
+            bool delDone = false, delOk = false;
+            caldav.deleteEvent(workCal, rsvpSaved, [&](bool ok, const QString &, bool) {
+                delOk = ok; delDone = true;
+            });
+            QTRY_VERIFY(delDone);
+            QVERIFY(delOk);
+            QCOMPARE(deleteIfMatch, QString("\"etag-updated-2\""));
+
+            // 7. Auth failure (401)
+            force401 = true;
+            bool authTestDone = false, authTestOk = true, authTestAuthErr = false;
+            caldav.syncCalendars([&](bool ok, const QList<CalendarRecord> &, const QString &, bool authErr) {
+                authTestOk = ok; authTestAuthErr = authErr; authTestDone = true;
+            });
+            QTRY_VERIFY(authTestDone);
+            QVERIFY(!authTestOk);
+            QVERIFY(authTestAuthErr);
+            QVERIFY(allAuthMatched);
+        }
+
+        // --- Part 2: GoogleCalendarProvider mock HTTP server ---
+        {
+            MiniHttpServer gcalServer;
+            int eventsPage1Attempts = 0;
+            bool sawBearerAuth = true;
+            QJsonObject createdPayload;
+            QJsonObject updatedPayload;
+            QJsonObject rsvpPatchPayload;
+            bool deletedCalled = false;
+
+            gcalServer.richHandler = [&](const MiniHttpServer::Req &req) -> MiniHttpServer::Resp {
+                if (req.header("authorization") != "Bearer fake-gcal-token")
+                    sawBearerAuth = false;
+
+                if (req.method == "GET" && req.path == "/users/me/calendarList") {
+                    const QJsonObject body{
+                        {"nextPageToken", "cal_p2"},
+                        {"items", QJsonArray{
+                            QJsonObject{
+                                {"id", "primary"},
+                                {"summary", "Maya Calendar"},
+                                {"backgroundColor", "#E0A82E"},
+                                {"etag", "\"cal1\""},
+                                {"selected", true},
+                                {"accessRole", "owner"},
+                                {"primary", true},
+                            },
+                        }},
+                    };
+                    return {200, QJsonDocument(body).toJson(QJsonDocument::Compact), "application/json", {}};
+                }
+
+                if (req.method == "GET" && req.path == "/users/me/calendarList?pageToken=cal_p2") {
+                    const QJsonObject body{
+                        {"items", QJsonArray{
+                            QJsonObject{
+                                {"id", "holidays@group.v.calendar.google.com"},
+                                {"summary", "Holidays"},
+                                {"backgroundColor", "#8B5CF6"},
+                                {"etag", "\"cal2\""},
+                                {"selected", false},
+                                {"accessRole", "reader"},
+                            },
+                        }},
+                    };
+                    return {200, QJsonDocument(body).toJson(QJsonDocument::Compact), "application/json", {}};
+                }
+
+                if (req.method == "GET" && req.path.startsWith("/calendars/primary/events?")) {
+                    const QUrlQuery q(QUrl("http://localhost" + req.path));
+                    const QString pt = q.queryItemValue("pageToken");
+                    if (pt.isEmpty()) {
+                        ++eventsPage1Attempts;
+                        if (eventsPage1Attempts == 1) {
+                            return {429, R"({"error":{"code":429,"message":"Too Many Requests"}})",
+                                    "application/json", {{"Retry-After", "1"}}};
+                        }
+                        if (eventsPage1Attempts == 2) {
+                            return {403, R"({"error":{"code":403,"message":"Rate Limit Exceeded","errors":[{"reason":"rateLimitExceeded"}]}})",
+                                    "application/json", {}};
+                        }
+                        const QJsonObject body{
+                            {"nextPageToken", "ev_p2"},
+                            {"items", QJsonArray{
+                                QJsonObject{
+                                    {"id", "gev1"},
+                                    {"etag", "\"ev_et1\""},
+                                    {"iCalUID", "gev1@google.com"},
+                                    {"summary", "Weekly Design Sync"},
+                                    {"location", "Meet"},
+                                    {"start", QJsonObject{{"dateTime", "2026-12-15T14:00:00Z"}, {"timeZone", "UTC"}}},
+                                    {"end", QJsonObject{{"dateTime", "2026-12-15T15:00:00Z"}, {"timeZone", "UTC"}}},
+                                    {"recurrence", QJsonArray{"RRULE:FREQ=WEEKLY;COUNT=3"}},
+                                    {"organizer", QJsonObject{{"displayName", "Clara"}, {"email", "clara@designworks.example"}}},
+                                    {"attendees", QJsonArray{
+                                        QJsonObject{{"email", "maya@gmail.example"}, {"displayName", "Maya"}, {"responseStatus", "needsAction"}, {"self", true}},
+                                    }},
+                                    {"reminders", QJsonObject{{"useDefault", false}, {"overrides", QJsonArray{QJsonObject{{"method", "popup"}, {"minutes", 10}}}}}},
+                                },
+                            }},
+                        };
+                        return {200, QJsonDocument(body).toJson(QJsonDocument::Compact), "application/json", {}};
+                    }
+                    if (pt == "ev_p2") {
+                        const QJsonObject body{
+                            {"items", QJsonArray{
+                                QJsonObject{
+                                    {"id", "gev2"},
+                                    {"etag", "\"ev_et2\""},
+                                    {"iCalUID", "gev2@google.com"},
+                                    {"summary", "Nordic Summit"},
+                                    {"start", QJsonObject{{"date", "2026-12-20"}}},
+                                    {"end", QJsonObject{{"date", "2026-12-21"}}},
+                                },
+                            }},
+                        };
+                        return {200, QJsonDocument(body).toJson(QJsonDocument::Compact), "application/json", {}};
+                    }
+                }
+
+                if (req.method == "POST" && req.path == "/calendars/primary/events") {
+                    createdPayload = QJsonDocument::fromJson(req.body).object();
+                    QJsonObject resp = createdPayload;
+                    resp["id"] = "gev_created_1";
+                    resp["etag"] = "\"et_new\"";
+                    return {200, QJsonDocument(resp).toJson(QJsonDocument::Compact), "application/json", {}};
+                }
+
+                if (req.method == "PATCH" && req.path == "/calendars/primary/events/gev_created_1") {
+                    const QJsonObject obj = QJsonDocument::fromJson(req.body).object();
+                    if (obj.contains("attendees") && !obj.contains("summary")) {
+                        rsvpPatchPayload = obj;
+                        QJsonObject resp{
+                            {"id", "gev_created_1"},
+                            {"etag", "\"et_rsvp\""},
+                            {"summary", "Created Event"},
+                            {"start", QJsonObject{{"dateTime", "2026-12-16T10:00:00Z"}}},
+                            {"end", QJsonObject{{"dateTime", "2026-12-16T11:00:00Z"}}},
+                            {"attendees", obj.value("attendees")},
+                        };
+                        return {200, QJsonDocument(resp).toJson(QJsonDocument::Compact), "application/json", {}};
+                    }
+                    updatedPayload = obj;
+                    QJsonObject resp = obj;
+                    resp["id"] = "gev_created_1";
+                    resp["etag"] = "\"et_upd\"";
+                    return {200, QJsonDocument(resp).toJson(QJsonDocument::Compact), "application/json", {}};
+                }
+
+                if (req.method == "DELETE" && req.path == "/calendars/primary/events/gev_created_1") {
+                    deletedCalled = true;
+                    return {204, {}, {}, {}};
+                }
+
+                if (req.method == "DELETE" && req.path == "/calendars/primary/events/always_429")
+                    return {429, R"({"error":{"code":429,"message":"Quota exceeded"}})", "application/json", {}};
+
+                return {404, R"({"error":{"code":404,"message":"Not found"}})", "application/json", {}};
+            };
+            QVERIFY(gcalServer.start());
+
+            InMemorySecretStore secrets;
+            AccountRecord acc;
+            acc.id = "acc_gcal";
+            acc.provider = "gmail_oauth";
+            acc.displayName = "Maya Gmail";
+            acc.email = "maya@gmail.example";
+            secrets.storeSecret(acc.id, "gmail_access_token", "fake-gcal-token");
+
+            GoogleCalendarProvider gcal(acc, &secrets);
+            gcal.setApiBase(QString("http://127.0.0.1:%1").arg(gcalServer.serverPort()));
+
+            // 1. Paginated calendarList
+            bool calsDone = false, calsOk = false;
+            QList<CalendarRecord> cals;
+            gcal.syncCalendars([&](bool ok, const QList<CalendarRecord> &list, const QString &, bool) {
+                calsOk = ok; cals = list; calsDone = true;
+            });
+            QTRY_VERIFY(calsDone);
+            QVERIFY(calsOk);
+            QCOMPARE(cals.size(), 2);
+            QVERIFY(cals.at(0).isDefault);
+            QVERIFY(!cals.at(0).readOnly);
+            QCOMPARE(cals.at(0).color, QString("#E0A82E"));
+            QVERIFY(cals.at(1).readOnly);
+            QVERIFY(!cals.at(1).visible);
+
+            const CalendarRecord primaryCal = cals.at(0);
+
+            // 2. Paginated events with 429 retry backoff
+            bool evDone = false, evOk = false;
+            QList<CalendarEventRecord> evs;
+            const qint64 tMin = QDateTime(QDate(2026, 12, 1), QTime(0, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+            const qint64 tMax = QDateTime(QDate(2026, 12, 31), QTime(0, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+            gcal.syncEvents(primaryCal, tMin, tMax, [&](bool ok, const QList<CalendarEventRecord> &list, const QString &, bool) {
+                evOk = ok; evs = list; evDone = true;
+            });
+            QTRY_VERIFY(evDone);
+            QVERIFY(evOk);
+            QCOMPARE(eventsPage1Attempts, 3); // 429 -> 403 rateLimitExceeded -> 200 OK
+            QCOMPARE(evs.size(), 2);
+            QCOMPARE(evs.at(0).rrule, QString("FREQ=WEEKLY;COUNT=3"));
+            QCOMPARE(evs.at(0).reminderMinutes, 10);
+            QCOMPARE(evs.at(0).rsvpStatus, QString("NEEDS-ACTION"));
+            QVERIFY(evs.at(1).allDay);
+
+            // 3. Create (POST)
+            CalendarEventRecord toCreate;
+            toCreate.title = "Created Event";
+            toCreate.startMs = QDateTime(QDate(2026, 12, 16), QTime(10, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+            toCreate.endMs = QDateTime(QDate(2026, 12, 16), QTime(11, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+            toCreate.reminderMinutes = 15;
+            bool postDone = false, postOk = false;
+            CalendarEventRecord postSaved;
+            gcal.upsertEvent(primaryCal, toCreate, [&](bool ok, const CalendarEventRecord &saved, const QString &, bool) {
+                postOk = ok; postSaved = saved; postDone = true;
+            });
+            QTRY_VERIFY(postDone);
+            QVERIFY(postOk);
+            QCOMPARE(createdPayload.value("summary").toString(), QString("Created Event"));
+            QCOMPARE(postSaved.remoteId, QString("gev_created_1"));
+            QCOMPARE(postSaved.etag, QString("\"et_new\""));
+
+            // 4. Update (PATCH)
+            postSaved.title = "Updated Event";
+            bool patchDone = false, patchOk = false;
+            CalendarEventRecord patchSaved;
+            gcal.upsertEvent(primaryCal, postSaved, [&](bool ok, const CalendarEventRecord &saved, const QString &, bool) {
+                patchOk = ok; patchSaved = saved; patchDone = true;
+            });
+            QTRY_VERIFY(patchDone);
+            QVERIFY(patchOk);
+            QCOMPARE(updatedPayload.value("summary").toString(), QString("Updated Event"));
+            QCOMPARE(patchSaved.etag, QString("\"et_upd\""));
+
+            // 5. Attendee RSVP PATCH
+            bool rsvpDone = false, rsvpOk = false;
+            CalendarEventRecord rsvpSaved;
+            gcal.respondToInvite(primaryCal, patchSaved, "TENTATIVE", [&](bool ok, const CalendarEventRecord &saved, const QString &, bool) {
+                rsvpOk = ok; rsvpSaved = saved; rsvpDone = true;
+            });
+            QTRY_VERIFY(rsvpDone);
+            QVERIFY(rsvpOk);
+            QCOMPARE(rsvpSaved.rsvpStatus, QString("TENTATIVE"));
+            const QJsonArray sentAttendees = rsvpPatchPayload.value("attendees").toArray();
+            QCOMPARE(sentAttendees.size(), 1);
+            QCOMPARE(sentAttendees.first().toObject().value("responseStatus").toString(), QString("tentative"));
+            QCOMPARE(sentAttendees.first().toObject().value("self").toBool(), true);
+
+            // 6. Delete
+            bool delDone = false, delOk = false;
+            gcal.deleteEvent(primaryCal, rsvpSaved, [&](bool ok, const QString &, bool) {
+                delOk = ok; delDone = true;
+            });
+            QTRY_VERIFY(delDone);
+            QVERIFY(delOk);
+            QVERIFY(deletedCalled);
+
+            // 7. 429 exhaustion after max retry attempts (non-auth error)
+            CalendarEventRecord exhaustEv;
+            exhaustEv.remoteId = "always_429";
+            bool exDone = false, exOk = true, exAuthErr = true;
+            gcal.deleteEvent(primaryCal, exhaustEv, [&](bool ok, const QString &, bool authErr) {
+                exOk = ok; exAuthErr = authErr; exDone = true;
+            });
+            QTRY_VERIFY(exDone);
+            QVERIFY(!exOk);
+            QVERIFY(!exAuthErr);
+            QVERIFY(sawBearerAuth);
+        }
+    }
+
+    void vcardCodecAndCarddavGoogleContacts() {
+        // --- Part 1: VCardCodec 3.0 & 4.0, Quoted-Printable, PHOTO, folding/escaping ---
+        {
+            const QByteArray v3Bytes =
+                "BEGIN:VCARD\r\n"
+                "VERSION:3.0\r\n"
+                "UID:vc3-100\r\n"
+                "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:S=C3=B8ren =\r\n"
+                "Lindqvist\r\n"
+                "N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:Lindqvist;S=C3=B8ren;;;\r\n"
+                "EMAIL;TYPE=WORK,PREF:soren@nordic.example\r\n"
+                "EMAIL;TYPE=HOME:soren@home.example\r\n"
+                "TEL;TYPE=CELL,VOICE:+45 31 44 82 10\r\n"
+                "item1.EMAIL:soren+alt@nordic.example\r\n"
+                "item1.X-ABLABEL:_$!<Assistant>!$_\r\n"
+                "ORG:Nordic Studio;Wayland\r\n"
+                "TITLE:Principal Engineer\r\n"
+                "BDAY:19890417\r\n"
+                "NOTE;ENCODING=QUOTED-PRINTABLE:Caf=C3=A9=0ALine 2\\, ok\r\n"
+                "PHOTO;ENCODING=b;TYPE=PNG:\r\n"
+                " iVBORw0KGgo=\r\n"
+                "END:VCARD\r\n";
+
+            // Fold / unfold UTF-8 multi-byte safety + ISO-8859-1 Quoted-Printable
+            const QByteArray longVcfLine = "NOTE:" + QByteArray("København — ").repeated(10);
+            const QByteArray foldedVcf = VCardCodec::foldLine(longVcfLine, 75);
+            QVERIFY(foldedVcf.contains("\r\n "));
+            for (const QByteArray &phys : foldedVcf.split('\n')) {
+                QByteArray cleaned = phys;
+                if (cleaned.endsWith('\r'))
+                    cleaned.chop(1);
+                QVERIFY(cleaned.size() <= 75);
+            }
+            QCOMPARE(VCardCodec::unfoldLines(QString::fromUtf8(foldedVcf)), QString::fromUtf8(longVcfLine));
+
+            const ContactRecord latin1Qp = VCardCodec::parseVcard(
+                "BEGIN:VCARD\r\nVERSION:2.1\r\nFN;CHARSET=ISO-8859-1;ENCODING=QUOTED-PRINTABLE:Ren=E9 Caf=E9\r\nEND:VCARD\r\n");
+            QCOMPARE(latin1Qp.displayName, QString("René Café"));
+
+            const ContactRecord c3 = VCardCodec::parseVcard(v3Bytes);
+            QCOMPARE(c3.uid, QString("vc3-100"));
+            QCOMPARE(c3.displayName, QString("Søren Lindqvist"));
+            QCOMPARE(c3.givenName, QString("Søren"));
+            QCOMPARE(c3.familyName, QString("Lindqvist"));
+            QCOMPARE(c3.emails.size(), 3);
+            QCOMPARE(c3.primaryEmail(), QString("soren@nordic.example"));
+            QCOMPARE(c3.emails.at(0).label, QString("work"));
+            QVERIFY(c3.emails.at(0).isPrimary);
+            QCOMPARE(c3.emails.at(2).label, QString("assistant"));
+            QCOMPARE(c3.phones.size(), 1);
+            QCOMPARE(c3.phones.first().label, QString("cell"));
+            QCOMPARE(c3.organization, QString("Nordic Studio, Wayland"));
+            QCOMPARE(c3.title, QString("Principal Engineer"));
+            QCOMPARE(c3.birthday, QString("1989-04-17"));
+            QCOMPARE(c3.notes, QString("Café\nLine 2, ok"));
+            QCOMPARE(c3.photoDataUri, QString("data:image/png;base64,iVBORw0KGgo="));
+
+            // vCard 4.0 (PREF=1, VALUE=uri TEL, yearless BDAY, data-URI PHOTO)
+            const QByteArray v4Bytes =
+                "BEGIN:VCARD\r\n"
+                "VERSION:4.0\r\n"
+                "UID:urn:uuid:vc4-200\r\n"
+                "FN:Devon Park\r\n"
+                "N:Park;Devon;;;\r\n"
+                "EMAIL;PREF=2;TYPE=home:devon@personal.example\r\n"
+                "EMAIL;PREF=1;TYPE=work:devon@osscloud.example\r\n"
+                "TEL;VALUE=uri;TYPE=work:tel:+1-206-555-0175\r\n"
+                "BDAY:--0614\r\n"
+                "PHOTO:data:image/webp;base64,UklGRh4AAABXRUJQ\r\n"
+                "END:VCARD\r\n";
+
+            const ContactRecord c4 = VCardCodec::parseVcard(v4Bytes);
+            QCOMPARE(c4.uid, QString("urn:uuid:vc4-200"));
+            QCOMPARE(c4.displayName, QString("Devon Park"));
+            QCOMPARE(c4.primaryEmail(), QString("devon@osscloud.example"));
+            QCOMPARE(c4.primaryPhone(), QString("+1-206-555-0175"));
+            QCOMPARE(c4.birthday, QString("--06-14"));
+            QCOMPARE(c4.photoDataUri, QString("data:image/webp;base64,UklGRh4AAABXRUJQ"));
+
+            // Serialize & round-trip (including folded base64 PHOTO and URI PHOTO)
+            const QByteArray serialized = VCardCodec::serializeVcard(c3);
+            QVERIFY(serialized.contains("VERSION:3.0"));
+            QVERIFY(serialized.contains("PHOTO;ENCODING=b;TYPE=PNG:iVBORw0KGgo="));
+            const ContactRecord roundTripped = VCardCodec::parseVcard(serialized);
+            QCOMPARE(roundTripped.uid, c3.uid);
+            QCOMPARE(roundTripped.displayName, c3.displayName);
+            QCOMPARE(roundTripped.primaryEmail(), c3.primaryEmail());
+            QCOMPARE(roundTripped.primaryPhone(), c3.primaryPhone());
+            QCOMPARE(roundTripped.birthday, c3.birthday);
+            QCOMPARE(roundTripped.notes, c3.notes);
+            QCOMPARE(roundTripped.photoDataUri, c3.photoDataUri);
+
+            ContactRecord uriPhotoContact;
+            uriPhotoContact.uid = "uri-photo-1";
+            uriPhotoContact.displayName = "Clara Vance";
+            uriPhotoContact.photoDataUri = "https://cdn.example/clara.jpg";
+            const QByteArray uriSer = VCardCodec::serializeVcard(uriPhotoContact);
+            QVERIFY(uriSer.contains("PHOTO;VALUE=URI:https://cdn.example/clara.jpg"));
+            QCOMPARE(VCardCodec::parseVcard(uriSer).photoDataUri, QString("https://cdn.example/clara.jpg"));
+
+            // Multi-vCard parseVcards
+            const QList<ContactRecord> multiCards = VCardCodec::parseVcards(v3Bytes + v4Bytes);
+            QCOMPARE(multiCards.size(), 2);
+            QCOMPARE(multiCards.at(0).uid, QString("vc3-100"));
+            QCOMPARE(multiCards.at(1).uid, QString("urn:uuid:vc4-200"));
+        }
+
+        // --- Part 2: CardDavProvider mock HTTP server ---
+        {
+            MiniHttpServer cardServer;
+            const QByteArray expectedAuth = "Basic " + QByteArray("maya@fastmail.example:card-secret-456").toBase64();
+            bool allAuthOk = true;
+            QString putUpdateIfMatch;
+            bool sawRootFallback = false;
+            bool sawAddressBookQuery = false;
+            bool sawDelete = false;
+
+            cardServer.richHandler = [&](const MiniHttpServer::Req &req) -> MiniHttpServer::Resp {
+                if (req.header("authorization") != expectedAuth)
+                    allAuthOk = false;
+
+                if (req.method == "PROPFIND" && req.path == "/.well-known/carddav")
+                    return {404, "Not Found", "text/plain", {}};
+
+                if (req.method == "PROPFIND" && req.path == "/") {
+                    sawRootFallback = true;
+                    const QByteArray xml =
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                        "<d:multistatus xmlns:d=\"DAV:\">"
+                        "  <d:response><d:href>/</d:href><d:propstat><d:prop>"
+                        "    <d:current-user-principal><d:href>/dav/principals/maya/</d:href></d:current-user-principal>"
+                        "  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                        "</d:multistatus>";
+                    return {207, xml, "application/xml; charset=utf-8", {}};
+                }
+
+                if (req.method == "PROPFIND" && req.path == "/dav/principals/maya/") {
+                    const QByteArray xml =
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                        "<d:multistatus xmlns:d=\"DAV:\" xmlns:card=\"urn:ietf:params:xml:ns:carddav\">"
+                        "  <d:response><d:href>/dav/principals/maya/</d:href><d:propstat><d:prop>"
+                        "    <card:addressbook-home-set><d:href>/dav/addressbooks/maya/</d:href></card:addressbook-home-set>"
+                        "  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                        "</d:multistatus>";
+                    return {207, xml, "application/xml; charset=utf-8", {}};
+                }
+
+                if (req.method == "PROPFIND" && req.path == "/dav/addressbooks/maya/") {
+                    const QByteArray xml =
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                        "<d:multistatus xmlns:d=\"DAV:\" xmlns:card=\"urn:ietf:params:xml:ns:carddav\" xmlns:cs=\"http://calendarserver.org/ns/\">"
+                        "  <d:response><d:href>/dav/addressbooks/maya/</d:href><d:propstat><d:prop>"
+                        "    <d:resourcetype><d:collection/></d:resourcetype>"
+                        "  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                        "  <d:response><d:href>/dav/addressbooks/maya/default/</d:href><d:propstat><d:prop>"
+                        "    <d:resourcetype><d:collection/><card:addressbook/></d:resourcetype>"
+                        "    <d:displayname>Default</d:displayname>"
+                        "    <cs:getctag>ab-ctag-1</cs:getctag>"
+                        "  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                        "</d:multistatus>";
+                    return {207, xml, "application/xml; charset=utf-8", {}};
+                }
+
+                if (req.method == "REPORT" && req.path == "/dav/addressbooks/maya/default/") {
+                    sawAddressBookQuery = req.body.contains("addressbook-query");
+                    const QByteArray xml =
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                        "<d:multistatus xmlns:d=\"DAV:\" xmlns:card=\"urn:ietf:params:xml:ns:carddav\">"
+                        "  <d:response><d:href>/dav/addressbooks/maya/default/astrid.vcf</d:href><d:propstat><d:prop>"
+                        "    <d:getetag>\"c-etag-1\"</d:getetag>"
+                        "    <card:address-data>BEGIN:VCARD\r\nVERSION:3.0\r\nUID:astrid-uid\r\nFN:Astrid Holm\r\n"
+                        "N:Holm;Astrid;;;\r\nEMAIL;TYPE=WORK,PREF:astrid@cphinfra.example\r\nEND:VCARD\r\n</card:address-data>"
+                        "  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                        "</d:multistatus>";
+                    return {207, xml, "application/xml; charset=utf-8", {}};
+                }
+
+                if (req.method == "PUT" && req.path == "/dav/addressbooks/maya/default/new-c-1.vcf")
+                    return {201, {}, "text/plain", {{"ETag", "\"c-etag-new\""}}};
+
+                if (req.method == "PUT" && req.path == "/dav/addressbooks/maya/default/astrid.vcf") {
+                    putUpdateIfMatch = QString::fromLatin1(req.header("if-match"));
+                    return {204, {}, {}, {{"ETag", "\"c-etag-2\""}}};
+                }
+
+                if (req.method == "DELETE" && req.path == "/dav/addressbooks/maya/default/astrid.vcf") {
+                    sawDelete = true;
+                    return {204, {}, {}, {}};
+                }
+
+                return {404, "Not Found", "text/plain", {}};
+            };
+            QVERIFY(cardServer.start());
+
+            InMemorySecretStore secrets;
+            AccountRecord acc;
+            acc.id = "acc_carddav";
+            acc.provider = "fastmail_jmap";
+            acc.email = "maya@fastmail.example";
+            acc.carddavUrl = QString("http://127.0.0.1:%1").arg(cardServer.serverPort());
+            secrets.storeSecret(acc.id, "fastmail_app_password", "card-secret-456");
+
+            CardDavProvider carddav(acc, &secrets);
+
+            bool booksDone = false, booksOk = false;
+            QList<AddressBookRecord> books;
+            carddav.syncAddressBooks([&](bool ok, const QList<AddressBookRecord> &list, const QString &, bool) {
+                booksOk = ok; books = list; booksDone = true;
+            });
+            QTRY_VERIFY(booksDone);
+            QVERIFY(booksOk);
+            QVERIFY(sawRootFallback);
+            QCOMPARE(books.size(), 1);
+            QCOMPARE(books.first().name, QString("Default"));
+            QVERIFY(books.first().isDefault);
+
+            const AddressBookRecord book = books.first();
+
+            bool contactsDone = false, contactsOk = false;
+            QList<ContactRecord> contacts;
+            carddav.syncContacts(book, [&](bool ok, const QList<ContactRecord> &list, const QString &, bool) {
+                contactsOk = ok; contacts = list; contactsDone = true;
+            });
+            QTRY_VERIFY(contactsDone);
+            QVERIFY(contactsOk);
+            QVERIFY(sawAddressBookQuery);
+            QCOMPARE(contacts.size(), 1);
+            QCOMPARE(contacts.first().displayName, QString("Astrid Holm"));
+            QCOMPARE(contacts.first().primaryEmail(), QString("astrid@cphinfra.example"));
+
+            // Create new contact (PUT)
+            ContactRecord newContact;
+            newContact.uid = "new-c-1";
+            newContact.displayName = "Liam Chen";
+            newContact.emails = {{"work", "liam@compute.example", true}};
+            bool cDone = false, cOk = false;
+            ContactRecord cSaved;
+            carddav.upsertContact(book, newContact, [&](bool ok, const ContactRecord &saved, const QString &, bool) {
+                cOk = ok; cSaved = saved; cDone = true;
+            });
+            QTRY_VERIFY(cDone);
+            QVERIFY(cOk);
+            QVERIFY(cSaved.remoteId.endsWith("/dav/addressbooks/maya/default/new-c-1.vcf"));
+            QCOMPARE(cSaved.etag, QString("\"c-etag-new\""));
+
+            // Update existing contact (PUT with If-Match)
+            ContactRecord updContact = contacts.first();
+            updContact.title = "Lead Architect";
+            bool uDone = false, uOk = false;
+            ContactRecord uSaved;
+            carddav.upsertContact(book, updContact, [&](bool ok, const ContactRecord &saved, const QString &, bool) {
+                uOk = ok; uSaved = saved; uDone = true;
+            });
+            QTRY_VERIFY(uDone);
+            QVERIFY(uOk);
+            QCOMPARE(putUpdateIfMatch, QString("\"c-etag-1\""));
+            QCOMPARE(uSaved.etag, QString("\"c-etag-2\""));
+
+            // Delete contact (DELETE)
+            bool dDone = false, dOk = false;
+            carddav.deleteContact(book, uSaved, [&](bool ok, const QString &, bool) {
+                dOk = ok; dDone = true;
+            });
+            QTRY_VERIFY(dDone);
+            QVERIFY(dOk);
+            QVERIFY(sawDelete);
+            QVERIFY(allAuthOk);
+        }
+
+        // --- Part 3: GoogleContactsProvider mock HTTP server ---
+        {
+            MiniHttpServer gpServer;
+            bool sawBearer = true;
+            QJsonObject createPayload;
+            QJsonObject updatePayload;
+            bool sawDelete = false;
+
+            gpServer.richHandler = [&](const MiniHttpServer::Req &req) -> MiniHttpServer::Resp {
+                if (req.header("authorization") != "Bearer fake-people-token")
+                    sawBearer = false;
+
+                if (req.method == "GET" && req.path.startsWith("/people/me/connections")) {
+                    const QUrlQuery q(QUrl("http://localhost" + req.path));
+                    const QString pt = q.queryItemValue("pageToken");
+                    if (pt.isEmpty()) {
+                        const QJsonObject body{
+                            {"nextPageToken", "gp_p2"},
+                            {"connections", QJsonArray{
+                                QJsonObject{
+                                    {"resourceName", "people/c1"},
+                                    {"etag", "gp_et1"},
+                                    {"names", QJsonArray{QJsonObject{{"displayName", "Devon Park"}, {"givenName", "Devon"}, {"familyName", "Park"}}}},
+                                    {"emailAddresses", QJsonArray{QJsonObject{{"value", "devon@osscloud.example"}, {"type", "work"}, {"metadata", QJsonObject{{"primary", true}}}}}},
+                                },
+                            }},
+                        };
+                        return {200, QJsonDocument(body).toJson(QJsonDocument::Compact), "application/json", {}};
+                    }
+                    if (pt == "gp_p2") {
+                        const QJsonObject body{
+                            {"connections", QJsonArray{
+                                QJsonObject{
+                                    {"resourceName", "people/c2"},
+                                    {"etag", "gp_et2"},
+                                    {"names", QJsonArray{QJsonObject{{"displayName", "Liam Chen"}, {"givenName", "Liam"}, {"familyName", "Chen"}}}},
+                                    {"emailAddresses", QJsonArray{QJsonObject{{"value", "liam@compute.example"}, {"type", "work"}}}},
+                                    {"phoneNumbers", QJsonArray{QJsonObject{{"value", "+1 650 555 0163"}, {"type", "mobile"}}}},
+                                    {"organizations", QJsonArray{QJsonObject{{"name", "Compute"}, {"title", "Eng Mgr"}}}},
+                                    {"birthdays", QJsonArray{QJsonObject{{"date", QJsonObject{{"year", 1988}, {"month", 8}, {"day", 11}}}}}},
+                                    {"biographies", QJsonArray{QJsonObject{{"value", "Infra contact"}}}},
+                                    {"photos", QJsonArray{QJsonObject{{"url", "https://lh3.example/liam.jpg"}, {"metadata", QJsonObject{{"primary", true}}}}}},
+                                },
+                            }},
+                        };
+                        return {200, QJsonDocument(body).toJson(QJsonDocument::Compact), "application/json", {}};
+                    }
+                }
+
+                if (req.method == "POST" && req.path == "/people:createContact") {
+                    createPayload = QJsonDocument::fromJson(req.body).object();
+                    QJsonObject resp = createPayload;
+                    resp["resourceName"] = "people/c99";
+                    resp["etag"] = "gp_et99";
+                    return {200, QJsonDocument(resp).toJson(QJsonDocument::Compact), "application/json", {}};
+                }
+
+                if (req.method == "PATCH" && req.path.startsWith("/people/c99:updateContact")) {
+                    updatePayload = QJsonDocument::fromJson(req.body).object();
+                    QJsonObject resp = updatePayload;
+                    resp["resourceName"] = "people/c99";
+                    resp["etag"] = "gp_et100";
+                    return {200, QJsonDocument(resp).toJson(QJsonDocument::Compact), "application/json", {}};
+                }
+
+                if (req.method == "DELETE" && req.path == "/people/c99:deleteContact") {
+                    sawDelete = true;
+                    return {200, "{}", "application/json", {}};
+                }
+
+                return {404, R"({"error":{"code":404,"message":"Not found"}})", "application/json", {}};
+            };
+            QVERIFY(gpServer.start());
+
+            InMemorySecretStore secrets;
+            AccountRecord acc;
+            acc.id = "acc_gp";
+            acc.provider = "gmail_oauth";
+            acc.email = "maya@gmail.example";
+            secrets.storeSecret(acc.id, "gmail_access_token", "fake-people-token");
+
+            GoogleContactsProvider gp(acc, &secrets);
+            gp.setApiBase(QString("http://127.0.0.1:%1").arg(gpServer.serverPort()));
+
+            bool abDone = false, abOk = false;
+            QList<AddressBookRecord> books;
+            gp.syncAddressBooks([&](bool ok, const QList<AddressBookRecord> &list, const QString &, bool) {
+                abOk = ok; books = list; abDone = true;
+            });
+            QTRY_VERIFY(abDone);
+            QVERIFY(abOk);
+            QCOMPARE(books.size(), 1);
+            QCOMPARE(books.first().name, QString("Google Contacts"));
+
+            const AddressBookRecord gpBook = books.first();
+
+            bool listDone = false, listOk = false;
+            QList<ContactRecord> gpContacts;
+            gp.syncContacts(gpBook, [&](bool ok, const QList<ContactRecord> &list, const QString &, bool) {
+                listOk = ok; gpContacts = list; listDone = true;
+            });
+            QTRY_VERIFY(listDone);
+            QVERIFY(listOk);
+            QCOMPARE(gpContacts.size(), 2);
+            QCOMPARE(gpContacts.at(0).remoteId, QString("people/c1"));
+            QCOMPARE(gpContacts.at(1).birthday, QString("1988-08-11"));
+            QCOMPARE(gpContacts.at(1).organization, QString("Compute"));
+            QCOMPARE(gpContacts.at(1).photoDataUri, QString("https://lh3.example/liam.jpg"));
+
+            // createContact
+            ContactRecord createdInput;
+            createdInput.displayName = "New Person";
+            createdInput.givenName = "New";
+            createdInput.familyName = "Person";
+            createdInput.emails = {{"work", "new@example.com", true}};
+            bool crDone = false, crOk = false;
+            ContactRecord crSaved;
+            gp.upsertContact(gpBook, createdInput, [&](bool ok, const ContactRecord &saved, const QString &, bool) {
+                crOk = ok; crSaved = saved; crDone = true;
+            });
+            QTRY_VERIFY(crDone);
+            QVERIFY(crOk);
+            QCOMPARE(crSaved.remoteId, QString("people/c99"));
+            QCOMPARE(crSaved.etag, QString("gp_et99"));
+            QVERIFY(!createPayload.value("names").toArray().isEmpty());
+
+            // updateContact
+            crSaved.organization = "Updated Org";
+            bool upDone = false, upOk = false;
+            ContactRecord upSaved;
+            gp.upsertContact(gpBook, crSaved, [&](bool ok, const ContactRecord &saved, const QString &, bool) {
+                upOk = ok; upSaved = saved; upDone = true;
+            });
+            QTRY_VERIFY(upDone);
+            QVERIFY(upOk);
+            QCOMPARE(upSaved.etag, QString("gp_et100"));
+            QCOMPARE(updatePayload.value("organizations").toArray().first().toObject().value("name").toString(),
+                     QString("Updated Org"));
+
+            // deleteContact
+            bool dlDone = false, dlOk = false;
+            gp.deleteContact(gpBook, upSaved, [&](bool ok, const QString &, bool) {
+                dlOk = ok; dlDone = true;
+            });
+            QTRY_VERIFY(dlDone);
+            QVERIFY(dlOk);
+            QVERIFY(sawDelete);
+            QVERIFY(sawBearer);
+        }
+    }
+
+    void dbStorePhase2AndTrayDesktop() {
+        QTemporaryDir dir;
+        DbStore db(dir.filePath("mailien_phase2.db"));
+        QString err;
+        QVERIFY2(db.open(&err), qPrintable(err));
+
+        AccountRecord fm;
+        fm.id = "acc_fm";
+        fm.provider = "fastmail_jmap";
+        fm.displayName = "Maya Lin";
+        fm.email = "maya@fastmail.example";
+        fm.sortOrder = 0;
+        QVERIFY(db.upsertAccount(fm));
+
+        IdentityRecord id1{"id_fm_1", fm.id, "id1", "Maya Lin", "maya@fastmail.example", {}, {}, true};
+        QVERIFY(db.replaceIdentities(fm.id, {id1}));
+
+        // Calendars CRUD & visibility persistence across sync upserts
+        CalendarRecord calPersonal{"cal_p", fm.id, "personal", "Personal", "#529972", "ct1", true, false, true};
+        CalendarRecord calWork{"cal_w", fm.id, "work", "Work", "#3B82F6", "ct2", true, false, false};
+        CalendarRecord calPruned{"cal_old", fm.id, "old", "Old", "#999999", "ct0", true, false, false};
+        QVERIFY(db.upsertCalendars(fm.id, {calPersonal, calWork, calPruned}, true));
+        QCOMPARE(db.calendars(fm.id).size(), 3);
+
+        QVERIFY(db.setCalendarVisible(calWork.id, false));
+        QVERIFY(!db.calendar(calWork.id).visible);
+
+        // Upsert with pruneMissing=true removes cal_old while preserving cal_w's visible=false
+        QVERIFY(db.upsertCalendars(fm.id, {calPersonal, calWork}, true));
+        QCOMPARE(db.calendars(fm.id).size(), 2);
+        QVERIFY(!db.calendar(calWork.id).visible);
+
+        auto localMs = [](const QDate &d, int h, int m) {
+            return QDateTime(d, QTime(h, m, 0), QTimeZone::LocalTime).toMSecsSinceEpoch();
+        };
+        const QDate baseDate(2026, 12, 15);
+
+        CalendarEventRecord ev1;
+        ev1.id = "ev_1";
+        ev1.accountId = fm.id;
+        ev1.calendarId = calPersonal.id;
+        ev1.remoteId = "ev1.ics";
+        ev1.uid = "uid-ev-1@mailien";
+        ev1.title = "Roadmap Review";
+        ev1.location = "Boardroom North";
+        ev1.startMs = localMs(baseDate, 10, 0);
+        ev1.endMs = localMs(baseDate, 11, 0);
+        ev1.attendees = {{"Clara Vance", "clara@designworks.example", "ACCEPTED", "CHAIR"}};
+        ev1.rsvpStatus = "NEEDS-ACTION";
+        ev1.reminderMinutes = 15;
+
+        CalendarEventRecord evAllDay;
+        evAllDay.id = "ev_allday";
+        evAllDay.accountId = fm.id;
+        evAllDay.calendarId = calPersonal.id;
+        evAllDay.remoteId = "allday.ics";
+        evAllDay.uid = "uid-allday@mailien";
+        evAllDay.title = "Summit Day";
+        evAllDay.allDay = true;
+        evAllDay.startMs = localMs(baseDate.addDays(1), 0, 0);
+        evAllDay.endMs = localMs(baseDate.addDays(2), 0, 0);
+
+        CalendarEventRecord evRecurBeforeRange;
+        evRecurBeforeRange.id = "ev_recur";
+        evRecurBeforeRange.accountId = fm.id;
+        evRecurBeforeRange.calendarId = calPersonal.id;
+        evRecurBeforeRange.remoteId = "recur.ics";
+        evRecurBeforeRange.uid = "uid-recur@mailien";
+        evRecurBeforeRange.title = "Daily Standup";
+        evRecurBeforeRange.startMs = localMs(baseDate.addDays(-5), 9, 0);
+        evRecurBeforeRange.endMs = localMs(baseDate.addDays(-5), 9, 30);
+        evRecurBeforeRange.rrule = "FREQ=DAILY;COUNT=10";
+
+        CalendarEventRecord evHiddenCal;
+        evHiddenCal.id = "ev_hidden";
+        evHiddenCal.accountId = fm.id;
+        evHiddenCal.calendarId = calWork.id;
+        evHiddenCal.remoteId = "hidden.ics";
+        evHiddenCal.uid = "uid-hidden@mailien";
+        evHiddenCal.title = "Hidden Work Meeting";
+        evHiddenCal.startMs = localMs(baseDate, 13, 0);
+        evHiddenCal.endMs = localMs(baseDate, 14, 0);
+
+        QVERIFY(db.upsertCalendarEvents(fm.id, calPersonal.id, {ev1, evAllDay, evRecurBeforeRange}, true));
+        QVERIFY(db.upsertCalendarEvents(fm.id, calWork.id, {evHiddenCal}, true));
+
+        // calendarEventByUid
+        const CalendarEventRecord byUid = db.calendarEventByUid("uid-ev-1@mailien");
+        QCOMPARE(byUid.id, QString("ev_1"));
+        QCOMPARE(byUid.rsvpStatus, QString("NEEDS-ACTION"));
+        QCOMPARE(byUid.attendees.size(), 1);
+
+        // calendarEventsInRange (visible only vs all)
+        const qint64 rStart = localMs(baseDate, 0, 0);
+        const qint64 rEnd = localMs(baseDate.addDays(3), 0, 0);
+        const auto visibleEvents = db.calendarEventsInRange(rStart, rEnd, true);
+        QCOMPARE(visibleEvents.size(), 3); // ev1, evAllDay, evRecurBeforeRange (cal_w excluded)
+        const auto allEvents = db.calendarEventsInRange(rStart, rEnd, false);
+        QCOMPARE(allEvents.size(), 4);
+
+        // Models: CalendarsModel + CalendarOccurrencesModel
+        CalendarsModel calsModel;
+        calsModel.setItems({{calPersonal, fm.email}, {calWork, fm.email}});
+        QCOMPARE(calsModel.rowCount(), 2);
+        QCOMPARE(calsModel.data(calsModel.index(0, 0), CalendarsModel::CalendarIdRole).toString(), QString("cal_p"));
+        QCOMPARE(calsModel.data(calsModel.index(0, 0), CalendarsModel::AccountEmailRole).toString(), fm.email);
+        QCOMPARE(calsModel.data(calsModel.index(0, 0), CalendarsModel::NameRole).toString(), QString("Personal"));
+        QCOMPARE(calsModel.data(calsModel.index(0, 0), CalendarsModel::ColorRole).toString(), QString("#529972"));
+        QCOMPARE(calsModel.data(calsModel.index(0, 0), CalendarsModel::VisibleRole).toBool(), true);
+        QVERIFY(!calsModel.data(calsModel.index(99, 0), CalendarsModel::NameRole).isValid());
+
+        const QHash<QString, QString> colorMap{{"cal_p", "#529972"}, {"cal_w", "#3B82F6"}};
+        const QHash<QString, bool> roMap{{"cal_p", false}, {"cal_w", false}};
+        const auto occs = IcalCodec::expandOccurrences(visibleEvents, colorMap, roMap, rStart, rEnd);
+        QVERIFY(occs.size() >= 4); // 3 daily occurrences + ev1 + evAllDay
+
+        CalendarOccurrencesModel occModel;
+        occModel.setOccurrences(occs);
+        QCOMPARE(occModel.rowCount(), occs.size());
+
+        // Find Roadmap Review and Summit Day rows in CalendarOccurrencesModel
+        int roadmapRow = -1, allDayRow = -1;
+        for (int i = 0; i < occModel.rowCount(); ++i) {
+            const QString t = occModel.data(occModel.index(i, 0), CalendarOccurrencesModel::TitleRole).toString();
+            if (t == "Roadmap Review") roadmapRow = i;
+            if (t == "Summit Day") allDayRow = i;
+        }
+        QVERIFY(roadmapRow >= 0);
+        QVERIFY(allDayRow >= 0);
+        QCOMPARE(occModel.data(occModel.index(roadmapRow, 0), CalendarOccurrencesModel::DateIsoRole).toString(),
+                 QString("2026-12-15"));
+        QCOMPARE(occModel.data(occModel.index(roadmapRow, 0), CalendarOccurrencesModel::StartTimeTextRole).toString(),
+                 QString("10:00"));
+        QCOMPARE(occModel.data(occModel.index(roadmapRow, 0), CalendarOccurrencesModel::EndTimeTextRole).toString(),
+                 QString("11:00"));
+        QCOMPARE(occModel.data(occModel.index(roadmapRow, 0), CalendarOccurrencesModel::AttendeesTextRole).toString(),
+                 QString("Clara Vance <clara@designworks.example>"));
+        QCOMPARE(occModel.data(occModel.index(allDayRow, 0), CalendarOccurrencesModel::StartTimeTextRole).toString(),
+                 QString("All Day"));
+        QCOMPARE(occModel.data(occModel.index(allDayRow, 0), CalendarOccurrencesModel::EndTimeTextRole).toString(),
+                 QString());
+
+        // deleteCalendarEvent
+        QVERIFY(db.deleteCalendarEvent("ev_1"));
+        QVERIFY(db.calendarEventByUid("uid-ev-1@mailien").id.isEmpty());
+
+        // AddressBooks & Contacts & searchCorrespondents
+        AddressBookRecord ab1{"ab_fm", fm.id, "contacts", "Fastmail Contacts", "ct_ab1", false, true};
+        AddressBookRecord ab2{"ab_old", fm.id, "old", "Old", "ct_old", false, false};
+        QVERIFY(db.upsertAddressBooks(fm.id, {ab1, ab2}, true));
+        QCOMPARE(db.addressBooks(fm.id).size(), 2);
+        QVERIFY(db.upsertAddressBooks(fm.id, {ab1}, true));
+        QCOMPARE(db.addressBooks(fm.id).size(), 1);
+
+        ContactRecord cAstrid;
+        cAstrid.id = "c_astrid";
+        cAstrid.accountId = fm.id;
+        cAstrid.addressBookId = ab1.id;
+        cAstrid.uid = "uid-astrid";
+        cAstrid.displayName = "Astrid Holm";
+        cAstrid.givenName = "Astrid";
+        cAstrid.familyName = "Holm";
+        cAstrid.emails = {{"work", "astrid@cphinfra.example", true}};
+        cAstrid.phones = {{"work", "+45 28 91 04 55", true}};
+        cAstrid.organization = "CPH Infra";
+        cAstrid.title = "Infra Lead";
+
+        ContactRecord cFallbackName;
+        cFallbackName.id = "c_liam";
+        cFallbackName.accountId = fm.id;
+        cFallbackName.addressBookId = ab1.id;
+        cFallbackName.uid = "uid-liam";
+        cFallbackName.givenName = "Liam";
+        cFallbackName.familyName = "Chen";
+        cFallbackName.emails = {{"work", "liam@compute.example", true}};
+
+        QVERIFY(db.upsertContacts(fm.id, ab1.id, {cAstrid, cFallbackName}, true));
+        QCOMPARE(db.addressBookContactCount(ab1.id), 2);
+        QCOMPARE(db.contacts(ab1.id, "cphinfra").size(), 1);
+
+        // searchCorrespondents includes synced contacts + past mail correspondents + identities
+        MessageRecord msg;
+        msg.accountId = fm.id;
+        msg.remoteId = "m_corr";
+        msg.remoteThreadId = "t_corr";
+        msg.fromName = "Devon Park";
+        msg.fromEmail = "devon@osscloud.example";
+        msg.subject = "Correspondent Check";
+        msg.bodyText = "Hello";
+        msg.dateMs = 50000;
+        msg.remoteMailboxIds = {};
+        QVERIFY(db.upsertMessagesBatch(fm.id, {msg}));
+
+        QVERIFY(!db.searchCorrespondents("astrid").isEmpty());
+        QVERIFY(!db.searchCorrespondents("devon@osscloud").isEmpty());
+        QVERIFY(!db.searchCorrespondents("maya@fastmail").isEmpty());
+
+        // AddressBooksModel & ContactsModel
+        AddressBooksModel abModel;
+        abModel.setItems({{ab1, fm.email, db.addressBookContactCount(ab1.id)}});
+        QCOMPARE(abModel.rowCount(), 1);
+        QCOMPARE(abModel.data(abModel.index(0, 0), AddressBooksModel::NameRole).toString(), QString("Fastmail Contacts"));
+        QCOMPARE(abModel.data(abModel.index(0, 0), AddressBooksModel::ContactCountRole).toInt(), 2);
+
+        ContactsModel contactsModel;
+        contactsModel.setContacts(db.contacts(ab1.id, "cphinfra"));
+        QCOMPARE(contactsModel.rowCount(), 1);
+        QCOMPARE(contactsModel.data(contactsModel.index(0, 0), ContactsModel::DisplayNameRole).toString(),
+                 QString("Astrid Holm"));
+        QCOMPARE(contactsModel.data(contactsModel.index(0, 0), ContactsModel::InitialsRole).toString(),
+                 QString("AH"));
+
+        contactsModel.setContacts(db.contacts(ab1.id));
+        QCOMPARE(contactsModel.rowCount(), 2);
+        // c_liam comes after c_astrid alphabetically; DisplayNameRole falls back to "Liam Chen"
+        QCOMPARE(contactsModel.data(contactsModel.index(1, 0), ContactsModel::DisplayNameRole).toString(),
+                 QString("Liam Chen"));
+
+        QVERIFY(db.deleteContact(cAstrid.id));
+        QCOMPARE(db.addressBookContactCount(ab1.id), 1);
+        QVERIFY(db.contact(cAstrid.id).id.isEmpty());
+
+        // DemoSeed smoke test in separate temp DB (verifies demo Phase 2 data without touching ~/.local/share/mailien)
+        {
+            DbStore demoDb(dir.filePath("demo_phase2.db"));
+            QVERIFY(demoDb.open());
+            DemoSeed::seed(&demoDb);
+            QCOMPARE(demoDb.calendars().size(), 4);
+            QVERIFY(!demoDb.calendarEventByUid("demo-rsvp-roadmap-review@mailien.example").id.isEmpty());
+            QCOMPARE(demoDb.addressBooks().size(), 2);
+            QCOMPARE(demoDb.contacts().size(), 6);
+        }
+
+        // TrayService(true) demo/offscreen safety + unreadCountChanged + DesktopIntegration::notifyReminder
+        TrayService tray(true);
+        QVERIFY(tray.demoMode());
+        QVERIFY(!tray.start());
+        QVERIFY(!tray.isAvailable());
+
+        QSignalSpy unreadSpy(&tray, &TrayService::unreadCountChanged);
+        tray.setUnreadCount(4);
+        QCOMPARE(unreadSpy.count(), 1);
+        QCOMPARE(unreadSpy.last().at(0).toInt(), 4);
+        QCOMPARE(tray.unreadCount(), 4);
+        QCOMPARE(tray.status(), QString("NeedsAttention"));
+        QCOMPARE(tray.title(), QString("Mailien (4)"));
+        QCOMPARE(tray.tooltipSubtitle(), QString("4 unread messages"));
+
+        tray.setUnreadCount(4); // no redundant signal
+        QCOMPARE(unreadSpy.count(), 1);
+
+        tray.setUnreadCount(1);
+        QCOMPARE(unreadSpy.count(), 2);
+        QCOMPARE(tray.tooltipSubtitle(), QString("1 unread message"));
+
+        tray.setUnreadCount(-5); // clamps to 0
+        QCOMPARE(unreadSpy.count(), 3);
+        QCOMPARE(tray.unreadCount(), 0);
+        QCOMPARE(tray.status(), QString("Active"));
+        QCOMPARE(tray.title(), QString("Mailien"));
+        QVERIFY(tray.tooltipSubtitle().isEmpty());
+
+        tray.setTooltip("Custom", "Reminder active");
+        QCOMPARE(tray.tooltipTitle(), QString("Custom"));
+        QCOMPARE(tray.tooltipSubtitle(), QString("Reminder active"));
+        tray.stop();
+
+        DesktopIntegration::notifyReminder("Engineering Standup", "Starts in 15 minutes");
+        DesktopIntegration::notifyReminder(QString(), QString());
+        QCoreApplication::processEvents();
     }
 };
 
