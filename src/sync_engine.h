@@ -40,6 +40,7 @@ public:
 signals:
     void syncStateChanged();
     void accountsChanged();
+    void accountMetadataUpdated(const QString &accountId);
     void mailboxesChanged();
     void threadsChanged();
     void outboxChanged();

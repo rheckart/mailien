@@ -31,17 +31,28 @@ QString formatIfMatchHeader(const QString &rawEtag) {
 }
 
 QString normalizeCalDavColor(const QString &raw) {
-    const QString s = raw.trimmed();
-    if (s.size() == 9 && s.startsWith('#')) {
-        const QString aa = s.mid(7, 2).toUpper();
-        const QString rgb = s.mid(1, 6).toUpper();
-        if (aa == "FF")
-            return "#" + rgb;
-        return "#" + aa + rgb;
+    QString s = raw.trimmed();
+    if (s.startsWith('#'))
+        s = s.mid(1);
+    auto isHex = [](const QString &str) {
+        if (str.isEmpty())
+            return false;
+        for (QChar c : str) {
+            const ushort u = c.unicode();
+            const bool ok = (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f') || (u >= 'A' && u <= 'F');
+            if (!ok)
+                return false;
+        }
+        return true;
+    };
+    if (s.size() == 8 && isHex(s)) {
+        const QString aa = s.mid(6, 2).toUpper();
+        const QString rgb = s.left(6).toUpper();
+        return (aa == "FF") ? ("#" + rgb) : ("#" + aa + rgb);
     }
-    if (s.size() == 7 && s.startsWith('#'))
-        return s.toUpper();
-    return s;
+    if (s.size() == 6 && isHex(s))
+        return "#" + s.toUpper();
+    return raw.trimmed();
 }
 
 QString sanitizeUidForFilename(QString uid) {
@@ -352,15 +363,41 @@ void CalDavProvider::setBaseUrl(const QString &url) {
     m_calendarHomeUrl.clear();
 }
 
+void CalDavProvider::setAuthUsernames(const QStringList &usernames) {
+    QStringList clean;
+    for (const QString &raw : usernames) {
+        const QString u = raw.trimmed();
+        if (!u.isEmpty() && !clean.contains(u, Qt::CaseInsensitive))
+            clean.append(u);
+    }
+    if (clean == m_authUsernames)
+        return;
+    const QString prevActive = activeAuthUsername();
+    m_authUsernames = clean;
+    m_authUsernameIndex = 0;
+    m_resolvedUsernameEmitted = false;
+    if (activeAuthUsername() != prevActive) {
+        m_principalUrl.clear();
+        m_calendarHomeUrl.clear();
+    }
+}
+
+QString CalDavProvider::activeAuthUsername() const {
+    if (m_authUsernameIndex >= 0 && m_authUsernameIndex < m_authUsernames.size())
+        return m_authUsernames[m_authUsernameIndex];
+    return m_account.email.trimmed();
+}
+
 QByteArray CalDavProvider::authHeaderValue() const {
-    if (!m_secrets)
+    const QString user = activeAuthUsername();
+    if (!m_secrets || user.isEmpty())
         return {};
     QString pw = m_secrets->loadSecret(m_account.id, "fastmail_app_password").trimmed();
     if (pw.isEmpty())
         pw = m_secrets->loadSecret(m_account.id, "caldav_password").trimmed();
     if (pw.isEmpty())
         return {};
-    const QByteArray creds = (m_account.email.trimmed() + ":" + pw).toUtf8().toBase64();
+    const QByteArray creds = (user + ":" + pw).toUtf8().toBase64();
     return "Basic " + creds;
 }
 
@@ -384,6 +421,15 @@ void CalDavProvider::sendDavRequest(const QString &method, const QUrl &url,
                                     const QString &depthHeader, const QString &contentType,
                                     const QString &ifMatch, const QByteArray &body,
                                     int redirectsLeft, DavCallback cb) {
+    const int retries = qMax(0, static_cast<int>(m_authUsernames.size()) - 1);
+    sendDavRequestWithAuthRetry(method, url, depthHeader, contentType, ifMatch, body,
+                                redirectsLeft, retries, std::move(cb));
+}
+
+void CalDavProvider::sendDavRequestWithAuthRetry(const QString &method, const QUrl &url,
+                                                 const QString &depthHeader, const QString &contentType,
+                                                 const QString &ifMatch, const QByteArray &body,
+                                                 int redirectsLeft, int authRetriesLeft, DavCallback cb) {
     if (!isSafeEndpointUrl(url)) {
         cb(false, 0, url, {}, {}, {}, "CalDAV endpoint URL must use HTTPS.", false);
         return;
@@ -393,6 +439,7 @@ void CalDavProvider::sendDavRequest(const QString &method, const QUrl &url,
         cb(false, 0, url, {}, {}, {}, "Missing Fastmail App Password for CalDAV.", true);
         return;
     }
+    const int usedAuthIdx = m_authUsernameIndex;
 
     QNetworkRequest req(url);
     req.setRawHeader("Authorization", auth);
@@ -416,8 +463,8 @@ void CalDavProvider::sendDavRequest(const QString &method, const QUrl &url,
         reply = m_nam.sendCustomRequest(req, upperMethod.toLatin1(), body);
 
     connect(reply, &QNetworkReply::finished, this,
-            [this, reply, upperMethod, url, depthHeader, contentType, ifMatch, body, redirectsLeft,
-             cb = std::move(cb)]() mutable {
+            [this, reply, upperMethod, url, depthHeader, contentType, ifMatch, body,
+             redirectsLeft, authRetriesLeft, usedAuthIdx, cb = std::move(cb)]() mutable {
                 reply->deleteLater();
                 const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 
@@ -427,8 +474,8 @@ void CalDavProvider::sendDavRequest(const QString &method, const QUrl &url,
                         redir = QUrl(QString::fromUtf8(reply->rawHeader("Location")).trimmed());
                     const QUrl target = url.resolved(redir);
                     if (redirectsLeft > 0 && target.isValid() && isSafeEndpointUrl(target)) {
-                        sendDavRequest(upperMethod, target, depthHeader, contentType, ifMatch, body,
-                                       redirectsLeft - 1, std::move(cb));
+                        sendDavRequestWithAuthRetry(upperMethod, target, depthHeader, contentType, ifMatch, body,
+                                                    redirectsLeft - 1, authRetriesLeft, std::move(cb));
                         return;
                     }
                     cb(false, status, url, {}, {}, {},
@@ -439,6 +486,23 @@ void CalDavProvider::sendDavRequest(const QString &method, const QUrl &url,
                 const QByteArray respBody = reply->readAll();
                 const QString etag = QString::fromUtf8(reply->rawHeader("ETag")).trimmed();
                 const QString location = QString::fromUtf8(reply->rawHeader("Location")).trimmed();
+
+                if (status == 401 && authRetriesLeft > 0) {
+                    bool canRetry = false;
+                    if (m_authUsernameIndex == usedAuthIdx && m_authUsernameIndex + 1 < m_authUsernames.size()) {
+                        ++m_authUsernameIndex;
+                        m_calendarHomeUrl.clear();
+                        m_principalUrl.clear();
+                        canRetry = true;
+                    } else if (usedAuthIdx < m_authUsernameIndex) {
+                        canRetry = true;
+                    }
+                    if (canRetry) {
+                        sendDavRequestWithAuthRetry(upperMethod, url, depthHeader, contentType, ifMatch, body,
+                                                    redirectsLeft, authRetriesLeft - 1, std::move(cb));
+                        return;
+                    }
+                }
 
                 if (status == 401 || status == 403) {
                     m_calendarHomeUrl.clear();
@@ -455,6 +519,13 @@ void CalDavProvider::sendDavRequest(const QString &method, const QUrl &url,
                 if (reply->error() != QNetworkReply::NoError) {
                     cb(false, status, url, respBody, etag, location, reply->errorString(), false);
                     return;
+                }
+                if (!m_resolvedUsernameEmitted) {
+                    const QString resolved = activeAuthUsername();
+                    if (!resolved.isEmpty()) {
+                        m_resolvedUsernameEmitted = true;
+                        emit authUsernameResolved(m_account.id, resolved);
+                    }
                 }
                 cb(true, status, url, respBody, etag, location, {}, false);
             });
@@ -642,17 +713,27 @@ void CalDavProvider::syncEvents(
                 const QList<CalendarEventRecord> parsed = IcalCodec::parseEvents(
                     bag.calendarData.toUtf8(), m_account.id, calendar.id);
 
-                for (CalendarEventRecord ev : parsed) {
+                for (int idx = 0; idx < parsed.size(); ++idx) {
+                    CalendarEventRecord ev = parsed[idx];
                     ev.remoteId = evUrl.toString();
-                    ev.id = QString("%1::ev::%2").arg(calendar.id, ev.remoteId);
+                    ev.id = (parsed.size() == 1)
+                                ? QString("%1::ev::%2").arg(calendar.id, ev.remoteId)
+                                : QString("%1::ev::%2::%3").arg(calendar.id, ev.remoteId).arg(idx);
                     ev.etag = bag.etag;
-                    if (!m_account.email.trimmed().isEmpty()) {
-                        for (const EventAttendee &att : ev.attendees) {
-                            if (att.email.compare(m_account.email.trimmed(), Qt::CaseInsensitive) == 0) {
+                    QStringList matchEmails = m_authUsernames;
+                    if (!m_account.email.trimmed().isEmpty())
+                        matchEmails.prepend(m_account.email.trimmed());
+                    for (const EventAttendee &att : ev.attendees) {
+                        bool matched = false;
+                        for (const QString &em : matchEmails) {
+                            if (!em.isEmpty() && att.email.compare(em, Qt::CaseInsensitive) == 0) {
                                 ev.rsvpStatus = att.partStat;
+                                matched = true;
                                 break;
                             }
                         }
+                        if (matched)
+                            break;
                     }
                     events << ev;
                 }

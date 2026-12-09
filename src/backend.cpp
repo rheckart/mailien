@@ -131,6 +131,13 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
     connect(m_syncEngine, &SyncEngine::syncStateChanged, this, &Backend::syncStatusChanged);
     connect(m_syncEngine, &SyncEngine::outboxChanged, this, &Backend::syncStatusChanged);
     connect(m_syncEngine, &SyncEngine::accountsChanged, this, &Backend::refreshAccountsAndIdentities);
+    connect(m_syncEngine, &SyncEngine::accountMetadataUpdated, this, [this](const QString &accId) {
+        if (m_phase2) {
+            m_phase2->reloadAccounts();
+            if (!m_demoMode)
+                m_phase2->syncAccount(accId);
+        }
+    });
     connect(m_syncEngine, &SyncEngine::mailboxesChanged, this, &Backend::refreshSidebar);
     connect(m_syncEngine, &SyncEngine::threadsChanged, this, [this] {
         refreshThreads();
@@ -216,6 +223,8 @@ void Backend::setActiveModule(int m) {
     if (m_activeModule != m) {
         m_activeModule = m;
         emit activeModuleChanged();
+        if (m_phase2)
+            m_phase2->setActiveModule(m);
     }
 }
 
@@ -299,7 +308,7 @@ void Backend::refreshSidebar() {
         SidebarEntry hdr;
         hdr.isAccountHeader = true;
         hdr.accountId = acc.id;
-        hdr.label = acc.email;
+        hdr.label = m_db->accountDisplayEmail(acc);
         hdr.subLabel = acc.provider == "fastmail_jmap" ? "JMAP"
                      : (acc.provider == "gmail_oauth" ? "Gmail" : "IMAP");
         hdr.status = acc.status;
@@ -951,8 +960,13 @@ void Backend::setSettingsTab(int tab) {
 void Backend::refreshAccountsAndIdentities() {
     if (!m_db)
         return;
-    m_accountsModel.setAccounts(m_db->accounts());
+    QList<AccountRecord> accounts = m_db->accounts();
+    for (AccountRecord &acc : accounts)
+        acc.email = m_db->accountDisplayEmail(acc);
+    m_accountsModel.setAccounts(accounts);
     m_identitiesModel.setIdentities(m_db->allIdentities());
+    if (m_phase2)
+        m_phase2->refreshAccountLabels();
     emit accountsChanged();
 }
 
@@ -1132,6 +1146,7 @@ void Backend::startGoogleOAuthSignIn(const QString &clientId, const QString &cli
     m_oauthStatusText = tr("Waiting for Google sign-in in your browser...");
     m_oauthAuthUrl.clear();
     emit oauthChanged();
+    showToast(m_oauthStatusText);
 
     m_oauth.startAuthFlow(
         clientId, clientSecret, includeCalendarContacts,
@@ -1141,11 +1156,13 @@ void Backend::startGoogleOAuthSignIn(const QString &clientId, const QString &cli
             if (!res.ok) {
                 m_oauthStatusText = res.errorText;
                 emit oauthChanged();
+                showToast(m_oauthStatusText);
                 return;
             }
             if (res.refreshToken.isEmpty()) {
                 m_oauthStatusText = tr("Google did not return a refresh token. Revoke prior app consent and try again.");
                 emit oauthChanged();
+                showToast(m_oauthStatusText);
                 return;
             }
 
@@ -1195,6 +1212,7 @@ void Backend::startGoogleOAuthSignIn(const QString &clientId, const QString &cli
 
             m_oauthStatusText = tr("Signed in to %1.").arg(acc.email);
             emit oauthChanged();
+            showToast(m_oauthStatusText);
         });
 }
 
@@ -1308,7 +1326,7 @@ void Backend::syncNow() {
     if (!m_demoMode) {
         m_syncEngine->syncAll();
         if (m_phase2)
-            m_phase2->syncAll();
+            m_phase2->syncAll(true);
     } else {
         showToast(tr("Demo accounts up to date"));
     }
@@ -1385,6 +1403,11 @@ void Backend::setCalendarViewMode(const QString &mode) {
 void Backend::setCalendarAnchorDate(const QString &isoDate) {
     if (m_phase2)
         m_phase2->setCalendarAnchorDate(isoDate);
+}
+
+void Backend::setCalendarDeduplicateEvents(bool enabled) {
+    if (m_phase2)
+        m_phase2->setCalendarDeduplicateEvents(enabled);
 }
 
 void Backend::calendarStepPeriod(int delta) {

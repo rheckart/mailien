@@ -2,22 +2,29 @@
 
 # Mailien
 
-A native, keyboard-first email client for Omarchy Linux (C++ / Qt 6 Quick / Qt WebEngine), built with an Omamail-inspired flat UI and direct server-verified sync for Fastmail and Gmail.
+A native, keyboard-first email, calendar, and contacts client for Omarchy Linux (C++ / Qt 6 Quick / Qt WebEngine), built with an Omamail-inspired flat UI and direct server-verified sync for Fastmail and Gmail.
 
-## Phase 1 Capabilities (Mail)
+## Capabilities
 
-- **Fastmail via JMAP:** Uses a Fastmail JMAP API Token (`Bearer`), loads all system mailboxes and custom labels (`mailboxIds`), supports nested labels and aliases (`Identity/get`), real-time SSE `EventSource` push, and Labels-mode Archive (preserves custom labels; files unlabelled mail in Archive) and atomic Trash/Purge. Also stores an optional CalDAV/CardDAV App Password in the same account for Phase 2.
+### Mail
+- **Fastmail via JMAP:** Uses a Fastmail JMAP API Token (`Bearer`), loads all system mailboxes and custom labels (`mailboxIds`), supports nested labels and aliases (`Identity/get`), real-time SSE `EventSource` push, and Labels-mode Archive (preserves custom labels; files unlabelled mail in Archive) and atomic Trash/Purge.
 - **Gmail (two ways):**
-  - **Own Google Cloud Desktop OAuth client:** Import `client_secret.json`, sign in locally over loopback PKCE (`gmail.modify`, `gmail.send`, `gmail.settings.basic`), and sync labels, Send-As aliases, history deltas, and threads without Google app-block screens.
+  - **Own Google Cloud Desktop OAuth client:** Import `client_secret.json`, sign in locally over loopback PKCE (Gmail, Calendar, and People API scopes), and sync labels, Send-As aliases, history deltas, and threads without Google app-block screens.
   - **App Password (IMAP + SMTP):** Zero Cloud setup via TLS IMAP (`X-GM-LABELS`, `X-GM-THRID`, `X-GM-MSGID`, `IDLE`) and SMTP, with proper Gmail IMAP archive (`INBOX` `\Deleted` + `UID EXPUNGE`).
 - **Explicit server verification:** Pending operations persist in SQLite (`outbox_ops`). Network errors queue and retry; server rejections roll back local state and surface an error banner.
 - **Privacy & security:** Credentials stored in the OS Secret Service (`libsecret`), HTML sanitized, JavaScript disabled in the reader, and remote images blocked by default with one-click per-thread loading.
-- **Live Omarchy integration:** Follows `~/.local/state/omarchy/current/theme/colors.toml`, `shell.toml` font settings, Hyprland window rounding, Omarchy language selection, desktop notifications, `mailto:` links, and optional `SUPER+SHIFT+E` Hyprland binding.
+
+### Calendar, Contacts & Desktop Integration
+- **Calendar (Day / Week / Month / Agenda):** Synchronizes Fastmail CalDAV (`https://caldav.fastmail.com` with canonical JMAP username discovery) and Google Calendar REST v3, expands recurring `RRULE` events, creates/edits/deletes events, surfaces inline `.ics` email invite cards with RSVP (**Accept / Maybe / Decline / Add / Open Calendar**), and offers a persisted **Deduplicate events** toggle across calendars.
+- **Unified Contacts:** Synchronizes Fastmail CardDAV (`https://carddav.fastmail.com`) and Google People API v1 address books, supports searching, creating, editing, and deleting contacts, and powers recipient autocomplete in Compose.
+- **System Tray & Reminders:** D-Bus `StatusNotifierItem` (`com.canonical.dbusmenu`) tray icon with unread count, `--background` launch mode, close-to-tray option, and desktop notifications for upcoming event reminders.
+- **Live Omarchy integration:** Follows `~/.local/state/omarchy/current/theme/colors.toml`, `shell.toml` font settings, Hyprland window rounding, Omarchy language selection, desktop notifications, and `mailto:` links.
 
 ## Keyboard Shortcuts
 
 | Key | Action |
 | --- | --- |
+| `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Switch between Mail, Calendar, and Contacts |
 | `j` / `k` | Next / previous conversation |
 | `e` | Archive conversation (keeps custom labels) |
 | `#` / `Delete` | Move to Trash (Delete forever when in Trash) |
@@ -28,6 +35,8 @@ A native, keyboard-first email client for Omarchy Linux (C++ / Qt 6 Quick / Qt W
 | `c` / `Ctrl+N` | Compose new message |
 | `/` / `Ctrl+E` | Search mail |
 | `[` | Toggle sidebar |
+| `m` / `w` / `d` / `a` / `t` / `n` | Calendar: Month / Week / Day / Agenda / Today / New Event |
+| `n` | Contacts: New Contact |
 | `Ctrl+,` | Settings |
 | `?` | Show or hide shortcuts |
 | `Q` / `Ctrl+Q` | Quit |
@@ -40,8 +49,13 @@ A native, keyboard-first email client for Omarchy Linux (C++ / Qt 6 Quick / Qt W
 cmake --install build --prefix ~/.local
 ```
 
-Preview with fictional sample mail:
+Preview with fictional sample data or launch minimized to tray:
 
 ```sh
 ./build/mailien --demo
+mailien --background
 ```
+
+## License
+
+MIT License — see [LICENSE](LICENSE).

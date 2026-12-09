@@ -21,6 +21,7 @@ public:
     bool upsertAccount(const AccountRecord &account);
     AccountRecord account(const QString &accountId) const;
     QList<AccountRecord> accounts() const;
+    QString accountDisplayEmail(const AccountRecord &acc) const;
     bool updateAccountStatus(const QString &accountId, const QString &status, const QString &lastError = {},
                              qint64 lastSyncAt = -1);
     bool removeAccount(const QString &accountId);

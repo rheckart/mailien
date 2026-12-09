@@ -32,12 +32,14 @@ public:
     QString calendarViewMode() const { return m_calendarViewMode; }
     QString calendarAnchorDate() const { return m_calendarAnchorDate; }
     QString calendarHeaderTitle() const;
+    bool calendarDeduplicateEvents() const { return m_deduplicateEvents; }
     bool calendarSyncing() const { return m_calendarSyncing; }
     bool eventEditorOpen() const { return m_eventEditorOpen; }
     QVariantMap editingEvent() const { return m_editingEvent; }
 
     void setCalendarViewMode(const QString &mode);
     void setCalendarAnchorDate(const QString &isoDate);
+    void setCalendarDeduplicateEvents(bool enabled);
     void calendarStepPeriod(int delta);
     void calendarGoToday();
     void toggleCalendarVisible(const QString &calendarId);
@@ -81,8 +83,11 @@ public:
 
     // Account lifecycle
     void reloadAccounts(const QString &forceRecreateAccountId = {});
-    void syncAll();
+    void refreshAccountLabels();
+    void registerProvidersForTest(const QString &accountId, CalendarProvider *calProv, ContactsProvider *contactsProv);
+    void syncAll(bool userInitiated = false);
     void syncAccount(const QString &accountId);
+    void setActiveModule(int moduleIndex);
 
 signals:
     void calendarViewChanged();
@@ -102,13 +107,25 @@ signals:
     void errorBannerRequested(const QString &accountId, const QString &error, bool needsReauth);
 
 private:
+    struct SyncErrorEntry {
+        QString message;
+        bool needsReauth = false;
+    };
+
     void refreshCalendars();
     void refreshOccurrences();
+    QList<EventOccurrence> expandRangeOccurrences(qint64 rangeStartMs, qint64 rangeEndMs) const;
     void refreshAddressBooks();
     void refreshContacts();
 
     void syncCalendarsInternal(const QString &onlyAccountId, bool userInitiated);
     void syncContactsInternal(const QString &onlyAccountId, bool userInitiated);
+
+    QStringList buildFastmailDavUsernames(const AccountRecord &acc) const;
+    void persistDavUsername(const QString &accountId, const QString &username);
+    void recordSyncError(bool isCalendar, const QString &accountId, const QString &providerType,
+                         const QString &rawErr, bool authErr, bool surfaceNow);
+    void clearSyncError(bool isCalendar, const QString &accountId);
 
     CalendarRecord pickWritableCalendar(const QString &preferredAccountId) const;
     AddressBookRecord pickWritableAddressBook(const QString &preferredAccountId) const;
@@ -127,11 +144,16 @@ private:
 
     QHash<QString, CalendarProvider *> m_calendarProviders;
     QHash<QString, ContactsProvider *> m_contactsProviders;
+    QHash<QString, SyncErrorEntry> m_calendarErrors;
+    QHash<QString, SyncErrorEntry> m_contactsErrors;
+    int m_activeModule = 0;
 
     QString m_calendarViewMode = QStringLiteral("month");
     QString m_calendarAnchorDate;
+    bool m_deduplicateEvents = false;
     bool m_calendarSyncing = false;
     int m_calendarSyncGeneration = 0;
+    int m_calendarActiveJobs = 0;
     bool m_eventEditorOpen = false;
     QVariantMap m_editingEvent;
 
@@ -142,6 +164,7 @@ private:
     bool m_creatingNewContact = false;
     bool m_contactsSyncing = false;
     int m_contactsSyncGeneration = 0;
+    int m_contactsActiveJobs = 0;
 
     TrayService m_trayService;
     QTimer m_reminderTimer;

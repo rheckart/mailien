@@ -698,6 +698,23 @@ QList<AccountRecord> DbStore::accounts() const {
     return out;
 }
 
+QString DbStore::accountDisplayEmail(const AccountRecord &acc) const {
+    if (m_db && !acc.id.isEmpty()) {
+        for (const IdentityRecord &id : identities(acc.id)) {
+            const QString em = id.email.trimmed();
+            if (id.isDefault && !em.isEmpty() && em.contains('@') && !em.contains('*'))
+                return em;
+        }
+    }
+    if (!acc.extraJson.isEmpty()) {
+        const QJsonObject extra = QJsonDocument::fromJson(acc.extraJson.toUtf8()).object();
+        const QString davUser = extra.value(QStringLiteral("davUsername")).toString().trimmed();
+        if (!davUser.isEmpty() && davUser.contains('@') && !davUser.contains('*'))
+            return davUser;
+    }
+    return acc.email.trimmed();
+}
+
 bool DbStore::updateAccountStatus(const QString &accountId, const QString &status, const QString &lastError,
                                   qint64 lastSyncAt) {
     QMutexLocker lock(&m_mutex);

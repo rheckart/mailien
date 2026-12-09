@@ -32,6 +32,10 @@ public:
     void startPush() override;
     void stopPush() override;
 
+signals:
+    void sessionUsernameDiscovered(const QString &accountId, const QString &username);
+
+public:
     static QString escapePointerToken(const QString &token);
     static QJsonObject buildEmailPatch(const QString &opType, const QStringList &currentMailboxIds,
                                        const QString &inboxId, const QString &archiveId,
@@ -47,6 +51,7 @@ private:
         QString downloadUrl;
         QString eventSourceUrl;
         QString mailAccountId;
+        QString username;
         bool supportsSubmission = false;
     };
 

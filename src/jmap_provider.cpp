@@ -256,7 +256,21 @@ void JmapProvider::fetchSessionUrl(const QUrl &url, int redirectsLeft,
                                        ? QString()
                                        : url.resolved(QUrl(obj.value("eventSourceUrl").toString())).toString();
         m_session.mailAccountId = mailAccId;
+        m_session.username = obj.value("username").toString().trimmed();
         m_session.supportsSubmission = obj.value("capabilities").toObject().contains(kSubmissionCap);
+        if (!m_session.username.isEmpty() && m_db) {
+            AccountRecord acc = m_db->account(m_account.id);
+            if (!acc.id.isEmpty()) {
+                QJsonObject extra = QJsonDocument::fromJson(acc.extraJson.toUtf8()).object();
+                if (extra.value("davUsername").toString().trimmed() != m_session.username) {
+                    extra.insert("davUsername", m_session.username);
+                    acc.extraJson = QString::fromUtf8(QJsonDocument(extra).toJson(QJsonDocument::Compact));
+                    m_account.extraJson = acc.extraJson;
+                    m_db->upsertAccount(acc);
+                    emit sessionUsernameDiscovered(m_account.id, m_session.username);
+                }
+            }
+        }
         cb(true, {}, false);
     });
 }

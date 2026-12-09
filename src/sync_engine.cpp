@@ -55,6 +55,12 @@ void SyncEngine::reloadAccounts() {
         if (!m_providers.contains(acc.id)) {
             if (auto *p = createProvider(acc)) {
                 connect(p, &MailProvider::pushChangesDetected, this, [this, id = acc.id] { syncAccount(id); });
+                if (auto *jmap = qobject_cast<JmapProvider *>(p)) {
+                    connect(jmap, &JmapProvider::sessionUsernameDiscovered, this,
+                            [this](const QString &accId, const QString &) {
+                                emit accountMetadataUpdated(accId);
+                            });
+                }
                 m_providers.insert(acc.id, p);
                 if (m_windowActive)
                     p->startPush();

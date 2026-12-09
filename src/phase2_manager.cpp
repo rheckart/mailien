@@ -54,12 +54,15 @@ QString formatAttendeesForEditor(const QList<EventAttendee> &attendees) {
     return parts.join(", ");
 }
 
-bool isGoogleScopeMissingError(const QString &err) {
+bool isGoogleApiDisabledError(const QString &err) {
+    return err.contains("has not been used in project", Qt::CaseInsensitive)
+           || err.contains("is disabled", Qt::CaseInsensitive);
+}
+
+bool isGoogleInsufficientScopeError(const QString &err) {
     return err.contains("insufficient", Qt::CaseInsensitive)
            || err.contains("ACCESS_TOKEN_SCOPE_INSUFFICIENT", Qt::CaseInsensitive)
-           || err.contains("Insufficient Permission", Qt::CaseInsensitive)
-           || err.contains("has not been used in project", Qt::CaseInsensitive)
-           || err.contains("disabled", Qt::CaseInsensitive);
+           || err.contains("Insufficient Permission", Qt::CaseInsensitive);
 }
 
 struct ResolvedInvite {
@@ -143,6 +146,75 @@ void setSelfAttendeePartStat(CalendarEventRecord &ev, const QString &selfEmail,
     }
 }
 
+QString occurrenceDedupeKey(const EventOccurrence &occ) {
+    const QString normTitle = occ.title.simplified().toLower();
+    if (occ.allDay) {
+        const QString sDate = QDateTime::fromMSecsSinceEpoch(occ.startMs).date().toString(Qt::ISODate);
+        const QString eDate = QDateTime::fromMSecsSinceEpoch(occ.endMs).date().toString(Qt::ISODate);
+        return QStringLiteral("A|") + normTitle + QLatin1Char('|') + sDate + QLatin1Char('|') + eDate;
+    }
+    return QStringLiteral("T|") + normTitle + QLatin1Char('|')
+           + QString::number(occ.startMs / 60000LL) + QLatin1Char('|')
+           + QString::number(occ.endMs / 60000LL);
+}
+
+int occurrencePreferenceScore(const EventOccurrence &occ, const QHash<QString, bool> &defaultCals) {
+    int score = 0;
+    if (!occ.readOnly)
+        score += 100;
+    if (defaultCals.value(occ.calendarId))
+        score += 40;
+    if (!occ.rsvpStatus.trimmed().isEmpty())
+        score += 10;
+    if (!occ.location.trimmed().isEmpty())
+        score += 5;
+    if (!occ.description.trimmed().isEmpty())
+        score += 5;
+    if (!occ.attendees.isEmpty())
+        score += 5;
+    return score;
+}
+
+QList<EventOccurrence> deduplicateOccurrences(const QList<EventOccurrence> &occs,
+                                              const QHash<QString, bool> &defaultCals) {
+    QHash<QString, int> bestIndex;
+    QHash<QString, int> bestScore;
+    QList<EventOccurrence> out;
+    out.reserve(occs.size());
+
+    for (const EventOccurrence &occ : occs) {
+        const QString key = occurrenceDedupeKey(occ);
+        const int score = occurrencePreferenceScore(occ, defaultCals);
+        auto it = bestIndex.constFind(key);
+        if (it == bestIndex.constEnd()) {
+            bestIndex.insert(key, out.size());
+            bestScore.insert(key, score);
+            out.append(occ);
+            continue;
+        }
+        const int idx = it.value();
+        const int curScore = bestScore.value(key);
+        const EventOccurrence &cur = out[idx];
+        const bool tieBetter = (score == curScore)
+                               && ((occ.calendarId != cur.calendarId)
+                                       ? (occ.calendarId < cur.calendarId)
+                                       : (occ.eventId < cur.eventId));
+        if (score > curScore || tieBetter) {
+            out[idx] = occ;
+            bestScore.insert(key, score);
+        }
+    }
+
+    std::sort(out.begin(), out.end(), [](const EventOccurrence &a, const EventOccurrence &b) {
+        if (a.startMs != b.startMs)
+            return a.startMs < b.startMs;
+        if (a.endMs != b.endMs)
+            return a.endMs < b.endMs;
+        return a.title.compare(b.title, Qt::CaseInsensitive) < 0;
+    });
+    return out;
+}
+
 } // namespace
 
 Phase2Manager::Phase2Manager(DbStore *db, SecretStore *secrets, SyncEngine *syncEngine,
@@ -157,6 +229,7 @@ Phase2Manager::Phase2Manager(DbStore *db, SecretStore *secrets, SyncEngine *sync
     if (m_db) {
         m_keepInTray = m_db->setting("keep_in_tray", "1") == "1";
         m_eventRemindersEnabled = m_db->setting("event_reminders_enabled", "1") == "1";
+        m_deduplicateEvents = m_db->setting("calendar_dedupe_events", "0") == "1";
     }
 
     connect(&m_trayService, &TrayService::availableChanged, this, [this](bool) {
@@ -202,6 +275,8 @@ void Phase2Manager::reloadAccounts(const QString &forceRecreateAccountId) {
         for (auto *p : m_contactsProviders)
             p->deleteLater();
         m_contactsProviders.clear();
+        m_calendarErrors.clear();
+        m_contactsErrors.clear();
         refreshCalendars();
         refreshOccurrences();
         refreshAddressBooks();
@@ -215,6 +290,8 @@ void Phase2Manager::reloadAccounts(const QString &forceRecreateAccountId) {
             oldCal->deleteLater();
         if (auto *oldCon = m_contactsProviders.take(forceRecreateAccountId))
             oldCon->deleteLater();
+        m_calendarErrors.remove(forceRecreateAccountId);
+        m_contactsErrors.remove(forceRecreateAccountId);
     }
 
     const auto accounts = m_db->accounts();
@@ -232,10 +309,30 @@ void Phase2Manager::reloadAccounts(const QString &forceRecreateAccountId) {
             if (!appPw.isEmpty()) {
                 validCalIds.insert(acc.id);
                 validContactIds.insert(acc.id);
-                if (!m_calendarProviders.contains(acc.id))
-                    m_calendarProviders.insert(acc.id, new CalDavProvider(acc, m_secrets, this));
-                if (!m_contactsProviders.contains(acc.id))
-                    m_contactsProviders.insert(acc.id, new CardDavProvider(acc, m_secrets, this));
+                const QStringList davUsers = buildFastmailDavUsernames(acc);
+                CalDavProvider *calProv = nullptr;
+                if (!m_calendarProviders.contains(acc.id)) {
+                    calProv = new CalDavProvider(acc, m_secrets, this);
+                    connect(calProv, &CalDavProvider::authUsernameResolved,
+                            this, &Phase2Manager::persistDavUsername);
+                    m_calendarProviders.insert(acc.id, calProv);
+                } else {
+                    calProv = qobject_cast<CalDavProvider *>(m_calendarProviders.value(acc.id));
+                }
+                if (calProv)
+                    calProv->setAuthUsernames(davUsers);
+
+                CardDavProvider *cardProv = nullptr;
+                if (!m_contactsProviders.contains(acc.id)) {
+                    cardProv = new CardDavProvider(acc, m_secrets, this);
+                    connect(cardProv, &CardDavProvider::authUsernameResolved,
+                            this, &Phase2Manager::persistDavUsername);
+                    m_contactsProviders.insert(acc.id, cardProv);
+                } else {
+                    cardProv = qobject_cast<CardDavProvider *>(m_contactsProviders.value(acc.id));
+                }
+                if (cardProv)
+                    cardProv->setAuthUsernames(davUsers);
             }
         } else if (acc.provider == "gmail_oauth") {
             bool calContactsDisabled = false;
@@ -259,15 +356,17 @@ void Phase2Manager::reloadAccounts(const QString &forceRecreateAccountId) {
     }
 
     for (const QString &id : m_calendarProviders.keys()) {
-        if (!validCalIds.contains(id)) {
+        if (!validCalIds.contains(id) && !id.startsWith("test_")) {
             if (auto *p = m_calendarProviders.take(id))
                 p->deleteLater();
+            m_calendarErrors.remove(id);
         }
     }
     for (const QString &id : m_contactsProviders.keys()) {
-        if (!validContactIds.contains(id)) {
+        if (!validContactIds.contains(id) && !id.startsWith("test_")) {
             if (auto *p = m_contactsProviders.take(id))
                 p->deleteLater();
+            m_contactsErrors.remove(id);
         }
     }
 
@@ -278,12 +377,31 @@ void Phase2Manager::reloadAccounts(const QString &forceRecreateAccountId) {
     syncTrayUnreadCount();
 }
 
-void Phase2Manager::syncAll() {
+void Phase2Manager::registerProvidersForTest(const QString &accountId,
+                                             CalendarProvider *calProv,
+                                             ContactsProvider *contactsProv) {
+    if (accountId.isEmpty())
+        return;
+    if (calProv) {
+        if (auto *old = m_calendarProviders.take(accountId))
+            old->deleteLater();
+        calProv->setParent(this);
+        m_calendarProviders.insert(accountId, calProv);
+    }
+    if (contactsProv) {
+        if (auto *old = m_contactsProviders.take(accountId))
+            old->deleteLater();
+        contactsProv->setParent(this);
+        m_contactsProviders.insert(accountId, contactsProv);
+    }
+}
+
+void Phase2Manager::syncAll(bool userInitiated) {
     if (m_demoMode)
         return;
     reloadAccounts();
-    syncCalendarsInternal({}, false);
-    syncContactsInternal({}, false);
+    syncCalendarsInternal({}, userInitiated);
+    syncContactsInternal({}, userInitiated);
 }
 
 void Phase2Manager::syncAccount(const QString &accountId) {
@@ -294,17 +412,145 @@ void Phase2Manager::syncAccount(const QString &accountId) {
     syncContactsInternal(accountId, false);
 }
 
+void Phase2Manager::setActiveModule(int moduleIndex) {
+    m_activeModule = moduleIndex;
+    if (moduleIndex == 1) {
+        if (!m_calendarErrors.isEmpty()) {
+            const auto it = m_calendarErrors.constBegin();
+            emit errorBannerRequested(it.key(), it.value().message, it.value().needsReauth);
+        } else if (!m_demoMode && m_db && m_db->calendars().isEmpty() && !m_calendarSyncing) {
+            syncCalendarsInternal({}, false);
+        }
+    } else if (moduleIndex == 2) {
+        if (!m_contactsErrors.isEmpty()) {
+            const auto it = m_contactsErrors.constBegin();
+            emit errorBannerRequested(it.key(), it.value().message, it.value().needsReauth);
+        } else if (!m_demoMode && m_db && m_db->contacts().isEmpty() && !m_contactsSyncing) {
+            syncContactsInternal({}, false);
+        }
+    }
+}
+
+QStringList Phase2Manager::buildFastmailDavUsernames(const AccountRecord &acc) const {
+    QStringList out;
+    auto appendUnique = [&out](const QString &raw) {
+        const QString s = raw.trimmed();
+        if (!s.isEmpty() && !s.contains('*') && !out.contains(s, Qt::CaseInsensitive))
+            out.append(s);
+    };
+
+    if (!acc.extraJson.isEmpty()) {
+        const QJsonObject extra = QJsonDocument::fromJson(acc.extraJson.toUtf8()).object();
+        appendUnique(extra.value(QStringLiteral("davUsername")).toString());
+    }
+
+    QList<IdentityRecord> ids;
+    if (m_db) {
+        ids = m_db->identities(acc.id);
+        for (const IdentityRecord &id : ids) {
+            if (id.isDefault)
+                appendUnique(id.email);
+        }
+    }
+    appendUnique(acc.email);
+    for (const IdentityRecord &id : ids)
+        appendUnique(id.email);
+
+    return out;
+}
+
+void Phase2Manager::persistDavUsername(const QString &accountId, const QString &username) {
+    const QString trimmed = username.trimmed();
+    if (!m_db || accountId.isEmpty() || trimmed.isEmpty())
+        return;
+    AccountRecord acc = m_db->account(accountId);
+    if (acc.id.isEmpty())
+        return;
+    QJsonObject extra = QJsonDocument::fromJson(acc.extraJson.toUtf8()).object();
+    if (extra.value(QStringLiteral("davUsername")).toString().trimmed() == trimmed)
+        return;
+    extra.insert(QStringLiteral("davUsername"), trimmed);
+    acc.extraJson = QString::fromUtf8(QJsonDocument(extra).toJson(QJsonDocument::Compact));
+    m_db->upsertAccount(acc);
+}
+
+void Phase2Manager::recordSyncError(bool isCalendar, const QString &accountId, const QString &providerType,
+                                    const QString &rawErr, bool authErr, bool surfaceNow) {
+    if (rawErr.trimmed().isEmpty())
+        return;
+    const QString accEmail = m_db ? m_db->accountDisplayEmail(m_db->account(accountId)) : QString();
+    const QString prefix = accEmail.isEmpty() ? QString() : (accEmail + QStringLiteral(": "));
+
+    SyncErrorEntry entry;
+    if (providerType == "google_calendar" || providerType == "google_contacts") {
+        const QString kind = isCalendar ? QStringLiteral("Calendar") : QStringLiteral("Contacts");
+        if (isGoogleApiDisabledError(rawErr)) {
+            entry.needsReauth = false;
+            entry.message = prefix + rawErr;
+        } else if (authErr || isGoogleInsufficientScopeError(rawErr)) {
+            entry.needsReauth = true;
+            entry.message = prefix + QString("Google %1 permissions missing \u2014 click Reconnect to authorize.").arg(kind);
+        } else {
+            entry.needsReauth = false;
+            entry.message = prefix + rawErr;
+        }
+    } else if (providerType == "caldav" || providerType == "carddav") {
+        const QString kind = (providerType == "caldav") ? QStringLiteral("CalDAV") : QStringLiteral("CardDAV");
+        entry.needsReauth = false;
+        if (authErr) {
+            entry.message = prefix + QString("Fastmail %1 login failed \u2014 check your Fastmail App Password in Settings.").arg(kind);
+        } else {
+            entry.message = prefix + rawErr;
+        }
+    } else {
+        entry.needsReauth = authErr;
+        entry.message = prefix + rawErr;
+    }
+
+    auto &store = isCalendar ? m_calendarErrors : m_contactsErrors;
+    store.insert(accountId, entry);
+    if (surfaceNow)
+        emit errorBannerRequested(accountId, entry.message, entry.needsReauth);
+}
+
+void Phase2Manager::clearSyncError(bool isCalendar, const QString &accountId) {
+    auto &store = isCalendar ? m_calendarErrors : m_contactsErrors;
+    store.remove(accountId);
+}
+
 void Phase2Manager::refreshCalendars() {
     if (!m_db)
         return;
     QHash<QString, QString> accEmails;
     for (const auto &acc : m_db->accounts())
-        accEmails.insert(acc.id, acc.email);
+        accEmails.insert(acc.id, m_db->accountDisplayEmail(acc));
 
     QList<CalendarItem> items;
     for (const auto &cal : m_db->calendars())
         items.append(CalendarItem{cal, accEmails.value(cal.accountId)});
     m_calendarsModel.setItems(items);
+}
+
+QList<EventOccurrence> Phase2Manager::expandRangeOccurrences(qint64 rangeStartMs, qint64 rangeEndMs) const {
+    if (!m_db)
+        return {};
+    const QList<CalendarEventRecord> events = m_db->calendarEventsInRange(rangeStartMs, rangeEndMs, true);
+    if (events.isEmpty())
+        return {};
+
+    QHash<QString, QString> colors;
+    QHash<QString, bool> readOnly;
+    QHash<QString, bool> defaultCals;
+    for (const auto &cal : m_db->calendars()) {
+        colors.insert(cal.id, cal.color);
+        readOnly.insert(cal.id, cal.readOnly);
+        defaultCals.insert(cal.id, cal.isDefault);
+    }
+    QList<EventOccurrence> occs = IcalCodec::expandOccurrences(
+        events, colors, readOnly, rangeStartMs, rangeEndMs);
+    if (m_deduplicateEvents)
+        occs = deduplicateOccurrences(occs, defaultCals);
+    return occs;
 }
 
 void Phase2Manager::refreshOccurrences() {
@@ -326,16 +572,22 @@ void Phase2Manager::refreshOccurrences() {
         rangeEndMs = firstOfMonth.addDays(50).startOfDay(QTimeZone::LocalTime).toMSecsSinceEpoch();
     }
 
-    const QList<CalendarEventRecord> events = m_db->calendarEventsInRange(rangeStartMs, rangeEndMs, true);
-    QHash<QString, QString> colors;
-    QHash<QString, bool> readOnly;
-    for (const auto &cal : m_db->calendars()) {
-        colors.insert(cal.id, cal.color);
-        readOnly.insert(cal.id, cal.readOnly);
-    }
-    const QList<EventOccurrence> occs = IcalCodec::expandOccurrences(
-        events, colors, readOnly, rangeStartMs, rangeEndMs);
-    m_calendarOccurrencesModel.setOccurrences(occs);
+    m_calendarOccurrencesModel.setOccurrences(expandRangeOccurrences(rangeStartMs, rangeEndMs));
+}
+
+void Phase2Manager::setCalendarDeduplicateEvents(bool enabled) {
+    if (m_deduplicateEvents == enabled)
+        return;
+    m_deduplicateEvents = enabled;
+    if (m_db)
+        m_db->setSetting("calendar_dedupe_events", enabled ? "1" : "0");
+    emit calendarViewChanged();
+    refreshOccurrences();
+}
+
+void Phase2Manager::refreshAccountLabels() {
+    refreshCalendars();
+    refreshAddressBooks();
 }
 
 QString Phase2Manager::calendarHeaderTitle() const {
@@ -463,15 +715,28 @@ void Phase2Manager::syncCalendarsInternal(const QString &onlyAccountId, bool use
     const qint64 syncStartMs = minDate.startOfDay(QTimeZone::LocalTime).toMSecsSinceEpoch();
     const qint64 syncEndMs = maxDate.startOfDay(QTimeZone::LocalTime).toMSecsSinceEpoch();
 
-    const int gen = ++m_calendarSyncGeneration;
+    ++m_calendarSyncGeneration;
+    ++m_calendarActiveJobs;
     m_calendarSyncing = true;
     emit calendarSyncChanged();
 
+    QStringList targetIds;
+    for (CalendarProvider *prov : targets)
+        targetIds << prov->accountId();
+
     auto remaining = std::make_shared<int>(targets.size());
-    auto finishStep = [this, gen, remaining]() {
-        if (--(*remaining) == 0 && m_calendarSyncGeneration == gen) {
-            m_calendarSyncing = false;
-            emit calendarSyncChanged();
+    auto accountHadError = std::make_shared<QSet<QString>>();
+    auto finishStep = [this, remaining, targetIds, accountHadError]() {
+        if (--(*remaining) == 0) {
+            for (const QString &id : targetIds) {
+                if (!accountHadError->contains(id))
+                    clearSyncError(true, id);
+            }
+            m_calendarActiveJobs = qMax(0, m_calendarActiveJobs - 1);
+            if (m_calendarActiveJobs == 0) {
+                m_calendarSyncing = false;
+                emit calendarSyncChanged();
+            }
             refreshCalendars();
             refreshOccurrences();
             emit inviteUpdated();
@@ -483,18 +748,17 @@ void Phase2Manager::syncCalendarsInternal(const QString &onlyAccountId, bool use
     QPointer<Phase2Manager> self(this);
     for (CalendarProvider *prov : targets) {
         const QString accId = prov->accountId();
+        const QString provType = prov->providerType();
+        const bool surfaceNow = userInitiated || (m_activeModule == 1);
         prov->syncCalendars(
-            [this, self, accId, prov, syncStartMs, syncEndMs, userInitiated, remaining, finishStep](
+            [this, self, accId, prov, provType, syncStartMs, syncEndMs, surfaceNow,
+             remaining, accountHadError, finishStep](
                 bool ok, const QList<CalendarRecord> &cals, const QString &err, bool authErr) mutable {
                 if (!self)
                     return;
                 if (!ok) {
-                    if (userInitiated && !err.isEmpty()) {
-                        if (authErr && !isGoogleScopeMissingError(err))
-                            emit errorBannerRequested(accId, err, prov->providerType() == "google_calendar");
-                        else
-                            emit toastRequested(err);
-                    }
+                    accountHadError->insert(accId);
+                    recordSyncError(true, accId, provType, err, authErr, surfaceNow);
                     finishStep();
                     return;
                 }
@@ -511,18 +775,16 @@ void Phase2Manager::syncCalendarsInternal(const QString &onlyAccountId, bool use
                 for (const CalendarRecord &cal : cals) {
                     prov->syncEvents(
                         cal, syncStartMs, syncEndMs,
-                        [this, self, accId, cal, prov, userInitiated, finishStep](
+                        [this, self, accId, cal, provType, surfaceNow, accountHadError, finishStep](
                             bool evOk, const QList<CalendarEventRecord> &events,
                             const QString &evErr, bool evAuthErr) mutable {
                             if (!self)
                                 return;
                             if (evOk) {
                                 m_db->upsertCalendarEvents(accId, cal.id, events, true);
-                            } else if (userInitiated && !evErr.isEmpty()) {
-                                if (evAuthErr && !isGoogleScopeMissingError(evErr))
-                                    emit errorBannerRequested(accId, evErr, prov->providerType() == "google_calendar");
-                                else
-                                    emit toastRequested(evErr);
+                            } else {
+                                accountHadError->insert(accId);
+                                recordSyncError(true, accId, provType, evErr, evAuthErr, surfaceNow);
                             }
                             finishStep();
                         });
@@ -877,7 +1139,7 @@ void Phase2Manager::refreshAddressBooks() {
         return;
     QHash<QString, QString> accEmails;
     for (const auto &acc : m_db->accounts())
-        accEmails.insert(acc.id, acc.email);
+        accEmails.insert(acc.id, m_db->accountDisplayEmail(acc));
 
     QList<AddressBookItem> items;
     for (const auto &book : m_db->addressBooks()) {
@@ -1197,15 +1459,28 @@ void Phase2Manager::syncContactsInternal(const QString &onlyAccountId, bool user
         return;
     }
 
-    const int gen = ++m_contactsSyncGeneration;
+    ++m_contactsSyncGeneration;
+    ++m_contactsActiveJobs;
     m_contactsSyncing = true;
     emit contactsSyncChanged();
 
+    QStringList targetIds;
+    for (ContactsProvider *prov : targets)
+        targetIds << prov->accountId();
+
     auto remaining = std::make_shared<int>(targets.size());
-    auto finishStep = [this, gen, remaining]() {
-        if (--(*remaining) == 0 && m_contactsSyncGeneration == gen) {
-            m_contactsSyncing = false;
-            emit contactsSyncChanged();
+    auto accountHadError = std::make_shared<QSet<QString>>();
+    auto finishStep = [this, remaining, targetIds, accountHadError]() {
+        if (--(*remaining) == 0) {
+            for (const QString &id : targetIds) {
+                if (!accountHadError->contains(id))
+                    clearSyncError(false, id);
+            }
+            m_contactsActiveJobs = qMax(0, m_contactsActiveJobs - 1);
+            if (m_contactsActiveJobs == 0) {
+                m_contactsSyncing = false;
+                emit contactsSyncChanged();
+            }
             refreshAddressBooks();
             refreshContacts();
             emit contactsChanged();
@@ -1215,18 +1490,16 @@ void Phase2Manager::syncContactsInternal(const QString &onlyAccountId, bool user
     QPointer<Phase2Manager> self(this);
     for (ContactsProvider *prov : targets) {
         const QString accId = prov->accountId();
+        const QString provType = prov->providerType();
+        const bool surfaceNow = userInitiated || (m_activeModule == 2);
         prov->syncAddressBooks(
-            [this, self, accId, prov, userInitiated, remaining, finishStep](
+            [this, self, accId, prov, provType, surfaceNow, remaining, accountHadError, finishStep](
                 bool ok, const QList<AddressBookRecord> &books, const QString &err, bool authErr) mutable {
                 if (!self)
                     return;
                 if (!ok) {
-                    if (userInitiated && !err.isEmpty()) {
-                        if (authErr && !isGoogleScopeMissingError(err))
-                            emit errorBannerRequested(accId, err, prov->providerType() == "google_contacts");
-                        else
-                            emit toastRequested(err);
-                    }
+                    accountHadError->insert(accId);
+                    recordSyncError(false, accId, provType, err, authErr, surfaceNow);
                     finishStep();
                     return;
                 }
@@ -1243,18 +1516,16 @@ void Phase2Manager::syncContactsInternal(const QString &onlyAccountId, bool user
                 for (const AddressBookRecord &book : books) {
                     prov->syncContacts(
                         book,
-                        [this, self, accId, book, prov, userInitiated, finishStep](
+                        [this, self, accId, book, provType, surfaceNow, accountHadError, finishStep](
                             bool cOk, const QList<ContactRecord> &contacts,
                             const QString &cErr, bool cAuthErr) mutable {
                             if (!self)
                                 return;
                             if (cOk) {
                                 m_db->upsertContacts(accId, book.id, contacts, true);
-                            } else if (userInitiated && !cErr.isEmpty()) {
-                                if (cAuthErr && !isGoogleScopeMissingError(cErr))
-                                    emit errorBannerRequested(accId, cErr, prov->providerType() == "google_contacts");
-                                else
-                                    emit toastRequested(cErr);
+                            } else {
+                                accountHadError->insert(accId);
+                                recordSyncError(false, accId, provType, cErr, cAuthErr, surfaceNow);
                             }
                             finishStep();
                         });
@@ -1309,7 +1580,9 @@ void Phase2Manager::rsvpMessageInvite(const QString &messageId, const QString &p
     }
 
     const AccountRecord calAcc = m_db->account(ev.accountId);
-    const QString selfEmail = !calAcc.email.isEmpty() ? calAcc.email : msgAcc.email;
+    const QString calDisplayEmail = calAcc.id.isEmpty() ? QString() : m_db->accountDisplayEmail(calAcc);
+    const QString msgDisplayEmail = msgAcc.id.isEmpty() ? QString() : m_db->accountDisplayEmail(msgAcc);
+    const QString selfEmail = !calDisplayEmail.isEmpty() ? calDisplayEmail : msgDisplayEmail;
     const QString selfName = !calAcc.displayName.isEmpty() ? calAcc.displayName : msgAcc.displayName;
     ev.rsvpStatus = normStat;
     setSelfAttendeePartStat(ev, selfEmail, selfName, normStat);
@@ -1492,18 +1765,9 @@ void Phase2Manager::checkRemindersNow() {
     const qint64 windowStartMs = nowMs - 60000LL;
     const qint64 windowEndMs = nowMs + 7LL * 24LL * 3600LL * 1000LL;
 
-    const QList<CalendarEventRecord> events = m_db->calendarEventsInRange(windowStartMs, windowEndMs, true);
-    if (events.isEmpty())
+    const QList<EventOccurrence> occs = expandRangeOccurrences(windowStartMs, windowEndMs);
+    if (occs.isEmpty())
         return;
-
-    QHash<QString, QString> colors;
-    QHash<QString, bool> readOnly;
-    for (const auto &cal : m_db->calendars()) {
-        colors.insert(cal.id, cal.color);
-        readOnly.insert(cal.id, cal.readOnly);
-    }
-    const QList<EventOccurrence> occs = IcalCodec::expandOccurrences(
-        events, colors, readOnly, windowStartMs, windowEndMs);
 
     if (m_firedReminders.size() > 500)
         m_firedReminders.clear();

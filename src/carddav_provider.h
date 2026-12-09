@@ -6,6 +6,7 @@
 
 #include <QNetworkAccessManager>
 #include <QPair>
+#include <QStringList>
 #include <QUrl>
 
 class CardDavProvider : public ContactsProvider {
@@ -18,7 +19,13 @@ public:
     QString providerType() const override { return "carddav"; }
 
     void setBaseUrl(const QString &url);
+    void setAuthUsernames(const QStringList &usernames);
+    QString activeAuthUsername() const;
 
+signals:
+    void authUsernameResolved(const QString &accountId, const QString &username);
+
+public:
     void syncAddressBooks(
         std::function<void(bool ok, const QList<AddressBookRecord> &books,
                            const QString &error, bool authError)> cb) override;
@@ -48,6 +55,10 @@ private:
                         const QByteArray &body, const QByteArray &contentType,
                         const QList<QPair<QByteArray, QByteArray>> &extraHeaders,
                         int redirectsLeft, DavCallback cb);
+    void sendDavRequestWithAuthRetry(const QUrl &url, const QByteArray &method, const QByteArray &depth,
+                                     const QByteArray &body, const QByteArray &contentType,
+                                     const QList<QPair<QByteArray, QByteArray>> &extraHeaders,
+                                     int redirectsLeft, int authRetriesLeft, DavCallback cb);
     void ensureHomeSet(HomeSetCallback cb);
     void discoverFromUrl(const QUrl &url, bool allowRootFallback, HomeSetCallback cb);
     void fetchHomeSetFromPrincipal(const QUrl &principalUrl, HomeSetCallback cb);
@@ -62,4 +73,7 @@ private:
     QUrl m_homeSetUrl;
     bool m_discoveringHomeSet = false;
     QList<HomeSetCallback> m_pendingDiscoveryCbs;
+    QStringList m_authUsernames;
+    int m_authUsernameIndex = 0;
+    bool m_resolvedUsernameEmitted = false;
 };

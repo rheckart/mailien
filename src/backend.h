@@ -99,6 +99,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString calendarViewMode READ calendarViewMode WRITE setCalendarViewMode NOTIFY calendarViewChanged)
     Q_PROPERTY(QString calendarAnchorDate READ calendarAnchorDate WRITE setCalendarAnchorDate NOTIFY calendarViewChanged)
     Q_PROPERTY(QString calendarHeaderTitle READ calendarHeaderTitle NOTIFY calendarViewChanged)
+    Q_PROPERTY(bool calendarDeduplicateEvents READ calendarDeduplicateEvents NOTIFY calendarViewChanged)
     Q_PROPERTY(bool calendarSyncing READ calendarSyncing NOTIFY calendarSyncChanged)
     Q_PROPERTY(bool eventEditorOpen READ eventEditorOpen NOTIFY eventEditorChanged)
     Q_PROPERTY(QVariantMap editingEvent READ editingEvent NOTIFY eventEditorChanged)
@@ -199,6 +200,7 @@ public:
     QString calendarViewMode() const { return m_phase2->calendarViewMode(); }
     QString calendarAnchorDate() const { return m_phase2->calendarAnchorDate(); }
     QString calendarHeaderTitle() const { return m_phase2->calendarHeaderTitle(); }
+    bool calendarDeduplicateEvents() const { return m_phase2->calendarDeduplicateEvents(); }
     bool calendarSyncing() const { return m_phase2->calendarSyncing(); }
     bool eventEditorOpen() const { return m_phase2->eventEditorOpen(); }
     QVariantMap editingEvent() const { return m_phase2->editingEvent(); }
@@ -277,6 +279,7 @@ public:
     Q_INVOKABLE void openInviteInCalendar(const QString &messageId);
     Q_INVOKABLE void setCalendarViewMode(const QString &mode);
     Q_INVOKABLE void setCalendarAnchorDate(const QString &isoDate);
+    Q_INVOKABLE void setCalendarDeduplicateEvents(bool enabled);
     Q_INVOKABLE void calendarStepPeriod(int delta);
     Q_INVOKABLE void calendarGoToday();
     Q_INVOKABLE void toggleCalendarVisible(const QString &calendarId);

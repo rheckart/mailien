@@ -251,6 +251,29 @@ void CardDavProvider::setBaseUrl(const QString &url) {
     m_homeSetUrl = QUrl();
 }
 
+void CardDavProvider::setAuthUsernames(const QStringList &usernames) {
+    QStringList clean;
+    for (const QString &raw : usernames) {
+        const QString u = raw.trimmed();
+        if (!u.isEmpty() && !clean.contains(u, Qt::CaseInsensitive))
+            clean.append(u);
+    }
+    if (clean == m_authUsernames)
+        return;
+    const QString prevActive = activeAuthUsername();
+    m_authUsernames = clean;
+    m_authUsernameIndex = 0;
+    m_resolvedUsernameEmitted = false;
+    if (activeAuthUsername() != prevActive)
+        m_homeSetUrl = QUrl();
+}
+
+QString CardDavProvider::activeAuthUsername() const {
+    if (m_authUsernameIndex >= 0 && m_authUsernameIndex < m_authUsernames.size())
+        return m_authUsernames[m_authUsernameIndex];
+    return m_account.email.trimmed();
+}
+
 QUrl CardDavProvider::baseUrl() const {
     QString raw = m_account.carddavUrl.trimmed();
     if (raw.isEmpty())
@@ -259,12 +282,13 @@ QUrl CardDavProvider::baseUrl() const {
 }
 
 QByteArray CardDavProvider::authHeaderValue() const {
-    if (!m_secrets || m_account.email.trimmed().isEmpty())
+    const QString user = activeAuthUsername();
+    if (!m_secrets || user.isEmpty())
         return {};
     const QString appPw = m_secrets->loadSecret(m_account.id, "fastmail_app_password").trimmed();
     if (appPw.isEmpty())
         return {};
-    const QByteArray creds = (m_account.email.trimmed() + ":" + appPw).toUtf8().toBase64();
+    const QByteArray creds = (user + ":" + appPw).toUtf8().toBase64();
     return "Basic " + creds;
 }
 
@@ -272,6 +296,15 @@ void CardDavProvider::sendDavRequest(const QUrl &url, const QByteArray &method, 
                                      const QByteArray &body, const QByteArray &contentType,
                                      const QList<QPair<QByteArray, QByteArray>> &extraHeaders,
                                      int redirectsLeft, DavCallback cb) {
+    const int retries = qMax(0, static_cast<int>(m_authUsernames.size()) - 1);
+    sendDavRequestWithAuthRetry(url, method, depth, body, contentType, extraHeaders,
+                                redirectsLeft, retries, std::move(cb));
+}
+
+void CardDavProvider::sendDavRequestWithAuthRetry(const QUrl &url, const QByteArray &method, const QByteArray &depth,
+                                                  const QByteArray &body, const QByteArray &contentType,
+                                                  const QList<QPair<QByteArray, QByteArray>> &extraHeaders,
+                                                  int redirectsLeft, int authRetriesLeft, DavCallback cb) {
     if (!isSafeEndpointUrl(url)) {
         cb(false, 0, url, {}, {}, {}, "CardDAV URL must use HTTPS (or loopback HTTP for tests).", false);
         return;
@@ -281,6 +314,7 @@ void CardDavProvider::sendDavRequest(const QUrl &url, const QByteArray &method, 
         cb(false, 0, url, {}, {}, {}, "Missing Fastmail app password for CardDAV.", true);
         return;
     }
+    const int usedAuthIdx = m_authUsernameIndex;
 
     QNetworkRequest req(url);
     req.setRawHeader("Authorization", auth);
@@ -291,11 +325,12 @@ void CardDavProvider::sendDavRequest(const QUrl &url, const QByteArray &method, 
     for (const auto &hdr : extraHeaders)
         req.setRawHeader(hdr.first, hdr.second);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-    req.setTransferTimeout(25000);
+    req.setTransferTimeout(45000);
 
     QNetworkReply *reply = m_nam.sendCustomRequest(req, method, body);
     connect(reply, &QNetworkReply::finished, this,
-            [this, reply, url, method, depth, body, contentType, extraHeaders, redirectsLeft, cb = std::move(cb)]() mutable {
+            [this, reply, url, method, depth, body, contentType, extraHeaders,
+             redirectsLeft, authRetriesLeft, usedAuthIdx, cb = std::move(cb)]() mutable {
                 reply->deleteLater();
                 const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
                 if (isRedirectStatus(status)) {
@@ -304,8 +339,8 @@ void CardDavProvider::sendDavRequest(const QUrl &url, const QByteArray &method, 
                         rawTarget = QUrl(QString::fromUtf8(reply->rawHeader("Location")));
                     const QUrl target = url.resolved(rawTarget);
                     if (redirectsLeft > 0 && isSafeEndpointUrl(target)) {
-                        sendDavRequest(target, method, depth, body, contentType, extraHeaders,
-                                       redirectsLeft - 1, std::move(cb));
+                        sendDavRequestWithAuthRetry(target, method, depth, body, contentType, extraHeaders,
+                                                    redirectsLeft - 1, authRetriesLeft, std::move(cb));
                         return;
                     }
                     cb(false, status, url, {}, {}, {}, "CardDAV redirected to an unsafe or invalid URL.", false);
@@ -315,6 +350,22 @@ void CardDavProvider::sendDavRequest(const QUrl &url, const QByteArray &method, 
                 const QByteArray respBody = reply->readAll();
                 const QString etag = QString::fromUtf8(reply->rawHeader("ETag")).trimmed();
                 const QString location = QString::fromUtf8(reply->rawHeader("Location")).trimmed();
+
+                if (status == 401 && authRetriesLeft > 0) {
+                    bool canRetry = false;
+                    if (m_authUsernameIndex == usedAuthIdx && m_authUsernameIndex + 1 < m_authUsernames.size()) {
+                        ++m_authUsernameIndex;
+                        m_homeSetUrl = QUrl();
+                        canRetry = true;
+                    } else if (usedAuthIdx < m_authUsernameIndex) {
+                        canRetry = true;
+                    }
+                    if (canRetry) {
+                        sendDavRequestWithAuthRetry(url, method, depth, body, contentType, extraHeaders,
+                                                    redirectsLeft, authRetriesLeft - 1, std::move(cb));
+                        return;
+                    }
+                }
 
                 if (status == 401 || status == 403) {
                     m_homeSetUrl = QUrl();
@@ -330,6 +381,13 @@ void CardDavProvider::sendDavRequest(const QUrl &url, const QByteArray &method, 
                 if (reply->error() != QNetworkReply::NoError) {
                     cb(false, status, url, respBody, etag, location, reply->errorString(), false);
                     return;
+                }
+                if (!m_resolvedUsernameEmitted) {
+                    const QString resolved = activeAuthUsername();
+                    if (!resolved.isEmpty()) {
+                        m_resolvedUsernameEmitted = true;
+                        emit authUsernameResolved(m_account.id, resolved);
+                    }
                 }
                 cb(true, status, url, respBody, etag, location, {}, false);
             });

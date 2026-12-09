@@ -480,6 +480,46 @@ Rectangle {
                     color: theme.borderColor
                 }
 
+                Rectangle {
+                    objectName: "dedupeEventsRow"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: dedupeRow.implicitHeight + 8
+                    radius: Math.min(4, theme.radius)
+                    color: dedupeMouse.containsMouse ? theme.surfaceRaised : "transparent"
+
+                    RowLayout {
+                        id: dedupeRow
+                        anchors.fill: parent
+                        anchors.leftMargin: 4
+                        anchors.rightMargin: 6
+                        spacing: 6
+
+                        CheckBox {
+                            id: dedupeCheck
+                            objectName: "dedupeEventsCheck"
+                            checked: Boolean(backend.calendarDeduplicateEvents)
+                            focusPolicy: Qt.NoFocus
+                            padding: 0
+                            onClicked: backend.setCalendarDeduplicateEvents(!backend.calendarDeduplicateEvents)
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Deduplicate events")
+                            font.pixelSize: theme.textSize - 1
+                            color: theme.foreground
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    MouseArea {
+                        id: dedupeMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: backend.setCalendarDeduplicateEvents(!backend.calendarDeduplicateEvents)
+                    }
+                }
+
                 Label {
                     text: qsTr("Calendars")
                     font.pixelSize: Math.max(11, theme.textSize - 2)

@@ -37,6 +37,7 @@
 #include "imap_client.h"
 #include "jmap_provider.h"
 #include "mime_codec.h"
+#include "phase2_manager.h"
 #include "phase2_models.h"
 #include "secret_store.h"
 #include "sync_engine.h"
@@ -1816,6 +1817,71 @@ private slots:
             QVERIFY(!authTestOk);
             QVERIFY(authTestAuthErr);
             QVERIFY(allAuthMatched);
+
+            // 8. Bare-hex colors & HTTP 401 candidate-username fallback
+            MiniHttpServer fbServer;
+            const QByteArray expectedLoginAuth = "Basic " + QByteArray("login@custom.example:app-secret-123").toBase64();
+            int unauthorizedCount = 0;
+            fbServer.richHandler = [&](const MiniHttpServer::Req &req) -> MiniHttpServer::Resp {
+                if (req.header("authorization") != expectedLoginAuth) {
+                    ++unauthorizedCount;
+                    return {401, "Unauthorized", "text/plain", {}};
+                }
+                if (req.method == "PROPFIND" && req.path == "/.well-known/caldav") {
+                    const QByteArray xml =
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                        "<d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">"
+                        "  <d:response><d:href>/.well-known/caldav</d:href><d:propstat><d:prop>"
+                        "    <c:calendar-home-set><d:href>/dav/calendars/custom/</d:href></c:calendar-home-set>"
+                        "  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                        "</d:multistatus>";
+                    return {207, xml, "application/xml; charset=utf-8", {}};
+                }
+                if (req.method == "PROPFIND" && req.path == "/dav/calendars/custom/") {
+                    const QByteArray xml =
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                        "<d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:apple=\"http://apple.com/ns/ical/\">"
+                        "  <d:response><d:href>/dav/calendars/custom/personal/</d:href><d:propstat><d:prop>"
+                        "    <d:resourcetype><d:collection/><c:calendar/></d:resourcetype>"
+                        "    <d:displayname>Personal</d:displayname>"
+                        "    <apple:calendar-color>14a434</apple:calendar-color>"
+                        "  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                        "  <d:response><d:href>/dav/calendars/custom/holidays/</d:href><d:propstat><d:prop>"
+                        "    <d:resourcetype><d:collection/><c:calendar/></d:resourcetype>"
+                        "    <d:displayname>Holidays</d:displayname>"
+                        "    <apple:calendar-color>e73359ff</apple:calendar-color>"
+                        "  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                        "</d:multistatus>";
+                    return {207, xml, "application/xml; charset=utf-8", {}};
+                }
+                return {404, "Not Found", "text/plain", {}};
+            };
+            QVERIFY(fbServer.start());
+
+            AccountRecord fbAcc;
+            fbAcc.id = "acc_caldav_fb";
+            fbAcc.provider = "fastmail_jmap";
+            fbAcc.email = "alias@fastmail.com";
+            fbAcc.caldavUrl = QString("http://127.0.0.1:%1").arg(fbServer.serverPort());
+            secrets.storeSecret(fbAcc.id, "fastmail_app_password", "app-secret-123");
+
+            CalDavProvider fbCal(fbAcc, &secrets);
+            fbCal.setAuthUsernames({"alias@fastmail.com", "login@custom.example"});
+            QSignalSpy resolvedSpy(&fbCal, &CalDavProvider::authUsernameResolved);
+
+            bool fbDone = false, fbOk = false;
+            QList<CalendarRecord> fbCals;
+            fbCal.syncCalendars([&](bool ok, const QList<CalendarRecord> &list, const QString &, bool) {
+                fbOk = ok; fbCals = list; fbDone = true;
+            });
+            QTRY_VERIFY(fbDone);
+            QVERIFY(fbOk);
+            QCOMPARE(unauthorizedCount, 1);
+            QCOMPARE(fbCals.size(), 2);
+            QCOMPARE(fbCals.at(0).color, QString("#14A434"));
+            QCOMPARE(fbCals.at(1).color, QString("#E73359"));
+            QCOMPARE(resolvedSpy.count(), 1);
+            QCOMPARE(resolvedSpy.at(0).at(1).toString(), QString("login@custom.example"));
         }
 
         // --- Part 2: GoogleCalendarProvider mock HTTP server ---
@@ -2067,6 +2133,57 @@ private slots:
             QVERIFY(!exOk);
             QVERIFY(!exAuthErr);
             QVERIFY(sawBearerAuth);
+        }
+
+        // --- Part 3: Phase2Manager surfaces Google insufficient-scope errors when Calendar activates or Sync runs ---
+        {
+            QTemporaryDir scopeDir;
+            QVERIFY(scopeDir.isValid());
+
+            MiniHttpServer scopeServer;
+            scopeServer.richHandler = [](const MiniHttpServer::Req &) -> MiniHttpServer::Resp {
+                return {403,
+                        "{\"error\":{\"code\":403,\"message\":\"Request had insufficient authentication scopes.\","
+                        "\"status\":\"PERMISSION_DENIED\",\"details\":[{\"reason\":\"ACCESS_TOKEN_SCOPE_INSUFFICIENT\"}]}}",
+                        "application/json",
+                        {}};
+            };
+            QVERIFY(scopeServer.start());
+
+            DbStore scopeDb(scopeDir.filePath("scope.db"));
+            QVERIFY(scopeDb.open());
+
+            AccountRecord gmAcc;
+            gmAcc.id = "test_scope_gm";
+            gmAcc.provider = "gmail_oauth";
+            gmAcc.displayName = "Maya";
+            gmAcc.email = "maya@example.com";
+            gmAcc.status = "ok";
+            QVERIFY(scopeDb.upsertAccount(gmAcc));
+
+            InMemorySecretStore scopeSecrets;
+            scopeSecrets.storeSecret(gmAcc.id, "gmail_access_token", "ya29.mail-only");
+
+            SyncEngine syncEng(&scopeDb, &scopeSecrets);
+            Phase2Manager mgr(&scopeDb, &scopeSecrets, &syncEng, false);
+            auto *gcalMock = new GoogleCalendarProvider(gmAcc, &scopeSecrets);
+            gcalMock->setApiBase(QString("http://127.0.0.1:%1").arg(scopeServer.serverPort()));
+            mgr.registerProvidersForTest(gmAcc.id, gcalMock, nullptr);
+
+            QSignalSpy bannerSpy(&mgr, &Phase2Manager::errorBannerRequested);
+            mgr.syncAll(false);
+            QTRY_VERIFY(!mgr.calendarSyncing());
+            QCOMPARE(bannerSpy.count(), 0); // silent on Mail tab during startup
+
+            mgr.setActiveModule(1);
+            QCOMPARE(bannerSpy.count(), 1);
+            QCOMPARE(bannerSpy.last().at(0).toString(), gmAcc.id);
+            QVERIFY(bannerSpy.last().at(1).toString().contains("Reconnect"));
+            QCOMPARE(bannerSpy.last().at(2).toBool(), true);
+
+            mgr.syncCalendarsNow();
+            QTRY_COMPARE(bannerSpy.count(), 2);
+            QCOMPARE(bannerSpy.last().at(2).toBool(), true);
         }
     }
 
@@ -2337,6 +2454,64 @@ private slots:
             QVERIFY(dOk);
             QVERIFY(sawDelete);
             QVERIFY(allAuthOk);
+
+            // CardDAV candidate-username fallback on HTTP 401
+            MiniHttpServer fbCardServer;
+            const QByteArray expectedCardAuth = "Basic " + QByteArray("login@custom.example:app-secret-123").toBase64();
+            int cardUnauthorized = 0;
+            fbCardServer.richHandler = [&](const MiniHttpServer::Req &req) -> MiniHttpServer::Resp {
+                if (req.header("authorization") != expectedCardAuth) {
+                    ++cardUnauthorized;
+                    return {401, "Unauthorized", "text/plain", {}};
+                }
+                if (req.method == "PROPFIND" && req.path == "/.well-known/carddav") {
+                    const QByteArray xml =
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                        "<d:multistatus xmlns:d=\"DAV:\" xmlns:card=\"urn:ietf:params:xml:ns:carddav\">"
+                        "  <d:response><d:href>/.well-known/carddav</d:href><d:propstat><d:prop>"
+                        "    <card:addressbook-home-set><d:href>/dav/addressbooks/custom/</d:href></card:addressbook-home-set>"
+                        "  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                        "</d:multistatus>";
+                    return {207, xml, "application/xml; charset=utf-8", {}};
+                }
+                if (req.method == "PROPFIND" && req.path == "/dav/addressbooks/custom/") {
+                    const QByteArray xml =
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                        "<d:multistatus xmlns:d=\"DAV:\" xmlns:card=\"urn:ietf:params:xml:ns:carddav\">"
+                        "  <d:response><d:href>/dav/addressbooks/custom/default/</d:href><d:propstat><d:prop>"
+                        "    <d:resourcetype><d:collection/><card:addressbook/></d:resourcetype>"
+                        "    <d:displayname>Personal</d:displayname>"
+                        "  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                        "</d:multistatus>";
+                    return {207, xml, "application/xml; charset=utf-8", {}};
+                }
+                return {404, "Not Found", "text/plain", {}};
+            };
+            QVERIFY(fbCardServer.start());
+
+            AccountRecord fbCardAcc;
+            fbCardAcc.id = "acc_carddav_fb";
+            fbCardAcc.provider = "fastmail_jmap";
+            fbCardAcc.email = "alias@fastmail.com";
+            fbCardAcc.carddavUrl = QString("http://127.0.0.1:%1").arg(fbCardServer.serverPort());
+            secrets.storeSecret(fbCardAcc.id, "fastmail_app_password", "app-secret-123");
+
+            CardDavProvider fbCard(fbCardAcc, &secrets);
+            fbCard.setAuthUsernames({"alias@fastmail.com", "login@custom.example"});
+            QSignalSpy cardResolvedSpy(&fbCard, &CardDavProvider::authUsernameResolved);
+
+            bool fbCardDone = false, fbCardOk = false;
+            QList<AddressBookRecord> fbBooks;
+            fbCard.syncAddressBooks([&](bool ok, const QList<AddressBookRecord> &list, const QString &, bool) {
+                fbCardOk = ok; fbBooks = list; fbCardDone = true;
+            });
+            QTRY_VERIFY(fbCardDone);
+            QVERIFY(fbCardOk);
+            QCOMPARE(cardUnauthorized, 1);
+            QCOMPARE(fbBooks.size(), 1);
+            QCOMPARE(fbBooks.first().name, QString("Personal"));
+            QCOMPARE(cardResolvedSpy.count(), 1);
+            QCOMPARE(cardResolvedSpy.at(0).at(1).toString(), QString("login@custom.example"));
         }
 
         // --- Part 3: GoogleContactsProvider mock HTTP server ---
@@ -2760,6 +2935,150 @@ private slots:
         DesktopIntegration::notifyReminder("Engineering Standup", "Starts in 15 minutes");
         DesktopIntegration::notifyReminder(QString(), QString());
         QCoreApplication::processEvents();
+
+        // DbStore::accountDisplayEmail canonical custom domain resolution
+        {
+            DbStore dispDb(dir.filePath("display_email.db"));
+            QVERIFY(dispDb.open());
+
+            AccountRecord acc1;
+            acc1.id = "acc_fm_alias";
+            acc1.provider = "fastmail_jmap";
+            acc1.email = "maya@fastmail.example";
+            QVERIFY(dispDb.upsertAccount(acc1));
+            QCOMPARE(dispDb.accountDisplayEmail(acc1), QString("maya@fastmail.example"));
+
+            acc1.extraJson = QStringLiteral("{\"davUsername\":\"login@custom.example\"}");
+            QVERIFY(dispDb.upsertAccount(acc1));
+            QCOMPARE(dispDb.accountDisplayEmail(acc1), QString("login@custom.example"));
+
+            IdentityRecord wildId{"id_wild", acc1.id, "w", "Wildcard", "*@studio.example", {}, {}, true};
+            IdentityRecord customId{"id_cust", acc1.id, "c", "Maya", "maya@custom.example", {}, {}, true};
+            QVERIFY(dispDb.replaceIdentities(acc1.id, {wildId, customId}));
+            QCOMPARE(dispDb.accountDisplayEmail(acc1), QString("maya@custom.example"));
+
+            AccountRecord acc2;
+            acc2.id = "acc_plain";
+            acc2.provider = "gmail_oauth";
+            acc2.email = "plain@gmail.com";
+            QVERIFY(dispDb.upsertAccount(acc2));
+            QCOMPARE(dispDb.accountDisplayEmail(acc2), QString("plain@gmail.com"));
+        }
+
+        // Phase2Manager calendar deduplication across calendars (single + recurring events)
+        {
+            DbStore ddDb(dir.filePath("dedupe.db"));
+            QVERIFY(ddDb.open());
+
+            AccountRecord acc;
+            acc.id = "acc_dd";
+            acc.provider = "fastmail_jmap";
+            acc.email = "user@fastmail.com";
+            QVERIFY(ddDb.upsertAccount(acc));
+
+            CalendarRecord roCal;
+            roCal.id = "cal_ro";
+            roCal.accountId = acc.id;
+            roCal.remoteId = "ro";
+            roCal.name = "Shared ReadOnly";
+            roCal.color = "#888888";
+            roCal.visible = true;
+            roCal.readOnly = true;
+            roCal.isDefault = false;
+
+            CalendarRecord defCal;
+            defCal.id = "cal_def";
+            defCal.accountId = acc.id;
+            defCal.remoteId = "def";
+            defCal.name = "Primary Default";
+            defCal.color = "#14A434";
+            defCal.visible = true;
+            defCal.readOnly = false;
+            defCal.isDefault = true;
+
+            QVERIFY(ddDb.upsertCalendars(acc.id, {roCal, defCal}, true));
+
+            const qint64 s1 = QDateTime(QDate(2026, 12, 10), QTime(12, 0), QTimeZone::LocalTime).toMSecsSinceEpoch();
+            const qint64 e1 = QDateTime(QDate(2026, 12, 10), QTime(13, 0), QTimeZone::LocalTime).toMSecsSinceEpoch();
+            CalendarEventRecord evSingleRo;
+            evSingleRo.id = "ev_single_ro";
+            evSingleRo.accountId = acc.id;
+            evSingleRo.calendarId = roCal.id;
+            evSingleRo.uid = "uid-single-1";
+            evSingleRo.title = "Team Lunch with Alex";
+            evSingleRo.startMs = s1;
+            evSingleRo.endMs = e1;
+
+            CalendarEventRecord evSingleDef = evSingleRo;
+            evSingleDef.id = "ev_single_def";
+            evSingleDef.calendarId = defCal.id;
+            evSingleDef.uid = "uid-single-2";
+            evSingleDef.title = "  team lunch with   alex ";
+
+            // Recurring weekly seeded on two different base weeks that both hit Dec 17
+            const qint64 recStartA = QDateTime(QDate(2026, 12, 3), QTime(15, 0), QTimeZone::LocalTime).toMSecsSinceEpoch();
+            const qint64 recEndA = QDateTime(QDate(2026, 12, 3), QTime(16, 0), QTimeZone::LocalTime).toMSecsSinceEpoch();
+            CalendarEventRecord evRecRo;
+            evRecRo.id = "ev_rec_ro";
+            evRecRo.accountId = acc.id;
+            evRecRo.calendarId = roCal.id;
+            evRecRo.uid = "uid-rec-1";
+            evRecRo.title = "Weekly Design Sync";
+            evRecRo.startMs = recStartA;
+            evRecRo.endMs = recEndA;
+            evRecRo.rrule = "FREQ=WEEKLY;COUNT=4";
+
+            const qint64 recStartB = QDateTime(QDate(2026, 12, 10), QTime(15, 0), QTimeZone::LocalTime).toMSecsSinceEpoch();
+            const qint64 recEndB = QDateTime(QDate(2026, 12, 10), QTime(16, 0), QTimeZone::LocalTime).toMSecsSinceEpoch();
+            CalendarEventRecord evRecDef = evRecRo;
+            evRecDef.id = "ev_rec_def";
+            evRecDef.calendarId = defCal.id;
+            evRecDef.uid = "uid-rec-2";
+            evRecDef.startMs = recStartB;
+            evRecDef.endMs = recEndB;
+            evRecDef.rrule = "FREQ=WEEKLY;COUNT=3";
+
+            QVERIFY(ddDb.upsertCalendarEvents(acc.id, roCal.id, {evSingleRo, evRecRo}, true));
+            QVERIFY(ddDb.upsertCalendarEvents(acc.id, defCal.id, {evSingleDef, evRecDef}, true));
+
+            InMemorySecretStore ddSecrets;
+            SyncEngine ddSync(&ddDb, &ddSecrets);
+            Phase2Manager ddMgr(&ddDb, &ddSecrets, &ddSync, true);
+            ddMgr.setCalendarAnchorDate("2026-12-10");
+            ddMgr.setCalendarViewMode("month");
+
+            QVERIFY(!ddMgr.calendarDeduplicateEvents());
+            auto *occModel = qobject_cast<CalendarOccurrencesModel *>(ddMgr.calendarOccurrencesModel());
+            QVERIFY(occModel);
+            const int rawCount = occModel->rowCount();
+            QCOMPARE(rawCount, 9); // 2 single copies + (4 + 3) weekly copies
+
+            ddMgr.setCalendarDeduplicateEvents(true);
+            QVERIFY(ddMgr.calendarDeduplicateEvents());
+            QCOMPARE(ddDb.setting("calendar_dedupe_events"), QString("1"));
+            const int dedupedCount = occModel->rowCount();
+            QCOMPARE(dedupedCount, 5); // 1 single + Dec 3, 10, 17, 24
+
+            // Verify colliding Dec 10 single event picked the writable default calendar copy
+            bool foundSingleDef = false;
+            int dec17FeedCount = 0;
+            for (const EventOccurrence &o : occModel->occurrences()) {
+                if (o.title.contains("alex", Qt::CaseInsensitive)) {
+                    QCOMPARE(o.calendarId, defCal.id);
+                    foundSingleDef = true;
+                }
+                if (o.title == "Weekly Design Sync"
+                    && QDateTime::fromMSecsSinceEpoch(o.startMs).date() == QDate(2026, 12, 17)) {
+                    ++dec17FeedCount;
+                    QCOMPARE(o.calendarId, defCal.id);
+                }
+            }
+            QVERIFY(foundSingleDef);
+            QCOMPARE(dec17FeedCount, 1);
+
+            ddMgr.setCalendarDeduplicateEvents(false);
+            QCOMPARE(occModel->rowCount(), rawCount);
+        }
     }
 
     void phase2QmlModulesAndRsvp() {

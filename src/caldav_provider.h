@@ -5,6 +5,7 @@
 #include "secret_store.h"
 
 #include <QNetworkAccessManager>
+#include <QStringList>
 #include <QUrl>
 #include <functional>
 
@@ -18,7 +19,13 @@ public:
     QString providerType() const override { return "caldav"; }
 
     void setBaseUrl(const QString &url);
+    void setAuthUsernames(const QStringList &usernames);
+    QString activeAuthUsername() const;
 
+signals:
+    void authUsernameResolved(const QString &accountId, const QString &username);
+
+public:
     void syncCalendars(
         std::function<void(bool ok, const QList<CalendarRecord> &calendars,
                            const QString &error, bool authError)> cb) override;
@@ -56,6 +63,10 @@ private:
                         const QString &depthHeader, const QString &contentType,
                         const QString &ifMatch, const QByteArray &body,
                         int redirectsLeft, DavCallback cb);
+    void sendDavRequestWithAuthRetry(const QString &method, const QUrl &url,
+                                     const QString &depthHeader, const QString &contentType,
+                                     const QString &ifMatch, const QByteArray &body,
+                                     int redirectsLeft, int authRetriesLeft, DavCallback cb);
     void ensureCalendarHome(std::function<void(bool ok, const QString &error, bool authError)> cb);
 
     AccountRecord m_account;
@@ -63,4 +74,7 @@ private:
     QNetworkAccessManager m_nam;
     QUrl m_principalUrl;
     QUrl m_calendarHomeUrl;
+    QStringList m_authUsernames;
+    int m_authUsernameIndex = 0;
+    bool m_resolvedUsernameEmitted = false;
 };
