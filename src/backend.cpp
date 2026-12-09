@@ -135,11 +135,12 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
     refreshAccountsAndIdentities();
     refreshSidebar();
     refreshThreads();
+    if (!m_demoMode)
+        m_syncEngine->reloadAccounts();
     if (!m_threadListModel.threads().isEmpty())
         selectThread(m_threadListModel.threads().first().id);
 
     if (!m_demoMode) {
-        m_syncEngine->reloadAccounts();
         m_syncEngine->flushOutbox();
         QTimer::singleShot(300, this, [this] { m_syncEngine->syncAll(); });
     }
@@ -195,16 +196,17 @@ void Backend::setSearchQuery(const QString &q) {
 }
 
 void Backend::selectScope(const QString &scope) {
-    if (m_currentScope != scope) {
-        m_currentScope = scope;
+    const QString targetScope = scope;
+    if (m_currentScope != targetScope) {
+        m_currentScope = targetScope;
         emit selectionChanged();
         refreshThreads();
         if (!m_threadListModel.threads().isEmpty())
             selectThread(m_threadListModel.threads().first().id);
         else
             selectThread({});
-        if (!m_demoMode && m_db && scope.startsWith("mailbox:")) {
-            const MailboxRecord mb = m_db->mailbox(scope.mid(8));
+        if (!m_demoMode && m_db && targetScope.startsWith("mailbox:")) {
+            const MailboxRecord mb = m_db->mailbox(targetScope.mid(8));
             if (!mb.remoteId.isEmpty())
                 m_syncEngine->syncMailbox(mb.accountId, mb.remoteId);
         }
@@ -294,22 +296,23 @@ void Backend::refreshThreads() {
 }
 
 void Backend::selectThread(const QString &threadId) {
-    if (m_selectedThreadId == threadId && !threadId.isEmpty()) {
+    const QString tid = threadId;
+    if (m_selectedThreadId == tid && !tid.isEmpty()) {
         refreshSelectedThread();
         return;
     }
-    m_selectedThreadId = threadId;
+    m_selectedThreadId = tid;
     refreshSelectedThread();
     updateInterceptorRemotePolicy();
     emit remoteImagesChanged();
 
-    if (!threadId.isEmpty() && m_db) {
-        const auto tr = m_db->thread(threadId);
+    if (!tid.isEmpty() && m_db) {
+        const auto tr = m_db->thread(tid);
         if (tr.unreadCount > 0) {
-            m_syncEngine->queueAndExecuteMutation(threadId, "mark_read");
+            m_syncEngine->queueAndExecuteMutation(tid, "mark_read");
         }
         if (!m_demoMode) {
-            for (const auto &msg : m_db->threadMessages(threadId)) {
+            for (const auto &msg : m_db->threadMessages(tid)) {
                 const bool emptyBody = msg.bodyHtml.isEmpty() && msg.bodyText.isEmpty();
                 bool needsCidFetch = false;
                 if (!emptyBody && !m_inlineFetchAttempted.contains(msg.id)
@@ -324,8 +327,8 @@ void Backend::selectThread(const QString &threadId) {
                 if (emptyBody || needsCidFetch) {
                     if (needsCidFetch)
                         m_inlineFetchAttempted.insert(msg.id);
-                    m_syncEngine->fetchMessageBody(msg.id, [this, threadId](bool ok, const QString &) {
-                        if (ok && m_selectedThreadId == threadId)
+                    m_syncEngine->fetchMessageBody(msg.id, [this, tid](bool ok, const QString &) {
+                        if (ok && m_selectedThreadId == tid)
                             refreshSelectedThread();
                     });
                 }

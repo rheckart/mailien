@@ -914,6 +914,148 @@ private slots:
         QCOMPARE(f.readAll(), initial);
     }
 
+    void backendNonDemoStartupUnreadThread() {
+        MiniHttpServer server;
+        QStringList methodsSeen;
+        server.handler = [&](const MiniHttpServer::Req &req) -> QPair<int, QByteArray> {
+            if (req.path == "/jmap/api/dl/u1/blob_logo")
+                return {200, QByteArray("\x89PNG\r\n\x1a\nMOCK", 12)};
+            if (req.path == "/jmap/session") {
+                const QString apiUrl = QString("http://127.0.0.1:%1/jmap/api").arg(server.serverPort());
+                const QJsonObject sess{
+                    {"apiUrl", apiUrl},
+                    {"uploadUrl", apiUrl + "/upload/{accountId}"},
+                    {"downloadUrl", apiUrl + "/dl/{accountId}/{blobId}"},
+                    {"primaryAccounts", QJsonObject{{"urn:ietf:params:jmap:mail", "u1"}}},
+                    {"capabilities", QJsonObject{
+                        {"urn:ietf:params:jmap:core", QJsonObject{}},
+                        {"urn:ietf:params:jmap:mail", QJsonObject{}},
+                        {"urn:ietf:params:jmap:submission", QJsonObject{}},
+                    }},
+                };
+                return {200, QJsonDocument(sess).toJson()};
+            }
+            const auto doc = QJsonDocument::fromJson(req.body).object();
+            QJsonArray resps;
+            for (const auto &callV : doc.value("methodCalls").toArray()) {
+                const auto call = callV.toArray();
+                const QString name = call[0].toString();
+                const QJsonObject args = call[1].toObject();
+                const QString tag = call[2].toString();
+                methodsSeen << name;
+
+                if (name == "Mailbox/get") {
+                    resps.append(QJsonArray{"Mailbox/get", QJsonObject{
+                        {"accountId", "u1"},
+                        {"state", "mb1"},
+                        {"list", QJsonArray{
+                            QJsonObject{{"id", "in"}, {"name", "Inbox"}, {"role", "inbox"}, {"sortOrder", 0}, {"unreadEmails", 2}, {"totalEmails", 2}},
+                            QJsonObject{{"id", "ar"}, {"name", "Archive"}, {"role", "archive"}, {"sortOrder", 1}, {"unreadEmails", 0}, {"totalEmails", 0}},
+                            QJsonObject{{"id", "wk"}, {"name", "Work"}, {"role", QJsonValue::Null}, {"sortOrder", 10}, {"unreadEmails", 1}, {"totalEmails", 1}},
+                        }},
+                    }, tag});
+                } else if (name == "Email/changes" || name == "Mailbox/changes") {
+                    resps.append(QJsonArray{name, QJsonObject{{"newState", "s2"}, {"created", QJsonArray{}}, {"updated", QJsonArray{}}, {"destroyed", QJsonArray{}}}, tag});
+                } else if (name == "Email/query") {
+                    resps.append(QJsonArray{"Email/query", QJsonObject{{"ids", QJsonArray{"m1"}}}, tag});
+                } else if (name == "Thread/get") {
+                    resps.append(QJsonArray{"Thread/get", QJsonObject{{"list", QJsonArray{QJsonObject{{"id", "t1"}, {"emailIds", QJsonArray{"m1"}}}}}}, tag});
+                } else if (name == "Email/get") {
+                    resps.append(QJsonArray{"Email/get", QJsonObject{{"state", "em1"}, {"list", QJsonArray{}}}, tag});
+                } else if (name == "Email/set") {
+                    QJsonObject upd;
+                    for (const QString &k : args.value("update").toObject().keys())
+                        upd.insert(k, QJsonValue::Null);
+                    resps.append(QJsonArray{"Email/set", QJsonObject{{"accountId", "u1"}, {"updated", upd}}, tag});
+                }
+            }
+            return {200, QJsonDocument(QJsonObject{{"methodResponses", resps}}).toJson()};
+        };
+        QVERIFY(server.start());
+
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        DbStore db(":memory:");
+        QVERIFY(db.open());
+        InMemorySecretStore secrets;
+
+        AccountRecord acc;
+        acc.id = "acc_nd";
+        acc.provider = "fastmail_jmap";
+        acc.email = "maya@fastmail.example";
+        acc.serverUrl = QString("http://127.0.0.1:%1/jmap/session").arg(server.serverPort());
+        QVERIFY(db.upsertAccount(acc));
+        secrets.storeSecret(acc.id, "jmap_token", "fmu1-test");
+        db.setSyncCursor(acc.id, "jmap_email_state", "em1");
+        db.setSyncCursor(acc.id, "jmap_mailbox_state", "mb1");
+
+        QList<MailboxRecord> mbs;
+        MailboxRecord mbInbox;
+        mbInbox.id = "acc_nd::mb::in"; mbInbox.accountId = acc.id; mbInbox.remoteId = "in";
+        mbInbox.name = "Inbox"; mbInbox.fullPath = "Inbox"; mbInbox.role = "inbox"; mbInbox.unreadCount = 2; mbInbox.totalCount = 2;
+        MailboxRecord mbArch;
+        mbArch.id = "acc_nd::mb::ar"; mbArch.accountId = acc.id; mbArch.remoteId = "ar";
+        mbArch.name = "Archive"; mbArch.fullPath = "Archive"; mbArch.role = "archive";
+        MailboxRecord mbWork;
+        mbWork.id = "acc_nd::mb::wk"; mbWork.accountId = acc.id; mbWork.remoteId = "wk";
+        mbWork.name = "Work"; mbWork.fullPath = "Work"; mbWork.unreadCount = 1; mbWork.totalCount = 1;
+        mbs << mbInbox << mbArch << mbWork;
+        QVERIFY(db.upsertMailboxes(acc.id, mbs, true));
+
+        MessageRecord m1;
+        m1.accountId = acc.id;
+        m1.remoteId = "m1";
+        m1.remoteThreadId = "t1";
+        m1.fromName = "Alice";
+        m1.fromEmail = "alice@test.example";
+        m1.subject = "Unread Top With CID";
+        m1.bodyText = "Unread";
+        m1.bodyHtml = "<p>Unread <img src=\"cid:logo.png\"/></p>";
+        m1.dateMs = 20000;
+        m1.isRead = false;
+        m1.remoteMailboxIds = {"in", "wk"};
+        AttachmentRecord att;
+        att.id = "acc_nd::m::m1::a::0";
+        att.messageId = "acc_nd::m::m1";
+        att.partId = "a0";
+        att.blobId = "blob_logo";
+        att.filename = "logo.png";
+        att.mimeType = "image/png";
+        att.sizeBytes = 12;
+        att.contentId = "logo.png";
+        att.isInline = true;
+        m1.attachments = {att};
+
+        MessageRecord m2;
+        m2.accountId = acc.id;
+        m2.remoteId = "m2";
+        m2.remoteThreadId = "t2";
+        m2.fromName = "Bob";
+        m2.fromEmail = "bob@test.example";
+        m2.subject = "Unread Second";
+        m2.bodyText = "Second body";
+        m2.dateMs = 10000;
+        m2.isRead = false;
+        m2.remoteMailboxIds = {"in"};
+        QVERIFY(db.upsertMessagesBatch(acc.id, {m1, m2}, false));
+
+        // Constructing Backend with demoMode=false and an unread top thread previously triggered SIGSEGV!
+        Backend backend(&theme, &db, &secrets, nullptr, false, false);
+        QCOMPARE(backend.selectedThreadId(), QString("acc_nd::t::t1"));
+        QCOMPARE(db.thread("acc_nd::t::t1").unreadCount, 0);
+        QTRY_VERIFY(db.message("acc_nd::m::m1").bodyHtml.contains("data:image/png;base64,"));
+
+        // Archiving the selected thread advances to the next unread thread without dangling threadId references.
+        backend.archiveSelected();
+        QCOMPARE(backend.selectedThreadId(), QString("acc_nd::t::t2"));
+        QCOMPARE(db.thread("acc_nd::t::t2").unreadCount, 0);
+
+        // Switching scope to Work label selects the archived-but-still-labelled thread cleanly.
+        backend.selectScope("mailbox:acc_nd::mb::wk");
+        QCOMPARE(backend.selectedThreadId(), QString("acc_nd::t::t1"));
+        QTRY_VERIFY(methodsSeen.contains("Email/set"));
+    }
+
     void windowLoadsAndAnswersTheKeyboard() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");

@@ -153,17 +153,20 @@ void SyncEngine::syncMailbox(const QString &accountId, const QString &remoteMail
 
 void SyncEngine::queueAndExecuteMutation(const QString &threadId, const QString &opType,
                                          const QString &labelRemoteId) {
+    const QString tid = threadId;
+    const QString opName = opType;
+    const QString labelId = labelRemoteId;
     if (!m_db)
         return;
-    const ThreadRecord tr = m_db->thread(threadId);
+    const ThreadRecord tr = m_db->thread(tid);
     if (tr.id.isEmpty())
         return;
-    const QStringList remoteIds = m_db->threadMessageRemoteIds(threadId);
+    const QStringList remoteIds = m_db->threadMessageRemoteIds(tid);
     if (remoteIds.isEmpty())
         return;
 
     QJsonObject preMailboxIds;
-    for (const auto &msg : m_db->threadMessages(threadId)) {
+    for (const auto &msg : m_db->threadMessages(tid)) {
         QJsonArray arr;
         for (const QString &mbRemoteId : msg.remoteMailboxIds)
             arr.append(mbRemoteId);
@@ -171,7 +174,7 @@ void SyncEngine::queueAndExecuteMutation(const QString &threadId, const QString 
     }
 
     // Apply immediately in local SQLite for responsive UI.
-    m_db->applyLocalThreadMutation(threadId, opType, labelRemoteId);
+    m_db->applyLocalThreadMutation(tid, opName, labelId);
     emit mailboxesChanged();
     emit threadsChanged();
 
@@ -181,11 +184,11 @@ void SyncEngine::queueAndExecuteMutation(const QString &threadId, const QString 
     OutboxOpRecord op;
     op.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     op.accountId = tr.accountId;
-    op.opType = opType;
+    op.opType = opName;
     op.targetIds = remoteIds;
     QJsonObject payloadObj;
-    if (!labelRemoteId.isEmpty())
-        payloadObj.insert("labelRemoteId", labelRemoteId);
+    if (!labelId.isEmpty())
+        payloadObj.insert("labelRemoteId", labelId);
     if (!preMailboxIds.isEmpty())
         payloadObj.insert("preMailboxIds", preMailboxIds);
     if (!payloadObj.isEmpty())
