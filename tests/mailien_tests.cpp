@@ -2761,6 +2761,266 @@ private slots:
         DesktopIntegration::notifyReminder(QString(), QString());
         QCoreApplication::processEvents();
     }
+
+    void phase2QmlModulesAndRsvp() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        static QStringList s_qtWarnings;
+        static QtMessageHandler s_prevHandler = nullptr;
+        s_qtWarnings.clear();
+        struct MsgHandlerGuard {
+            ~MsgHandlerGuard() {
+                qInstallMessageHandler(s_prevHandler);
+                s_prevHandler = nullptr;
+            }
+        } msgGuard;
+        s_prevHandler = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext &ctx, const QString &msg) {
+            if (type >= QtWarningMsg) {
+                const QString cat = ctx.category ? QString::fromUtf8(ctx.category) : QString();
+                s_qtWarnings << (cat.isEmpty() ? msg : QString("[%1] %2").arg(cat, msg));
+            }
+            if (s_prevHandler)
+                s_prevHandler(type, ctx, msg);
+        });
+
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        struct TranslatorGuard {
+            Translator *t = nullptr;
+            ~TranslatorGuard() {
+                if (t)
+                    QCoreApplication::removeTranslator(t);
+            }
+        } translatorGuard{&translator};
+
+        Theme theme(dir.path());
+        DbStore db(dir.filePath("demo_phase2_qml.db"));
+        QVERIFY(db.open());
+        InMemorySecretStore secrets;
+        Backend backend(&theme, &db, &secrets, nullptr, true, false);
+
+        QQmlApplicationEngine engine;
+        QStringList qmlWarnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                qmlWarnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        std::function<QQuickItem *(QQuickItem *, const QString &)> findQuickItem =
+            [&](QQuickItem *parent, const QString &name) -> QQuickItem * {
+            if (!parent)
+                return nullptr;
+            if (parent->objectName() == name)
+                return parent;
+            for (QQuickItem *child : parent->childItems()) {
+                if (auto *found = findQuickItem(child, name))
+                    return found;
+            }
+            return nullptr;
+        };
+
+        // 1. Select demo .ics invite thread (demo_fastmail::t::fm_t5 / fm_m7) and RSVP
+        backend.selectThread("demo_fastmail::t::fm_t5");
+        QCOMPARE(backend.selectedThreadId(), QString("demo_fastmail::t::fm_t5"));
+
+        auto *msgModel = qobject_cast<QAbstractItemModel *>(backend.threadMessagesModel());
+        QVERIFY(msgModel);
+        QCOMPARE(msgModel->rowCount(), 1);
+        const QModelIndex mIdx = msgModel->index(0, 0);
+        QCOMPARE(msgModel->data(mIdx, ThreadMessagesModel::MessageIdRole).toString(), QString("demo_fastmail::m::fm_m7"));
+        QCOMPARE(msgModel->data(mIdx, ThreadMessagesModel::HasInviteRole).toBool(), true);
+        QCOMPARE(msgModel->data(mIdx, ThreadMessagesModel::InviteTitleRole).toString(), QString("Q1 Product Roadmap Review"));
+        QCOMPARE(msgModel->data(mIdx, ThreadMessagesModel::InviteRsvpStatusRole).toString(), QString("NEEDS-ACTION"));
+
+        QTRY_VERIFY([&]() {
+            QQuickItem *banner = findQuickItem(window->contentItem(), "inviteBanner");
+            return banner && banner->isVisible();
+        }());
+
+        backend.rsvpMessageInvite("demo_fastmail::m::fm_m7", "ACCEPTED");
+        QCOMPARE(msgModel->data(msgModel->index(0, 0), ThreadMessagesModel::InviteRsvpStatusRole).toString(),
+                 QString("ACCEPTED"));
+        QCOMPARE(db.calendarEventByUid("demo-rsvp-roadmap-review@mailien.example").rsvpStatus,
+                 QString("ACCEPTED"));
+
+        backend.openInviteInCalendar("demo_fastmail::m::fm_m7");
+        QCOMPARE(backend.activeModule(), 1);
+        QCOMPARE(backend.calendarAnchorDate(), QDate::currentDate().addDays(1).toString("yyyy-MM-dd"));
+        QTRY_VERIFY([&]() {
+            QQuickItem *calView = findQuickItem(window->contentItem(), "calendarView");
+            return calView && calView->isVisible();
+        }());
+
+        // 2. Calendar view modes, shortcuts, stepping, and event creation into calendarOccurrencesModel
+        backend.setCalendarViewMode("week");
+        QCOMPARE(backend.calendarViewMode(), QString("week"));
+        backend.setCalendarViewMode("day");
+        QCOMPARE(backend.calendarViewMode(), QString("day"));
+        backend.setCalendarViewMode("agenda");
+        QCOMPARE(backend.calendarViewMode(), QString("agenda"));
+        backend.setCalendarViewMode("month");
+        QCOMPARE(backend.calendarViewMode(), QString("month"));
+
+        QTest::keyClick(window, 'd');
+        QTRY_COMPARE(backend.calendarViewMode(), QString("day"));
+        QTest::keyClick(window, 'w');
+        QTRY_COMPARE(backend.calendarViewMode(), QString("week"));
+        QTest::keyClick(window, 'a');
+        QTRY_COMPARE(backend.calendarViewMode(), QString("agenda"));
+        QTest::keyClick(window, 'm');
+        QTRY_COMPARE(backend.calendarViewMode(), QString("month"));
+
+        const QString anchorBeforeStep = backend.calendarAnchorDate();
+        backend.calendarStepPeriod(1);
+        QVERIFY(backend.calendarAnchorDate() != anchorBeforeStep);
+        backend.calendarStepPeriod(-1);
+        QCOMPARE(backend.calendarAnchorDate(), anchorBeforeStep);
+
+        const QString todayIso = QDate::currentDate().toString("yyyy-MM-dd");
+        QTest::keyClick(window, 't');
+        QTRY_COMPARE(backend.calendarAnchorDate(), todayIso);
+
+        QTest::keyClick(window, 'n');
+        QTRY_VERIFY(backend.eventEditorOpen());
+        QCOMPARE(backend.editingEvent().value("startTime").toString(), QString("10:00"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!backend.eventEditorOpen());
+
+        backend.openNewEvent(todayIso, "14:00");
+        QVERIFY(backend.eventEditorOpen());
+        auto *eventDialog = window->findChild<QObject *>("eventEditorDialog");
+        QVERIFY(eventDialog);
+        QTRY_VERIFY(eventDialog->property("opened").toBool());
+
+        QVariantMap evFields = backend.editingEvent();
+        evFields.insert("title", QString("QML Phase 2 Verification"));
+        evFields.insert("location", QString("Room 42"));
+        evFields.insert("description", QString("Created during QML end-to-end test"));
+        evFields.insert("startDate", todayIso);
+        evFields.insert("startTime", QString("14:00"));
+        evFields.insert("endDate", todayIso);
+        evFields.insert("endTime", QString("15:00"));
+        evFields.insert("allDay", false);
+        evFields.insert("reminderMinutes", 15);
+        backend.saveEditingEvent(evFields);
+
+        QVERIFY(!backend.eventEditorOpen());
+        QTRY_VERIFY(!eventDialog->property("visible").toBool());
+
+        auto *occModel = qobject_cast<QAbstractItemModel *>(backend.calendarOccurrencesModel());
+        QVERIFY(occModel);
+        bool foundSavedEvent = false;
+        for (int i = 0; i < occModel->rowCount(); ++i) {
+            const QModelIndex idx = occModel->index(i, 0);
+            if (occModel->data(idx, CalendarOccurrencesModel::TitleRole).toString() == QString("QML Phase 2 Verification")) {
+                QCOMPARE(occModel->data(idx, CalendarOccurrencesModel::LocationRole).toString(), QString("Room 42"));
+                QCOMPARE(occModel->data(idx, CalendarOccurrencesModel::DateIsoRole).toString(), todayIso);
+                QCOMPARE(occModel->data(idx, CalendarOccurrencesModel::StartTimeTextRole).toString(), QString("14:00"));
+                QCOMPARE(occModel->data(idx, CalendarOccurrencesModel::EndTimeTextRole).toString(), QString("15:00"));
+                foundSavedEvent = true;
+                break;
+            }
+        }
+        QVERIFY(foundSavedEvent);
+
+        // 3. Contacts module, search, new contact + saveContact, searchCorrespondents, and shortcuts
+        backend.setActiveModule(2);
+        QCOMPARE(backend.activeModule(), 2);
+        QTRY_VERIFY([&]() {
+            QQuickItem *contactsView = findQuickItem(window->contentItem(), "contactsView");
+            return contactsView && contactsView->isVisible();
+        }());
+
+        auto *contactsModel = qobject_cast<QAbstractItemModel *>(backend.contactsModel());
+        QVERIFY(contactsModel);
+        QCOMPARE(contactsModel->rowCount(), 6);
+
+        backend.setContactsSearchQuery("Soren");
+        QCOMPARE(backend.contactsSearchQuery(), QString("Soren"));
+        QCOMPARE(contactsModel->rowCount(), 1);
+        QCOMPARE(contactsModel->data(contactsModel->index(0, 0), ContactsModel::DisplayNameRole).toString(),
+                 QString("Soren Lindqvist"));
+        backend.setContactsSearchQuery("");
+        QCOMPARE(contactsModel->rowCount(), 6);
+
+        QTest::keyClick(window, 'n');
+        QTRY_VERIFY(backend.contactEditing());
+        QTest::keyClick(window, 'c');
+        QCoreApplication::processEvents();
+        QVERIFY(!backend.composeOpen());
+        backend.cancelContactEdit();
+        QTRY_VERIFY(!backend.contactEditing());
+
+        backend.startNewContact();
+        QVERIFY(backend.contactEditing());
+        QVariantMap contactFields;
+        contactFields.insert("displayName", QString("Freja Nissen"));
+        contactFields.insert("givenName", QString("Freja"));
+        contactFields.insert("familyName", QString("Nissen"));
+        contactFields.insert("email", QString("freja.nissen@nordic.example"));
+        contactFields.insert("phone", QString("+45 20 11 22 33"));
+        contactFields.insert("organization", QString("Nordic Lab"));
+        contactFields.insert("title", QString("QA Architect"));
+        backend.saveContact(contactFields);
+
+        QVERIFY(!backend.contactEditing());
+        QCOMPARE(contactsModel->rowCount(), 7);
+        QCOMPARE(backend.selectedContact().value("displayName").toString(), QString("Freja Nissen"));
+        QCOMPARE(backend.selectedContact().value("email").toString(), QString("freja.nissen@nordic.example"));
+
+        backend.searchCorrespondents("freja.nissen@nordic.example");
+        auto *corrModel = qobject_cast<QAbstractItemModel *>(backend.correspondentModel());
+        QVERIFY(corrModel);
+        QCOMPARE(corrModel->rowCount(), 1);
+        QCOMPARE(corrModel->data(corrModel->index(0, 0), CorrespondentModel::NameRole).toString(),
+                 QString("Freja Nissen"));
+        QCOMPARE(corrModel->data(corrModel->index(0, 0), CorrespondentModel::EmailRole).toString(),
+                 QString("freja.nissen@nordic.example"));
+
+        // Ctrl+1 / Ctrl+2 / Ctrl+3 module switcher shortcuts
+        QTest::keyClick(window, Qt::Key_1, Qt::ControlModifier);
+        QTRY_COMPARE(backend.activeModule(), 0);
+        QTest::keyClick(window, Qt::Key_2, Qt::ControlModifier);
+        QTRY_COMPARE(backend.activeModule(), 1);
+        QTest::keyClick(window, Qt::Key_3, Qt::ControlModifier);
+        QTRY_COMPARE(backend.activeModule(), 2);
+
+        // 4. Persisted Phase 2 settings toggles
+        QVERIFY(backend.keepInTray());
+        QVERIFY(backend.eventRemindersEnabled());
+        QSignalSpy settingsSpy(&backend, &Backend::settingsChanged);
+
+        backend.setKeepInTray(false);
+        QVERIFY(!backend.keepInTray());
+        QCOMPARE(db.setting("keep_in_tray"), QString("0"));
+        backend.setKeepInTray(true);
+        QVERIFY(backend.keepInTray());
+        QCOMPARE(db.setting("keep_in_tray"), QString("1"));
+
+        backend.setEventRemindersEnabled(false);
+        QVERIFY(!backend.eventRemindersEnabled());
+        QCOMPARE(db.setting("event_reminders_enabled"), QString("0"));
+        backend.setEventRemindersEnabled(true);
+        QVERIFY(backend.eventRemindersEnabled());
+        QCOMPARE(db.setting("event_reminders_enabled"), QString("1"));
+        QCOMPARE(settingsSpy.count(), 4);
+
+        QCoreApplication::processEvents();
+        QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.join('\n')));
+        QVERIFY2(s_qtWarnings.isEmpty(), qPrintable(s_qtWarnings.join('\n')));
+    }
 };
 
 QTEST_MAIN(MailienTests)

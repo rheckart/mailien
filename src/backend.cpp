@@ -1177,6 +1177,7 @@ void Backend::startGoogleOAuthSignIn(const QString &clientId, const QString &cli
                     .toJson(QJsonDocument::Compact));
             m_secrets->storeSecret(acc.id, "gmail_oauth_client", clientJson);
             m_secrets->storeSecret(acc.id, "gmail_refresh_token", res.refreshToken);
+            m_secrets->storeSecret(acc.id, "gmail_access_token", res.accessToken);
 
             m_db->upsertAccount(acc);
             if (m_bannerAccountId == acc.id)
@@ -1233,14 +1234,10 @@ void Backend::reconnectGmailAccount(const QString &accountId) {
         setSettingsOpen(true);
         return;
     }
-    bool includeCalContacts = false;
+    bool includeCalContacts = true;
     if (!acc.extraJson.isEmpty()) {
         const QJsonObject extra = QJsonDocument::fromJson(acc.extraJson.toUtf8()).object();
-        includeCalContacts = extra.value(QStringLiteral("calendarContacts")).toBool(false);
-    }
-    if (!includeCalContacts) {
-        if (!m_db->calendars(accountId).isEmpty() || !m_db->addressBooks(accountId).isEmpty())
-            includeCalContacts = true;
+        includeCalContacts = extra.value(QStringLiteral("calendarContacts")).toBool(true);
     }
     startGoogleOAuthSignIn(id, secret, includeCalContacts);
 }

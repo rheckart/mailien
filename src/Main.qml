@@ -27,6 +27,7 @@ ApplicationWindow {
                                    || backend.composeOpen
                                    || backend.settingsOpen
                                    || Boolean(backend.eventEditorOpen)
+                                   || (backend.activeModule === 2 && Boolean(backend.contactEditing))
                                    || labelPicker.opened
                                    || help.opened
 
@@ -67,7 +68,21 @@ ApplicationWindow {
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: { win.forceQuitRequested = true; Qt.quit() } }
 
+    // Calendar shortcuts (disabled while typing or inside modals)
+    Shortcut { sequence: "m"; enabled: !win.typing && backend.activeModule === 1; onActivated: backend.setCalendarViewMode("month") }
+    Shortcut { sequence: "w"; enabled: !win.typing && backend.activeModule === 1; onActivated: backend.setCalendarViewMode("week") }
+    Shortcut { sequence: "d"; enabled: !win.typing && backend.activeModule === 1; onActivated: backend.setCalendarViewMode("day") }
+    Shortcut { sequence: "a"; enabled: !win.typing && backend.activeModule === 1; onActivated: backend.setCalendarViewMode("agenda") }
+    Shortcut { sequence: "t"; enabled: !win.typing && backend.activeModule === 1; onActivated: backend.calendarGoToday() }
+    Shortcut { sequence: "n"; enabled: !win.typing && backend.activeModule === 1; onActivated: backend.openNewEvent(backend.calendarAnchorDate, "10:00") }
+
+    // Contacts shortcuts (disabled while typing or inside modals)
+    Shortcut { sequence: "n"; enabled: !win.typing && backend.activeModule === 2; onActivated: backend.startNewContact() }
+
     // Standard desktop shortcuts
+    Shortcut { sequence: "Ctrl+1"; onActivated: backend.setActiveModule(0) }
+    Shortcut { sequence: "Ctrl+2"; onActivated: backend.setActiveModule(1) }
+    Shortcut { sequence: "Ctrl+3"; onActivated: backend.setActiveModule(2) }
     Shortcut { sequence: "Ctrl+N"; onActivated: backend.openNewCompose() }
     Shortcut { sequence: "Ctrl+R"; enabled: !backend.composeOpen; onActivated: backend.openReply(false) }
     Shortcut { sequence: "Ctrl+Shift+R"; enabled: !backend.composeOpen; onActivated: backend.openReply(true) }

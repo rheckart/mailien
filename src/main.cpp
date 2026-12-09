@@ -77,7 +77,7 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
-    if (startInBackground && !demoMode && !offscreen)
+    if (startInBackground && !demoMode && !offscreen && backend.keepInTray() && backend.trayAvailable())
         engine.setInitialProperties({{QStringLiteral("visible"), false}});
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
