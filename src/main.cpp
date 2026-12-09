@@ -9,6 +9,7 @@
 #include <QQuickWindow>
 #include <QTimer>
 #include <QUrl>
+#include <QVariantMap>
 #include <QtWebEngineQuick>
 
 #include "backend.h"
@@ -18,11 +19,14 @@
 
 int main(int argc, char *argv[]) {
     bool demoMode = false;
+    bool startInBackground = false;
     QString launchArg;
     for (int i = 1; i < argc; ++i) {
         const QString arg = QString::fromLocal8Bit(argv[i]);
         if (arg == "--demo")
             demoMode = true;
+        else if (arg == "--background")
+            startInBackground = true;
         else if (arg.startsWith("mailto:", Qt::CaseInsensitive))
             launchArg = arg;
     }
@@ -39,7 +43,10 @@ int main(int argc, char *argv[]) {
     app.setWindowIcon(QIcon::fromTheme("mailien", QIcon(":/mailien.svg")));
 
     if (!demoMode && !offscreen) {
-        if (DesktopIntegration::sendToRunningInstance(launchArg.isEmpty() ? QString("--show") : launchArg))
+        const QString forwardArg = !launchArg.isEmpty()
+                                       ? launchArg
+                                       : (startInBackground ? QStringLiteral("--background") : QStringLiteral("--show"));
+        if (DesktopIntegration::sendToRunningInstance(forwardArg))
             return 0;
     }
 
@@ -50,6 +57,14 @@ int main(int argc, char *argv[]) {
 
     Theme theme;
     Backend backend(&theme, nullptr, nullptr, nullptr, demoMode, !offscreen);
+
+    auto updateQuitPolicy = [&]() {
+        const bool quitWhenClosed = offscreen || demoMode || !backend.keepInTray() || !backend.trayAvailable();
+        QGuiApplication::setQuitOnLastWindowClosed(quitWhenClosed);
+    };
+    updateQuitPolicy();
+    QObject::connect(&backend, &Backend::settingsChanged, &app, updateQuitPolicy);
+    QObject::connect(&backend, &Backend::trayAvailableChanged, &app, updateQuitPolicy);
 
     DesktopIntegration desktop;
     if (!demoMode && !offscreen) {
@@ -62,6 +77,8 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
+    if (startInBackground && !demoMode && !offscreen)
+        engine.setInitialProperties({{QStringLiteral("visible"), false}});
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
@@ -71,11 +88,17 @@ int main(int argc, char *argv[]) {
 
     if (!demoMode && !offscreen) {
         if (auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
-            QObject::connect(&desktop, &DesktopIntegration::launchRequested, win, [win](const QString &) {
+            auto bringToFront = [win]() {
                 win->show();
                 win->raise();
                 win->requestActivate();
-            });
+            };
+            QObject::connect(&desktop, &DesktopIntegration::launchRequested, win,
+                             [bringToFront](const QString &arg) {
+                                 if (arg != QLatin1String("--background"))
+                                     bringToFront();
+                             });
+            QObject::connect(&backend, &Backend::showWindowRequested, win, bringToFront);
             QObject::connect(win, &QWindow::activeChanged, &backend, [win, &backend] {
                 backend.setWindowActive(win->isActive());
             });

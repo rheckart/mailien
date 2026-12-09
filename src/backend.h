@@ -5,6 +5,7 @@
 #include "filepicker.h"
 #include "gmail_oauth.h"
 #include "mail_models.h"
+#include "phase2_manager.h"
 #include "secret_store.h"
 #include "sync_engine.h"
 #include "theme.h"
@@ -28,6 +29,10 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *identitiesModel READ identitiesModel CONSTANT)
     Q_PROPERTY(QObject *composeAttachmentsModel READ composeAttachmentsModel CONSTANT)
     Q_PROPERTY(QObject *correspondentModel READ correspondentModel CONSTANT)
+    Q_PROPERTY(QObject *calendarsModel READ calendarsModel CONSTANT)
+    Q_PROPERTY(QObject *calendarOccurrencesModel READ calendarOccurrencesModel CONSTANT)
+    Q_PROPERTY(QObject *addressBooksModel READ addressBooksModel CONSTANT)
+    Q_PROPERTY(QObject *contactsModel READ contactsModel CONSTANT)
 
     // Navigation & Selection
     Q_PROPERTY(int activeModule READ activeModule WRITE setActiveModule NOTIFY activeModuleChanged)
@@ -78,6 +83,9 @@ class Backend : public QObject {
     Q_PROPERTY(bool defaultMailClient READ defaultMailClient NOTIFY settingsChanged)
     Q_PROPERTY(bool notificationsEnabled READ notificationsEnabled NOTIFY settingsChanged)
     Q_PROPERTY(QString remoteImagesDefault READ remoteImagesDefault NOTIFY settingsChanged)
+    Q_PROPERTY(bool keepInTray READ keepInTray NOTIFY settingsChanged)
+    Q_PROPERTY(bool trayAvailable READ trayAvailable NOTIFY trayAvailableChanged)
+    Q_PROPERTY(bool eventRemindersEnabled READ eventRemindersEnabled NOTIFY settingsChanged)
     Q_PROPERTY(bool oauthBusy READ oauthBusy NOTIFY oauthChanged)
     Q_PROPERTY(QString oauthStatusText READ oauthStatusText NOTIFY oauthChanged)
     Q_PROPERTY(QString oauthAuthUrl READ oauthAuthUrl NOTIFY oauthChanged)
@@ -86,6 +94,20 @@ class Backend : public QObject {
     Q_PROPERTY(bool accountTestBusy READ accountTestBusy NOTIFY accountTestChanged)
     Q_PROPERTY(QString accountTestResult READ accountTestResult NOTIFY accountTestChanged)
     Q_PROPERTY(bool accountTestOk READ accountTestOk NOTIFY accountTestChanged)
+
+    // Calendar & Contacts
+    Q_PROPERTY(QString calendarViewMode READ calendarViewMode WRITE setCalendarViewMode NOTIFY calendarViewChanged)
+    Q_PROPERTY(QString calendarAnchorDate READ calendarAnchorDate WRITE setCalendarAnchorDate NOTIFY calendarViewChanged)
+    Q_PROPERTY(QString calendarHeaderTitle READ calendarHeaderTitle NOTIFY calendarViewChanged)
+    Q_PROPERTY(bool calendarSyncing READ calendarSyncing NOTIFY calendarSyncChanged)
+    Q_PROPERTY(bool eventEditorOpen READ eventEditorOpen NOTIFY eventEditorChanged)
+    Q_PROPERTY(QVariantMap editingEvent READ editingEvent NOTIFY eventEditorChanged)
+    Q_PROPERTY(QString selectedAddressBookId READ selectedAddressBookId NOTIFY contactsChanged)
+    Q_PROPERTY(QString contactsSearchQuery READ contactsSearchQuery WRITE setContactsSearchQuery NOTIFY contactsChanged)
+    Q_PROPERTY(QString selectedContactId READ selectedContactId NOTIFY contactsChanged)
+    Q_PROPERTY(QVariantMap selectedContact READ selectedContact NOTIFY contactsChanged)
+    Q_PROPERTY(bool contactEditing READ contactEditing NOTIFY contactsChanged)
+    Q_PROPERTY(bool contactsSyncing READ contactsSyncing NOTIFY contactsSyncChanged)
 
 public:
     Backend(Theme *theme = nullptr, DbStore *db = nullptr, SecretStore *secrets = nullptr,
@@ -102,6 +124,10 @@ public:
     QObject *identitiesModel() { return &m_identitiesModel; }
     QObject *composeAttachmentsModel() { return &m_composeAttachmentsModel; }
     QObject *correspondentModel() { return &m_correspondentModel; }
+    QObject *calendarsModel() { return m_phase2->calendarsModel(); }
+    QObject *calendarOccurrencesModel() { return m_phase2->calendarOccurrencesModel(); }
+    QObject *addressBooksModel() { return m_phase2->addressBooksModel(); }
+    QObject *contactsModel() { return m_phase2->contactsModel(); }
 
     int activeModule() const { return m_activeModule; }
     Q_INVOKABLE void setActiveModule(int m);
@@ -158,6 +184,9 @@ public:
     bool defaultMailClient() const { return m_defaultMailClient; }
     bool notificationsEnabled() const { return m_notificationsEnabled; }
     QString remoteImagesDefault() const { return m_remoteImagesDefault; }
+    bool keepInTray() const { return m_phase2->keepInTray(); }
+    bool trayAvailable() const { return m_phase2->trayAvailable(); }
+    bool eventRemindersEnabled() const { return m_phase2->eventRemindersEnabled(); }
     bool oauthBusy() const { return m_oauthBusy; }
     QString oauthStatusText() const { return m_oauthStatusText; }
     QString oauthAuthUrl() const { return m_oauthAuthUrl; }
@@ -166,6 +195,19 @@ public:
     bool accountTestBusy() const { return m_accountTestBusy; }
     QString accountTestResult() const { return m_accountTestResult; }
     bool accountTestOk() const { return m_accountTestOk; }
+
+    QString calendarViewMode() const { return m_phase2->calendarViewMode(); }
+    QString calendarAnchorDate() const { return m_phase2->calendarAnchorDate(); }
+    QString calendarHeaderTitle() const { return m_phase2->calendarHeaderTitle(); }
+    bool calendarSyncing() const { return m_phase2->calendarSyncing(); }
+    bool eventEditorOpen() const { return m_phase2->eventEditorOpen(); }
+    QVariantMap editingEvent() const { return m_phase2->editingEvent(); }
+    QString selectedAddressBookId() const { return m_phase2->selectedAddressBookId(); }
+    QString contactsSearchQuery() const { return m_phase2->contactsSearchQuery(); }
+    QString selectedContactId() const { return m_phase2->selectedContactId(); }
+    QVariantMap selectedContact() const { return m_phase2->selectedContact(); }
+    bool contactEditing() const { return m_phase2->contactEditing(); }
+    bool contactsSyncing() const { return m_phase2->contactsSyncing(); }
 
     // Mail navigation & actions
     Q_INVOKABLE void selectScope(const QString &scope);
@@ -207,6 +249,7 @@ public:
     Q_INVOKABLE void addFastmailAccount(const QString &displayName, const QString &email,
                                         const QString &jmapToken, const QString &appPassword,
                                         const QString &serverUrl);
+    Q_INVOKABLE void updateFastmailAppPassword(const QString &accountId, const QString &appPassword);
     Q_INVOKABLE void addGmailImapAccount(const QString &displayName, const QString &email,
                                          const QString &appPassword);
     Q_INVOKABLE void importGoogleOAuthJson();
@@ -220,12 +263,39 @@ public:
     Q_INVOKABLE void setThemeMode(const QString &mode);
     Q_INVOKABLE void setRemoteImagesDefault(const QString &mode);
     Q_INVOKABLE void setNotificationsEnabled(bool enabled);
+    Q_INVOKABLE void setKeepInTray(bool enabled);
+    Q_INVOKABLE void setEventRemindersEnabled(bool enabled);
     Q_INVOKABLE void setDefaultMailClient(bool enabled);
     Q_INVOKABLE void syncNow();
     Q_INVOKABLE void retryFailedMutations();
     Q_INVOKABLE void dismissBanner();
     Q_INVOKABLE void setWindowActive(bool active);
     Q_INVOKABLE void handleLaunchArg(const QString &arg);
+
+    // Invites, Calendar & Contacts
+    Q_INVOKABLE void rsvpMessageInvite(const QString &messageId, const QString &partStat);
+    Q_INVOKABLE void openInviteInCalendar(const QString &messageId);
+    Q_INVOKABLE void setCalendarViewMode(const QString &mode);
+    Q_INVOKABLE void setCalendarAnchorDate(const QString &isoDate);
+    Q_INVOKABLE void calendarStepPeriod(int delta);
+    Q_INVOKABLE void calendarGoToday();
+    Q_INVOKABLE void toggleCalendarVisible(const QString &calendarId);
+    Q_INVOKABLE void syncCalendarsNow();
+    Q_INVOKABLE void openNewEvent(const QString &isoDate = {}, const QString &startTime = {});
+    Q_INVOKABLE void openEditEvent(const QString &eventId);
+    Q_INVOKABLE void closeEventEditor();
+    Q_INVOKABLE void saveEditingEvent(const QVariantMap &fields);
+    Q_INVOKABLE void deleteEditingEvent();
+    Q_INVOKABLE void selectAddressBook(const QString &bookId);
+    Q_INVOKABLE void setContactsSearchQuery(const QString &query);
+    Q_INVOKABLE void selectContact(const QString &contactId);
+    Q_INVOKABLE void startNewContact();
+    Q_INVOKABLE void startEditSelectedContact();
+    Q_INVOKABLE void cancelContactEdit();
+    Q_INVOKABLE void saveContact(const QVariantMap &fields);
+    Q_INVOKABLE void deleteSelectedContact();
+    Q_INVOKABLE void composeToEmail(const QString &email, const QString &name = {});
+    Q_INVOKABLE void syncContactsNow();
 
     SyncEngine *syncEngine() const { return m_syncEngine; }
     DbStore *db() const { return m_db; }
@@ -241,6 +311,14 @@ signals:
     void remoteImagesChanged();
     void composeChanged();
     void settingsChanged();
+    void trayAvailableChanged();
+    void showWindowRequested();
+    void quitRequested();
+    void calendarViewChanged();
+    void calendarSyncChanged();
+    void eventEditorChanged();
+    void contactsChanged();
+    void contactsSyncChanged();
     void oauthChanged();
     void accountTestChanged();
 
@@ -264,6 +342,7 @@ private:
     FilePicker *m_filePicker = nullptr;
     bool m_ownsPicker = false;
     SyncEngine *m_syncEngine = nullptr;
+    Phase2Manager *m_phase2 = nullptr;
     GmailOAuth m_oauth;
     MailUrlInterceptor *m_interceptor = nullptr;
     QQuickWebEngineProfile *m_webProfile = nullptr;
@@ -289,6 +368,7 @@ private:
     ThreadRecord m_selectedThread;
     QSet<QString> m_allowedRemoteThreads;
     QSet<QString> m_inlineFetchAttempted;
+    QSet<QString> m_inviteFetchAttempted;
 
     QString m_bannerError;
     QString m_bannerAccountId;

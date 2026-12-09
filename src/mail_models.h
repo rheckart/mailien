@@ -85,6 +85,22 @@ private:
     QList<ThreadRecord> m_threads;
 };
 
+class DbStore;
+
+struct MessageInviteSummary {
+    bool hasInvite = false;
+    QString title;
+    QString timeText;
+    QString organizer;
+    QString rsvpStatus;
+
+    bool operator==(const MessageInviteSummary &o) const {
+        return hasInvite == o.hasInvite && title == o.title && timeText == o.timeText
+               && organizer == o.organizer && rsvpStatus == o.rsvpStatus;
+    }
+    bool operator!=(const MessageInviteSummary &o) const { return !(*this == o); }
+};
+
 class ThreadMessagesModel : public QAbstractListModel {
     Q_OBJECT
 public:
@@ -104,6 +120,11 @@ public:
         HasRemoteImagesRole,
         ExpandedRole,
         AttachmentsRole,
+        HasInviteRole,
+        InviteTitleRole,
+        InviteTimeTextRole,
+        InviteOrganizerRole,
+        InviteRsvpStatusRole,
     };
     explicit ThreadMessagesModel(QObject *parent = nullptr) : QAbstractListModel(parent) {}
 
@@ -111,14 +132,20 @@ public:
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
+    void setDbStore(DbStore *db) { m_db = db; }
     void setMessages(const QList<MessageRecord> &messages, const QString &fgHex,
                      const QString &bgHex, const QString &accentHex, const QString &mutedHex,
                      int fontSizePx);
+    void refreshInvites();
     void toggleExpanded(int row);
     void setAllExpanded(bool expanded);
 
 private:
+    MessageInviteSummary resolveInvite(const MessageRecord &m) const;
+
+    DbStore *m_db = nullptr;
     QList<MessageRecord> m_messages;
+    QList<MessageInviteSummary> m_invites;
     QSet<QString> m_expandedIds;
     QString m_fgHex = "#e6e6e9";
     QString m_bgHex = "#0e0e10";

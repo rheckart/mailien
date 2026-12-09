@@ -1,9 +1,14 @@
 #include "mail_models.h"
+#include "db_store.h"
 #include "html_sanitizer.h"
+#include "ical_codec.h"
 
 #include <QDateTime>
+#include <QFile>
 #include <QFileInfo>
 #include <QLocale>
+#include <QStandardPaths>
+#include <QTime>
 #include <QVariantMap>
 
 namespace {
@@ -33,6 +38,45 @@ QString formatAddressList(const QList<EmailAddress> &list) {
     for (const auto &a : list)
         parts << a.formatted();
     return parts.join(", ");
+}
+
+bool isCalendarAttachment(const AttachmentRecord &att) {
+    return att.mimeType.contains("text/calendar", Qt::CaseInsensitive)
+           || att.mimeType.contains("application/ics", Qt::CaseInsensitive)
+           || att.filename.endsWith(".ics", Qt::CaseInsensitive);
+}
+
+QString formatInviteTimeRange(qint64 startMs, qint64 endMs, bool allDay) {
+    if (startMs <= 0)
+        return {};
+    const QDateTime sDt = QDateTime::fromMSecsSinceEpoch(startMs);
+    const QDateTime eDt = QDateTime::fromMSecsSinceEpoch(endMs);
+    if (allDay) {
+        if (endMs > startMs) {
+            const QDate ed = (eDt.time() == QTime(0, 0, 0) && eDt.date() > sDt.date())
+                                 ? eDt.date().addDays(-1)
+                                 : eDt.date();
+            if (ed > sDt.date())
+                return sDt.toString("ddd, MMM d") + QStringLiteral(" \u2013 ") + ed.toString("ddd, MMM d, yyyy");
+        }
+        return sDt.toString("ddd, MMM d, yyyy");
+    }
+    if (endMs > startMs && sDt.date() == eDt.date())
+        return sDt.toString("ddd, MMM d, yyyy  HH:mm") + QStringLiteral(" \u2013 ") + eDt.toString("HH:mm");
+    if (endMs > startMs)
+        return sDt.toString("ddd, MMM d, HH:mm") + QStringLiteral(" \u2013 ") + eDt.toString("ddd, MMM d, yyyy HH:mm");
+    return sDt.toString("ddd, MMM d, yyyy  HH:mm");
+}
+
+QString findSelfPartStat(const QList<EventAttendee> &attendees, const QString &selfEmail) {
+    const QString target = selfEmail.trimmed();
+    if (target.isEmpty())
+        return {};
+    for (const auto &att : attendees) {
+        if (att.email.trimmed().compare(target, Qt::CaseInsensitive) == 0)
+            return att.partStat.trimmed().toUpper();
+    }
+    return {};
 }
 
 } // namespace
@@ -215,6 +259,16 @@ QVariant ThreadMessagesModel::data(const QModelIndex &index, int role) const {
         }
         return out;
     }
+    case HasInviteRole:
+        return (index.row() < m_invites.size()) ? m_invites.at(index.row()).hasInvite : false;
+    case InviteTitleRole:
+        return (index.row() < m_invites.size()) ? m_invites.at(index.row()).title : QString();
+    case InviteTimeTextRole:
+        return (index.row() < m_invites.size()) ? m_invites.at(index.row()).timeText : QString();
+    case InviteOrganizerRole:
+        return (index.row() < m_invites.size()) ? m_invites.at(index.row()).organizer : QString();
+    case InviteRsvpStatusRole:
+        return (index.row() < m_invites.size()) ? m_invites.at(index.row()).rsvpStatus : QString();
     default: return {};
     }
 }
@@ -236,7 +290,100 @@ QHash<int, QByteArray> ThreadMessagesModel::roleNames() const {
         {HasRemoteImagesRole, "hasRemoteImages"},
         {ExpandedRole, "expanded"},
         {AttachmentsRole, "attachments"},
+        {HasInviteRole, "hasInvite"},
+        {InviteTitleRole, "inviteTitle"},
+        {InviteTimeTextRole, "inviteTimeText"},
+        {InviteOrganizerRole, "inviteOrganizer"},
+        {InviteRsvpStatusRole, "inviteRsvpStatus"},
     };
+}
+
+MessageInviteSummary ThreadMessagesModel::resolveInvite(const MessageRecord &m) const {
+    MessageInviteSummary out;
+    CalendarInviteInfo inviteInfo;
+    CalendarEventRecord parsedEv;
+    QString candidateUid;
+
+    for (const auto &att : m.attachments) {
+        if (!isCalendarAttachment(att))
+            continue;
+        if (candidateUid.isEmpty() && !att.contentId.trimmed().isEmpty())
+            candidateUid = att.contentId.trimmed();
+        QString cachePath = att.localCachePath;
+        if (cachePath.isEmpty()) {
+            QString safeId = att.id;
+            safeId.replace('/', '_');
+            cachePath = QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
+                        + "/invites/" + safeId + ".ics";
+        }
+        if (!cachePath.isEmpty()) {
+            QFile f(cachePath);
+            if (f.open(QIODevice::ReadOnly)) {
+                const QByteArray bytes = f.readAll();
+                const CalendarInviteInfo info = IcalCodec::parseInvite(bytes);
+                if (info.valid) {
+                    inviteInfo = info;
+                    parsedEv = IcalCodec::parseEvent(bytes);
+                    if (!inviteInfo.uid.trimmed().isEmpty())
+                        candidateUid = inviteInfo.uid.trimmed();
+                    break;
+                }
+            }
+        }
+    }
+
+    if (!inviteInfo.valid
+        && m.bodyText.contains("BEGIN:VCALENDAR", Qt::CaseInsensitive)
+        && m.bodyText.contains("BEGIN:VEVENT", Qt::CaseInsensitive)) {
+        const QByteArray bytes = m.bodyText.toUtf8();
+        const CalendarInviteInfo info = IcalCodec::parseInvite(bytes);
+        if (info.valid) {
+            inviteInfo = info;
+            parsedEv = IcalCodec::parseEvent(bytes);
+            if (!inviteInfo.uid.trimmed().isEmpty())
+                candidateUid = inviteInfo.uid.trimmed();
+        }
+    }
+
+    CalendarEventRecord dbEv;
+    if (m_db && !candidateUid.isEmpty())
+        dbEv = m_db->calendarEventByUid(candidateUid);
+
+    if (!inviteInfo.valid && dbEv.id.isEmpty())
+        return out;
+
+    out.hasInvite = true;
+    const QString selfEmail = m_db ? m_db->account(m.accountId).email : QString();
+
+    if (inviteInfo.valid) {
+        out.title = inviteInfo.title;
+        out.timeText = formatInviteTimeRange(inviteInfo.startMs, inviteInfo.endMs, inviteInfo.allDay);
+        const QString orgFormatted = EmailAddress{inviteInfo.organizerName, inviteInfo.organizerEmail}.formatted();
+        out.organizer = orgFormatted.isEmpty() ? EmailAddress{m.fromName, m.fromEmail}.formatted() : orgFormatted;
+        out.rsvpStatus = findSelfPartStat(parsedEv.attendees, selfEmail);
+    }
+
+    if (!dbEv.id.isEmpty()) {
+        if (!inviteInfo.valid) {
+            out.title = dbEv.title;
+            out.timeText = formatInviteTimeRange(dbEv.startMs, dbEv.endMs, dbEv.allDay);
+            const QString orgFormatted = EmailAddress{dbEv.organizerName, dbEv.organizerEmail}.formatted();
+            out.organizer = orgFormatted.isEmpty() ? EmailAddress{m.fromName, m.fromEmail}.formatted() : orgFormatted;
+        }
+        const QString dbStatus = dbEv.rsvpStatus.trimmed().toUpper();
+        if (!dbStatus.isEmpty()) {
+            out.rsvpStatus = dbStatus;
+        } else {
+            const QString attStatus = findSelfPartStat(dbEv.attendees, selfEmail);
+            if (!attStatus.isEmpty())
+                out.rsvpStatus = attStatus;
+        }
+    }
+
+    if (out.rsvpStatus.isEmpty() && inviteInfo.method == "REQUEST")
+        out.rsvpStatus = QStringLiteral("NEEDS-ACTION");
+
+    return out;
 }
 
 void ThreadMessagesModel::setMessages(const QList<MessageRecord> &messages, const QString &fgHex,
@@ -244,6 +391,10 @@ void ThreadMessagesModel::setMessages(const QList<MessageRecord> &messages, cons
                                       int fontSizePx) {
     beginResetModel();
     m_messages = messages;
+    m_invites.clear();
+    m_invites.reserve(m_messages.size());
+    for (const auto &m : m_messages)
+        m_invites.append(resolveInvite(m));
     m_fgHex = fgHex;
     m_bgHex = bgHex;
     m_accentHex = accentHex;
@@ -258,6 +409,20 @@ void ThreadMessagesModel::setMessages(const QList<MessageRecord> &messages, cons
         m_expandedIds.insert(m_messages.last().id);
     }
     endResetModel();
+}
+
+void ThreadMessagesModel::refreshInvites() {
+    for (int i = 0; i < m_messages.size(); ++i) {
+        const MessageInviteSummary next = resolveInvite(m_messages.at(i));
+        if (i >= m_invites.size()) {
+            m_invites.append(next);
+        } else if (m_invites.at(i) != next) {
+            m_invites[i] = next;
+            const QModelIndex idx = index(i);
+            emit dataChanged(idx, idx, {HasInviteRole, InviteTitleRole, InviteTimeTextRole,
+                                        InviteOrganizerRole, InviteRsvpStatusRole});
+        }
+    }
 }
 
 void ThreadMessagesModel::toggleExpanded(int row) {

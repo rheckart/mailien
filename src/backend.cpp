@@ -90,6 +90,7 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
 
     if (m_demoMode)
         DemoSeed::seed(m_db);
+    m_threadMessagesModel.setDbStore(m_db);
 
     if (m_db) {
         if (m_theme) {
@@ -103,6 +104,29 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
 
     m_syncEngine = new SyncEngine(m_db, m_secrets, this);
     m_syncEngine->setNotificationsEnabled(m_notificationsEnabled);
+
+    m_phase2 = new Phase2Manager(m_db, m_secrets, m_syncEngine, m_demoMode, this);
+    connect(m_phase2, &Phase2Manager::calendarViewChanged, this, &Backend::calendarViewChanged);
+    connect(m_phase2, &Phase2Manager::calendarSyncChanged, this, &Backend::calendarSyncChanged);
+    connect(m_phase2, &Phase2Manager::eventEditorChanged, this, &Backend::eventEditorChanged);
+    connect(m_phase2, &Phase2Manager::contactsChanged, this, &Backend::contactsChanged);
+    connect(m_phase2, &Phase2Manager::contactsSyncChanged, this, &Backend::contactsSyncChanged);
+    connect(m_phase2, &Phase2Manager::settingsChanged, this, &Backend::settingsChanged);
+    connect(m_phase2, &Phase2Manager::trayAvailableChanged, this, &Backend::trayAvailableChanged);
+    connect(m_phase2, &Phase2Manager::showWindowRequested, this, &Backend::showWindowRequested);
+    connect(m_phase2, &Phase2Manager::quitRequested, this, &Backend::quitRequested);
+    connect(m_phase2, &Phase2Manager::composeRequested, this, [this] { openNewCompose(); });
+    connect(m_phase2, &Phase2Manager::switchModuleRequested, this, [this](int idx) { setActiveModule(idx); });
+    connect(m_phase2, &Phase2Manager::toastRequested, this, [this](const QString &text) { showToast(text); });
+    connect(m_phase2, &Phase2Manager::syncRequested, this, [this] { syncNow(); });
+    connect(m_phase2, &Phase2Manager::inviteUpdated, this, [this] { m_threadMessagesModel.refreshInvites(); });
+    connect(m_phase2, &Phase2Manager::errorBannerRequested, this,
+            [this](const QString &accId, const QString &err, bool needsReauth) {
+                m_bannerAccountId = accId;
+                m_bannerError = err;
+                m_bannerNeedsReauth = needsReauth;
+                emit bannerChanged();
+            });
 
     connect(m_syncEngine, &SyncEngine::syncStateChanged, this, &Backend::syncStatusChanged);
     connect(m_syncEngine, &SyncEngine::outboxChanged, this, &Backend::syncStatusChanged);
@@ -151,14 +175,21 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
     refreshAccountsAndIdentities();
     refreshSidebar();
     refreshThreads();
-    if (!m_demoMode)
+    if (!m_demoMode) {
         m_syncEngine->reloadAccounts();
+        if (m_phase2)
+            m_phase2->reloadAccounts();
+    }
     if (!m_threadListModel.threads().isEmpty())
         selectThread(m_threadListModel.threads().first().id);
 
     if (!m_demoMode) {
         m_syncEngine->flushOutbox();
-        QTimer::singleShot(300, this, [this] { m_syncEngine->syncAll(); });
+        QTimer::singleShot(300, this, [this] {
+            m_syncEngine->syncAll();
+            if (m_phase2)
+                m_phase2->syncAll();
+        });
     }
 }
 
@@ -302,6 +333,8 @@ void Backend::refreshSidebar() {
         }
     }
     m_sidebarModel.setEntries(entries);
+    if (m_phase2)
+        m_phase2->syncTrayUnreadCount();
 }
 
 void Backend::refreshThreads() {
@@ -344,6 +377,29 @@ void Backend::selectThread(const QString &threadId) {
                     if (needsCidFetch)
                         m_inlineFetchAttempted.insert(msg.id);
                     m_syncEngine->fetchMessageBody(msg.id, [this, tid](bool ok, const QString &) {
+                        if (ok && m_selectedThreadId == tid)
+                            refreshSelectedThread();
+                    });
+                }
+                for (const auto &att : msg.attachments) {
+                    const bool isCal = att.mimeType.contains("text/calendar", Qt::CaseInsensitive)
+                                       || att.mimeType.contains("application/ics", Qt::CaseInsensitive)
+                                       || att.filename.endsWith(".ics", Qt::CaseInsensitive);
+                    if (!isCal || m_inviteFetchAttempted.contains(att.id)
+                        || att.sizeBytes > 512 * 1024) {
+                        continue;
+                    }
+                    QString safeId = att.id;
+                    safeId.replace('/', '_');
+                    const QString inviteDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/invites";
+                    const QString destPath = inviteDir + "/" + safeId + ".ics";
+                    const bool alreadyCached = (!att.localCachePath.isEmpty() && QFile::exists(att.localCachePath))
+                                               || QFile::exists(destPath);
+                    if (alreadyCached)
+                        continue;
+                    m_inviteFetchAttempted.insert(att.id);
+                    QDir().mkpath(inviteDir);
+                    m_syncEngine->downloadAttachment(att.id, destPath, [this, tid](bool ok, const QString &) {
                         if (ok && m_selectedThreadId == tid)
                             refreshSelectedThread();
                     });
@@ -946,10 +1002,55 @@ void Backend::addFastmailAccount(const QString &displayName, const QString &emai
         refreshSidebar();
         m_syncEngine->reloadAccounts();
         m_syncEngine->syncAccount(acc.id);
+        if (m_phase2) {
+            m_phase2->reloadAccounts(acc.id);
+            if (!m_demoMode)
+                m_phase2->syncAccount(acc.id);
+        }
         m_accountTestOk = true;
         m_accountTestResult = tr("Connected Fastmail account %1.").arg(acc.email);
         emit accountTestChanged();
     });
+}
+
+void Backend::updateFastmailAppPassword(const QString &accountId, const QString &appPassword) {
+    if (!m_db || !m_secrets || accountId.isEmpty())
+        return;
+    AccountRecord acc = m_db->account(accountId);
+    if (acc.id.isEmpty())
+        return;
+
+    const QString trimmed = appPassword.trimmed();
+    if (trimmed.isEmpty()) {
+        m_secrets->storeSecret(accountId, "fastmail_app_password", QString());
+        acc.hasAppPassword = false;
+        m_db->upsertAccount(acc);
+        refreshAccountsAndIdentities();
+        if (m_phase2)
+            m_phase2->reloadAccounts(accountId);
+        return;
+    }
+
+    QString secErr;
+    if (!m_secrets->storeSecret(accountId, "fastmail_app_password", trimmed, &secErr)) {
+        m_accountTestOk = false;
+        m_accountTestResult = secErr;
+        emit accountTestChanged();
+        return;
+    }
+    if (acc.caldavUrl.isEmpty())
+        acc.caldavUrl = QStringLiteral("https://caldav.fastmail.com");
+    if (acc.carddavUrl.isEmpty())
+        acc.carddavUrl = QStringLiteral("https://carddav.fastmail.com");
+    acc.hasAppPassword = true;
+    m_db->upsertAccount(acc);
+    refreshAccountsAndIdentities();
+    if (m_phase2) {
+        m_phase2->reloadAccounts(accountId);
+        if (!m_demoMode)
+            m_phase2->syncAccount(accountId);
+    }
+    showToast(QStringLiteral("App password updated"));
 }
 
 void Backend::addGmailImapAccount(const QString &displayName, const QString &email,
@@ -1034,7 +1135,8 @@ void Backend::startGoogleOAuthSignIn(const QString &clientId, const QString &cli
 
     m_oauth.startAuthFlow(
         clientId, clientSecret, includeCalendarContacts,
-        [this, clientId = clientId.trimmed(), clientSecret = clientSecret.trimmed()](const GoogleOAuthResult &res) {
+        [this, clientId = clientId.trimmed(), clientSecret = clientSecret.trimmed(),
+         includeCalendarContacts](const GoogleOAuthResult &res) {
             m_oauthBusy = false;
             if (!res.ok) {
                 m_oauthStatusText = res.errorText;
@@ -1064,6 +1166,11 @@ void Backend::startGoogleOAuthSignIn(const QString &clientId, const QString &cli
             acc.oauthClientId = clientId;
             acc.status = "ok";
             acc.lastError.clear();
+            {
+                QJsonObject extra = QJsonDocument::fromJson(acc.extraJson.toUtf8()).object();
+                extra.insert(QStringLiteral("calendarContacts"), includeCalendarContacts);
+                acc.extraJson = QString::fromUtf8(QJsonDocument(extra).toJson(QJsonDocument::Compact));
+            }
 
             const QString clientJson = QString::fromUtf8(
                 QJsonDocument(QJsonObject{{"installed", QJsonObject{{"client_id", clientId}, {"client_secret", clientSecret}}}})
@@ -1079,6 +1186,11 @@ void Backend::startGoogleOAuthSignIn(const QString &clientId, const QString &cli
             m_syncEngine->reloadAccounts();
             m_syncEngine->syncAccount(acc.id);
             m_syncEngine->flushOutbox(acc.id);
+            if (m_phase2) {
+                m_phase2->reloadAccounts(acc.id);
+                if (!m_demoMode)
+                    m_phase2->syncAccount(acc.id);
+            }
 
             m_oauthStatusText = tr("Signed in to %1.").arg(acc.email);
             emit oauthChanged();
@@ -1121,7 +1233,16 @@ void Backend::reconnectGmailAccount(const QString &accountId) {
         setSettingsOpen(true);
         return;
     }
-    startGoogleOAuthSignIn(id, secret, false);
+    bool includeCalContacts = false;
+    if (!acc.extraJson.isEmpty()) {
+        const QJsonObject extra = QJsonDocument::fromJson(acc.extraJson.toUtf8()).object();
+        includeCalContacts = extra.value(QStringLiteral("calendarContacts")).toBool(false);
+    }
+    if (!includeCalContacts) {
+        if (!m_db->calendars(accountId).isEmpty() || !m_db->addressBooks(accountId).isEmpty())
+            includeCalContacts = true;
+    }
+    startGoogleOAuthSignIn(id, secret, includeCalContacts);
 }
 
 void Backend::removeAccount(const QString &accountId) {
@@ -1130,6 +1251,8 @@ void Backend::removeAccount(const QString &accountId) {
     m_secrets->deleteAllForAccount(accountId);
     m_db->removeAccount(accountId);
     m_syncEngine->reloadAccounts();
+    if (m_phase2)
+        m_phase2->reloadAccounts();
     refreshAccountsAndIdentities();
     refreshSidebar();
     refreshThreads();
@@ -1185,10 +1308,13 @@ void Backend::setDefaultMailClient(bool enabled) {
 }
 
 void Backend::syncNow() {
-    if (!m_demoMode)
+    if (!m_demoMode) {
         m_syncEngine->syncAll();
-    else
+        if (m_phase2)
+            m_phase2->syncAll();
+    } else {
         showToast(tr("Demo accounts up to date"));
+    }
 }
 
 void Backend::retryFailedMutations() {
@@ -1211,6 +1337,8 @@ void Backend::setWindowActive(bool active) {
 void Backend::handleLaunchArg(const QString &arg) {
     if (arg.startsWith("mailto:", Qt::CaseInsensitive))
         openMailto(arg);
+    if (arg != QLatin1String("--background"))
+        emit showWindowRequested();
 }
 
 QString Backend::syncStatusText() const {
@@ -1230,4 +1358,136 @@ void Backend::showToast(const QString &text) {
     m_toastText = text;
     emit toastChanged();
     m_toastTimer.start();
+}
+
+void Backend::setKeepInTray(bool enabled) {
+    if (m_phase2)
+        m_phase2->setKeepInTray(enabled);
+}
+
+void Backend::setEventRemindersEnabled(bool enabled) {
+    if (m_phase2)
+        m_phase2->setEventRemindersEnabled(enabled);
+}
+
+void Backend::rsvpMessageInvite(const QString &messageId, const QString &partStat) {
+    if (m_phase2)
+        m_phase2->rsvpMessageInvite(messageId, partStat);
+}
+
+void Backend::openInviteInCalendar(const QString &messageId) {
+    if (m_phase2)
+        m_phase2->openInviteInCalendar(messageId);
+}
+
+void Backend::setCalendarViewMode(const QString &mode) {
+    if (m_phase2)
+        m_phase2->setCalendarViewMode(mode);
+}
+
+void Backend::setCalendarAnchorDate(const QString &isoDate) {
+    if (m_phase2)
+        m_phase2->setCalendarAnchorDate(isoDate);
+}
+
+void Backend::calendarStepPeriod(int delta) {
+    if (m_phase2)
+        m_phase2->calendarStepPeriod(delta);
+}
+
+void Backend::calendarGoToday() {
+    if (m_phase2)
+        m_phase2->calendarGoToday();
+}
+
+void Backend::toggleCalendarVisible(const QString &calendarId) {
+    if (m_phase2)
+        m_phase2->toggleCalendarVisible(calendarId);
+}
+
+void Backend::syncCalendarsNow() {
+    if (m_phase2)
+        m_phase2->syncCalendarsNow();
+}
+
+void Backend::openNewEvent(const QString &isoDate, const QString &startTime) {
+    if (m_phase2)
+        m_phase2->openNewEvent(isoDate, startTime);
+}
+
+void Backend::openEditEvent(const QString &eventId) {
+    if (m_phase2)
+        m_phase2->openEditEvent(eventId);
+}
+
+void Backend::closeEventEditor() {
+    if (m_phase2)
+        m_phase2->closeEventEditor();
+}
+
+void Backend::saveEditingEvent(const QVariantMap &fields) {
+    if (m_phase2)
+        m_phase2->saveEditingEvent(fields);
+}
+
+void Backend::deleteEditingEvent() {
+    if (m_phase2)
+        m_phase2->deleteEditingEvent();
+}
+
+void Backend::selectAddressBook(const QString &bookId) {
+    if (m_phase2)
+        m_phase2->selectAddressBook(bookId);
+}
+
+void Backend::setContactsSearchQuery(const QString &query) {
+    if (m_phase2)
+        m_phase2->setContactsSearchQuery(query);
+}
+
+void Backend::selectContact(const QString &contactId) {
+    if (m_phase2)
+        m_phase2->selectContact(contactId);
+}
+
+void Backend::startNewContact() {
+    if (m_phase2)
+        m_phase2->startNewContact();
+}
+
+void Backend::startEditSelectedContact() {
+    if (m_phase2)
+        m_phase2->startEditSelectedContact();
+}
+
+void Backend::cancelContactEdit() {
+    if (m_phase2)
+        m_phase2->cancelContactEdit();
+}
+
+void Backend::saveContact(const QVariantMap &fields) {
+    if (m_phase2)
+        m_phase2->saveContact(fields);
+}
+
+void Backend::deleteSelectedContact() {
+    if (m_phase2)
+        m_phase2->deleteSelectedContact();
+}
+
+void Backend::composeToEmail(const QString &email, const QString &name) {
+    const QString trimmedEmail = email.trimmed();
+    if (trimmedEmail.isEmpty())
+        return;
+    openNewCompose();
+    const QString trimmedName = name.trimmed();
+    m_composeTo = trimmedName.isEmpty()
+                      ? trimmedEmail
+                      : EmailAddress{trimmedName, trimmedEmail}.formatted();
+    emit composeChanged();
+}
+
+void Backend::syncContactsNow() {
+    if (m_phase2)
+        m_phase2->syncContactsNow();
 }
