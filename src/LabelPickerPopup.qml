@@ -1,0 +1,123 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Controls.Material
+import QtQuick.Layouts
+
+Popup {
+    id: root
+    objectName: "labelPicker"
+    property bool rightToLeft: false
+
+    anchors.centerIn: Overlay.overlay
+    width: 340
+    height: 380
+    modal: true
+    focus: true
+    padding: 16
+
+    background: Rectangle {
+        color: theme.background
+        border.color: theme.borderStrong
+        border.width: 1
+        radius: theme.radius
+    }
+
+    onOpened: {
+        filterField.text = ""
+        backend.setLabelPickerFilter("")
+        filterField.forceActiveFocus()
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 10
+        LayoutMirroring.enabled: root.rightToLeft
+        LayoutMirroring.childrenInherit: true
+
+        Label {
+            text: qsTr("Labels")
+            font.bold: true
+            font.pixelSize: theme.textSize + 2
+        }
+
+        TextField {
+            id: filterField
+            objectName: "labelFilterField"
+            Layout.fillWidth: true
+            placeholderText: qsTr("Filter labels...")
+            onTextChanged: backend.setLabelPickerFilter(text)
+        }
+
+        ListView {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            model: backend.labelPickerModel
+            spacing: 2
+
+            delegate: Rectangle {
+                id: itemRow
+                required property string remoteId
+                required property string fullPath
+                required property string labelColor
+                required property bool checked
+
+                width: ListView.view.width
+                height: 34
+                radius: Math.min(4, theme.radius)
+                color: hoverMouse.containsMouse ? theme.surfaceRaised : "transparent"
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 8
+                    spacing: 8
+
+                    CheckBox {
+                        checked: itemRow.checked
+                        focusPolicy: Qt.NoFocus
+                        onClicked: backend.toggleLabelOnSelected(itemRow.remoteId)
+                    }
+
+                    Rectangle {
+                        Layout.preferredWidth: 8
+                        Layout.preferredHeight: 8
+                        radius: 4
+                        color: itemRow.labelColor.length > 0 ? itemRow.labelColor : theme.accent
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: itemRow.fullPath
+                        elide: Text.ElideRight
+                    }
+                }
+
+                MouseArea {
+                    id: hoverMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    onClicked: backend.toggleLabelOnSelected(itemRow.remoteId)
+                }
+            }
+        }
+
+        Label {
+            visible: backend.selectedThreadId.length === 0
+            Layout.fillWidth: true
+            text: qsTr("Select a conversation first.")
+            color: theme.textFaint
+            horizontalAlignment: Text.AlignHCenter
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Item { Layout.fillWidth: true }
+            AccentButton {
+                text: qsTr("Done")
+                highlighted: true
+                onClicked: root.close()
+            }
+        }
+    }
+}

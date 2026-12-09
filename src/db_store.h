@@ -1,0 +1,105 @@
+#pragma once
+
+#include "mail_types.h"
+
+#include <QRecursiveMutex>
+#include <QString>
+#include <sqlite3.h>
+
+class DbStore {
+public:
+    explicit DbStore(const QString &dbPath = {});
+    ~DbStore();
+
+    bool open(QString *errorOut = nullptr);
+    bool isOpen() const { return m_db != nullptr; }
+    QString dbPath() const { return m_dbPath; }
+
+    // Accounts
+    bool upsertAccount(const AccountRecord &account);
+    AccountRecord account(const QString &accountId) const;
+    QList<AccountRecord> accounts() const;
+    bool updateAccountStatus(const QString &accountId, const QString &status, const QString &lastError = {},
+                             qint64 lastSyncAt = -1);
+    bool removeAccount(const QString &accountId);
+
+    // Identities / Aliases
+    bool replaceIdentities(const QString &accountId, const QList<IdentityRecord> &identities);
+    QList<IdentityRecord> identities(const QString &accountId) const;
+    QList<IdentityRecord> allIdentities() const;
+    IdentityRecord identity(const QString &identityId) const;
+    bool updateIdentitySignature(const QString &identityId, const QString &signatureHtml);
+
+    // Mailboxes & Labels
+    bool upsertMailboxes(const QString &accountId, const QList<MailboxRecord> &mailboxes, bool pruneMissing = true);
+    QList<MailboxRecord> mailboxes(const QString &accountId) const;
+    MailboxRecord mailbox(const QString &mailboxId) const;
+    MailboxRecord mailboxByRemoteId(const QString &accountId, const QString &remoteId) const;
+    MailboxRecord mailboxByRole(const QString &accountId, const QString &role) const;
+    int unifiedUnreadCount(const QString &role) const;
+    void recalculateMailboxCounts(const QString &accountId);
+
+    // Messages & Threads
+    bool upsertMessagesBatch(const QString &accountId, const QList<MessageRecord> &messages);
+    bool updateMessageBody(const QString &messageId, const QString &bodyText, const QString &bodyHtml,
+                           bool hasRemoteImages, const QList<AttachmentRecord> &attachments = {});
+    bool updateAttachmentCachePath(const QString &attachmentId, const QString &localPath);
+    bool deleteMessagesByRemoteIds(const QString &accountId, const QStringList &remoteIds);
+    bool pruneAccountMessagesNotIn(const QString &accountId, const QStringList &keepRemoteIds);
+    bool updateMessageRemoteState(const QString &accountId, const QString &remoteId,
+                                  const QStringList &remoteMailboxIds, bool isRead, bool isStarred);
+
+    QList<ThreadRecord> queryThreads(const QString &scope, const QString &filter = "all",
+                                     const QString &searchQuery = {}, int limit = 200, int offset = 0) const;
+    ThreadRecord thread(const QString &threadId) const;
+    ThreadRecord threadByRemoteId(const QString &accountId, const QString &remoteThreadId) const;
+    QList<MessageRecord> threadMessages(const QString &threadId) const;
+    MessageRecord message(const QString &messageId) const;
+    QList<MailboxRecord> threadLabels(const QString &threadId) const;
+    QStringList threadMessageRemoteIds(const QString &threadId) const;
+
+    // Optimistic local state update (reverted automatically by sync on server failure)
+    bool applyLocalThreadMutation(const QString &threadId, const QString &opType, const QString &labelRemoteId = {});
+
+    // Drafts
+    bool saveDraft(const DraftRecord &draft);
+    DraftRecord draft(const QString &draftId) const;
+    QList<DraftRecord> drafts(const QString &accountId = {}) const;
+    bool deleteDraft(const QString &draftId);
+
+    // Outbox Operations
+    bool enqueueOutboxOp(const OutboxOpRecord &op);
+    QList<OutboxOpRecord> pendingOutboxOps(const QString &accountId = {}) const;
+    QList<OutboxOpRecord> failedOutboxOps() const;
+    int pendingOutboxCount() const;
+    bool markOutboxOpDone(const QString &opId);
+    bool markOutboxOpQueued(const QString &opId, const QString &errorText);
+    bool markOutboxOpFailed(const QString &opId, const QString &errorText);
+    bool dismissFailedOutboxOp(const QString &opId);
+
+    // Sync state
+    QString syncCursor(const QString &accountId, const QString &scope) const;
+    bool setSyncCursor(const QString &accountId, const QString &scope, const QString &cursor);
+
+    // Settings
+    QString setting(const QString &key, const QString &defaultValue = {}) const;
+    bool setSetting(const QString &key, const QString &value);
+
+    // Contacts / Correspondents autocomplete (Phase 1 past correspondents + identities)
+    QList<CorrespondentRecord> searchCorrespondents(const QString &query, int limit = 15) const;
+
+    static QString makeFtsQuery(const QString &raw);
+    static QString emailListToJson(const QList<EmailAddress> &list);
+    static QList<EmailAddress> emailListFromJson(const QString &json);
+
+private:
+    bool initSchema(QString *errorOut);
+    bool exec(const QString &sql, QString *errorOut = nullptr) const;
+    void recalculateThreadRollup(const QString &threadId);
+    QList<MailboxRecord> labelsForMessage(const QString &messageId) const;
+    QList<AttachmentRecord> attachmentsForMessage(const QString &messageId) const;
+
+    QString m_dbPath;
+    sqlite3 *m_db = nullptr;
+    mutable QRecursiveMutex m_mutex;
+};

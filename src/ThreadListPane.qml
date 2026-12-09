@@ -1,0 +1,296 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Controls.Material
+import QtQuick.Layouts
+
+Rectangle {
+    id: root
+    color: theme.background
+    property alias listView: threadList
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        // Scope title + All / Unread / Starred segmented filter
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 40
+            color: theme.background
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 14
+                anchors.rightMargin: 12
+                spacing: 8
+
+                Label {
+                    Layout.fillWidth: true
+                    text: backend.currentScopeTitle
+                    font.pixelSize: theme.textSize + 2
+                    font.bold: true
+                    elide: Text.ElideRight
+                }
+
+                Row {
+                    spacing: 0
+                    Repeater {
+                        model: [
+                            { id: "all", text: qsTr("All") },
+                            { id: "unread", text: qsTr("Unread") },
+                            { id: "starred", text: qsTr("Starred") }
+                        ]
+                        delegate: Rectangle {
+                            id: seg
+                            required property var modelData
+                            readonly property bool active: backend.currentFilter === modelData.id
+                            implicitWidth: segLbl.implicitWidth + 14
+                            height: 24
+                            color: active ? theme.accent : theme.surfaceRaised
+                            border.color: theme.borderColor
+                            border.width: 1
+
+                            Label {
+                                id: segLbl
+                                anchors.centerIn: parent
+                                text: seg.modelData.text
+                                font.pixelSize: Math.max(11, theme.textSize - 2)
+                                color: seg.active ? theme.accentForeground : theme.textMuted
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: backend.setFilter(seg.modelData.id)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 1
+                color: theme.borderColor
+            }
+        }
+
+        // Thread ListView
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            ListView {
+                id: threadList
+                objectName: "threadList"
+                anchors.fill: parent
+                clip: true
+                model: backend.threadListModel
+                currentIndex: -1
+
+                delegate: Rectangle {
+                    id: row
+                    required property int index
+                    required property string threadId
+                    required property string accountEmail
+                    required property string senderText
+                    required property string subject
+                    required property string snippet
+                    required property string timeText
+                    required property int messageCount
+                    required property int unreadCount
+                    required property bool isStarred
+                    required property bool hasAttachments
+                    required property var labels
+
+                    readonly property bool selected: backend.selectedThreadId === threadId
+                    readonly property bool unread: unreadCount > 0
+
+                    width: ListView.view.width
+                    height: col.implicitHeight + 16
+                    color: selected
+                           ? theme.selectionBg
+                           : (rowMouse.containsMouse ? theme.surfaceRaised : "transparent")
+
+                    ColumnLayout {
+                        id: col
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 14
+                        anchors.topMargin: 8
+                        spacing: 3
+
+                        // Line 1: unread dot, sender, star/att/count, mono timestamp
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Rectangle {
+                                visible: row.unread
+                                Layout.preferredWidth: 7
+                                Layout.preferredHeight: 7
+                                radius: 4
+                                color: theme.accent
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: row.senderText
+                                font.pixelSize: theme.textSize
+                                font.bold: row.unread || row.selected
+                                color: row.unread || row.selected ? theme.foreground : theme.textMuted
+                                elide: Text.ElideRight
+                            }
+
+                            Label {
+                                visible: row.hasAttachments
+                                text: "⊕"
+                                font.pixelSize: Math.max(11, theme.textSize - 1)
+                                color: theme.textFaint
+                            }
+
+                            Label {
+                                visible: row.isStarred
+                                text: "★"
+                                font.pixelSize: Math.max(11, theme.textSize - 1)
+                                color: theme.warning
+                            }
+
+                            Rectangle {
+                                visible: row.messageCount > 1
+                                implicitWidth: cntLbl.implicitWidth + 8
+                                implicitHeight: 16
+                                radius: Math.min(3, theme.radius)
+                                color: theme.surfaceMuted
+                                border.color: theme.borderColor
+
+                                Label {
+                                    id: cntLbl
+                                    anchors.centerIn: parent
+                                    text: row.messageCount.toString()
+                                    font.family: theme.fontMono
+                                    font.pixelSize: Math.max(10, theme.textSize - 3)
+                                    color: theme.textMuted
+                                }
+                            }
+
+                            Label {
+                                text: row.timeText
+                                font.family: theme.fontMono
+                                font.pixelSize: Math.max(10, theme.textSize - 2)
+                                color: row.unread ? theme.accent : theme.textFaint
+                            }
+                        }
+
+                        // Line 2: subject
+                        Label {
+                            Layout.fillWidth: true
+                            text: row.subject
+                            font.pixelSize: theme.textSize
+                            font.bold: row.unread
+                            color: theme.foreground
+                            elide: Text.ElideRight
+                        }
+
+                        // Line 3: snippet + custom label chips
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: row.snippet
+                                font.pixelSize: Math.max(11, theme.textSize - 1)
+                                color: theme.textMuted
+                                elide: Text.ElideRight
+                            }
+
+                            Repeater {
+                                model: row.labels
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    visible: index < 2
+                                    implicitWidth: lbName.implicitWidth + 10
+                                    implicitHeight: 18
+                                    radius: Math.min(3, theme.radius)
+                                    color: theme.surfaceMuted
+                                    border.color: modelData.color && modelData.color.length > 0
+                                                  ? modelData.color
+                                                  : theme.borderStrong
+                                    border.width: 1
+
+                                    Label {
+                                        id: lbName
+                                        anchors.centerIn: parent
+                                        text: modelData.name
+                                        font.pixelSize: Math.max(10, theme.textSize - 3)
+                                        color: theme.textMuted
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: 1
+                        color: theme.borderColor
+                        opacity: 0.45
+                    }
+
+                    MouseArea {
+                        id: rowMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: backend.selectThread(row.threadId)
+                    }
+                }
+            }
+
+            // Empty state
+            ColumnLayout {
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 40, 300)
+                spacing: 12
+                visible: threadList.count === 0
+
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    text: !backend.hasAccounts
+                          ? qsTr("No mailboxes connected yet")
+                          : (backend.searchQuery.length > 0
+                             ? qsTr("No messages match your search")
+                             : qsTr("No conversations here"))
+                    color: theme.textMuted
+                    font.pixelSize: theme.textSize + 1
+                }
+
+                AccentButton {
+                    visible: !backend.hasAccounts
+                    Layout.alignment: Qt.AlignHCenter
+                    text: qsTr("Add Fastmail or Gmail")
+                    highlighted: true
+                    onClicked: {
+                        backend.setSettingsTab(0)
+                        backend.setSettingsOpen(true)
+                    }
+                }
+            }
+        }
+    }
+
+    // Trailing 1px hairline
+    Rectangle {
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.right: parent.right
+        width: 1
+        color: theme.borderColor
+    }
+}

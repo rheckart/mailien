@@ -1,0 +1,17 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="AccentButton.qml">AccentButton.qml</file>
+        <file alias="SidebarPane.qml">SidebarPane.qml</file>
+        <file alias="ThreadListPane.qml">ThreadListPane.qml</file>
+        <file alias="ReaderPane.qml">ReaderPane.qml</file>
+        <file alias="HtmlWebView.qml">HtmlWebView.qml</file>
+        <file alias="ComposeOverlay.qml">ComposeOverlay.qml</file>
+        <file alias="LabelPickerPopup.qml">LabelPickerPopup.qml</file>
+        <file alias="SettingsDialog.qml">SettingsDialog.qml</file>
+        <file alias="Phase2Placeholder.qml">Phase2Placeholder.qml</file>
+        <file alias="mailien.svg">../share/mailien.svg</file>
+        <file alias="i18n/en.json">i18n/en.json</file>
+        <file alias="i18n/da.json">i18n/da.json</file>
+    </qresource>
+</RCC>

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Mailien
+Comment=Fastmail and Gmail client for Omarchy
+Exec=mailien %u
+Icon=mailien
+Terminal=false
+Categories=Network;Email;Calendar;ContactManagement;
+MimeType=x-scheme-handler/mailto;
+StartupWMClass=mailien
