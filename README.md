@@ -4,6 +4,20 @@
 
 A native, keyboard-first email, calendar, and contacts client for Omarchy Linux (C++ / Qt 6 Quick / Qt WebEngine), built with an Omamail-inspired flat UI and direct server-verified sync for Fastmail and Gmail.
 
+## Screenshots
+
+### Mail & Inline `.ics` Invites
+![Mail Inbox and Calendar Invite](assets/screenshots/mail-inbox.png)
+
+### Calendar (Month View)
+![Calendar Month View](assets/screenshots/calendar-month.png)
+
+### Unified Contacts
+![Contacts View](assets/screenshots/contacts.png)
+
+### Calendar Agenda (Light Theme Support)
+![Calendar Agenda Light Theme](assets/screenshots/calendar-agenda-light.png)
+
 ## Capabilities
 
 ### Mail
