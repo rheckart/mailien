@@ -496,6 +496,8 @@ private slots:
         bool rejectNextSet = false;
 
         server.handler = [&](const MiniHttpServer::Req &req) -> QPair<int, QByteArray> {
+            if (req.path == "/jmap/api/dl/u1/blob_logo")
+                return {200, QByteArray("\x89PNG\r\n\x1a\nMOCK", 12)};
             if (req.path == "/jmap/session") {
                 const QString apiUrl = QString("http://127.0.0.1:%1/jmap/api").arg(server.serverPort());
                 const QJsonObject sess{
@@ -581,7 +583,15 @@ private slots:
                                 {"subject", "Unlabelled Msg"}, {"receivedAt", "2026-12-01T09:00:00Z"},
                                 {"from", QJsonArray{QJsonObject{{"name", "Dan"}, {"email", "dan@test.example"}}}},
                                 {"textBody", QJsonArray{QJsonObject{{"partId", "p1"}}}},
-                                {"bodyValues", QJsonObject{{"p1", QJsonObject{{"value", "Body 2"}}}}},
+                                {"htmlBody", QJsonArray{QJsonObject{{"partId", "h1"}}}},
+                                {"bodyValues", QJsonObject{
+                                    {"p1", QJsonObject{{"value", "Body 2"}}},
+                                    {"h1", QJsonObject{{"value", "<p>Receipt <img src=\"cid:logo.png\"/></p>"}}},
+                                }},
+                                {"attachments", QJsonArray{QJsonObject{
+                                    {"partId", "a0"}, {"blobId", "blob_logo"}, {"name", "logo.png"},
+                                    {"type", "image/png"}, {"size", 12}, {"disposition", "inline"}, {"cid", "logo.png"},
+                                }}},
                             });
                         } else if (id == "e_travel") {
                             list.append(QJsonObject{
@@ -651,6 +661,22 @@ private slots:
         // On-demand syncMailbox loads emails for custom labels on click!
         engine.syncMailbox(acc.id, "lbl_travel");
         QTRY_COMPARE(db.queryThreads("mailbox:test_fm::mb::lbl_travel").size(), 1);
+
+        // Delta sync (syncChanges) refreshes server mailbox counts even when Email/changes is empty!
+        db.recalculateMailboxCounts(acc.id);
+        QCOMPARE(db.mailboxByRemoteId(acc.id, "lbl_travel").unreadCount, 1);
+        engine.syncAccount(acc.id);
+        QTRY_COMPARE(db.mailboxByRemoteId(acc.id, "lbl_travel").unreadCount, 3);
+
+        // On-demand fetchMessageBody resolves cid: inline images into data: URIs while preserving attachments!
+        QCOMPARE(db.message("test_fm::m::e_plain").attachments.size(), 1);
+        bool cidResolved = false;
+        engine.fetchMessageBody("test_fm::m::e_plain", [&](bool ok, const QString &) { cidResolved = ok; });
+        QTRY_VERIFY(cidResolved);
+        const MessageRecord updatedPlain = db.message("test_fm::m::e_plain");
+        QVERIFY(updatedPlain.bodyHtml.contains("data:image/png;base64,"));
+        QVERIFY(!updatedPlain.bodyHtml.contains("cid:logo.png"));
+        QCOMPARE(updatedPlain.attachments.size(), 1);
 
         // 1. Archive labelled message -> removes inbox only, does NOT add archive!
         engine.queueAndExecuteMutation("test_fm::t::th_labelled", "archive");

@@ -913,16 +913,13 @@ void JmapProvider::syncChanges(std::function<void(const SyncSummary &summary)> c
         return;
     }
 
-    ensureSession([this, emailState, mbState, cb = std::move(cb)](bool ok, const QString &error, bool authError) mutable {
+    ensureSession([this, emailState, cb = std::move(cb)](bool ok, const QString &error, bool authError) mutable {
         if (!ok) {
             cb({false, authError, 0, {}, {}, error});
             return;
         }
         QJsonArray calls;
-        calls.append(QJsonArray{
-            "Mailbox/changes",
-            QJsonObject{{"accountId", m_session.mailAccountId}, {"sinceState", mbState}},
-            "mbc"});
+        calls.append(QJsonArray{"Mailbox/get", QJsonObject{{"accountId", m_session.mailAccountId}}, "mbg"});
         calls.append(QJsonArray{
             "Email/changes",
             QJsonObject{{"accountId", m_session.mailAccountId}, {"sinceState", emailState}, {"maxChanges", 200}},
@@ -935,7 +932,6 @@ void JmapProvider::syncChanges(std::function<void(const SyncSummary &summary)> c
                 return;
             }
             bool needFullReset = false;
-            bool mailboxChanged = false;
             QString newMbState;
             QString newEmailState;
             QStringList fetchIds;
@@ -956,13 +952,9 @@ void JmapProvider::syncChanges(std::function<void(const SyncSummary &summary)> c
                     cb({false, false, 0, {}, {}, formatJmapError(args, tr("JMAP delta sync failed."))});
                     return;
                 }
-                if (name == "Mailbox/changes") {
-                    newMbState = args.value("newState").toString();
-                    if (!args.value("created").toArray().isEmpty()
-                        || !args.value("updated").toArray().isEmpty()
-                        || !args.value("destroyed").toArray().isEmpty()) {
-                        mailboxChanged = true;
-                    }
+                if (name == "Mailbox/get") {
+                    newMbState = args.value("state").toString();
+                    processMailboxesJson(args.value("list").toArray());
                 } else if (name == "Email/changes") {
                     newEmailState = args.value("newState").toString();
                     for (const auto &v : args.value("created").toArray()) {
@@ -984,7 +976,7 @@ void JmapProvider::syncChanges(std::function<void(const SyncSummary &summary)> c
             if (m_db && !destroyedIds.isEmpty())
                 m_db->deleteMessagesByRemoteIds(m_account.id, destroyedIds);
 
-            if (!mailboxChanged && fetchIds.isEmpty()) {
+            if (fetchIds.isEmpty()) {
                 if (m_db) {
                     if (!newMbState.isEmpty())
                         m_db->setSyncCursor(m_account.id, "jmap_mailbox_state", newMbState);
@@ -997,28 +989,24 @@ void JmapProvider::syncChanges(std::function<void(const SyncSummary &summary)> c
             }
 
             QJsonArray nextCalls;
-            if (mailboxChanged)
-                nextCalls.append(QJsonArray{"Mailbox/get", QJsonObject{{"accountId", m_session.mailAccountId}}, "mbg"});
-            if (!fetchIds.isEmpty()) {
-                QJsonArray idsArr;
-                for (const QString &id : fetchIds)
-                    idsArr.append(id);
-                nextCalls.append(QJsonArray{
-                    "Email/get",
-                    QJsonObject{
-                        {"accountId", m_session.mailAccountId},
-                        {"ids", idsArr},
-                        {"properties", QJsonArray{"id", "blobId", "threadId", "mailboxIds", "keywords", "size",
-                                                  "receivedAt", "from", "to", "cc", "bcc", "subject", "preview",
-                                                  "messageId", "inReplyTo", "references", "hasAttachment",
-                                                  "attachments", "textBody", "htmlBody", "bodyValues"}},
-                        {"bodyProperties", QJsonArray{"partId", "blobId", "size", "name", "type", "charset", "disposition", "cid"}},
-                        {"fetchTextBodyValues", true},
-                        {"fetchHTMLBodyValues", true},
-                        {"maxBodyValueBytes", 524288},
-                    },
-                    "eg"});
-            }
+            QJsonArray idsArr;
+            for (const QString &id : fetchIds)
+                idsArr.append(id);
+            nextCalls.append(QJsonArray{
+                "Email/get",
+                QJsonObject{
+                    {"accountId", m_session.mailAccountId},
+                    {"ids", idsArr},
+                    {"properties", QJsonArray{"id", "blobId", "threadId", "mailboxIds", "keywords", "size",
+                                              "receivedAt", "from", "to", "cc", "bcc", "subject", "preview",
+                                              "messageId", "inReplyTo", "references", "hasAttachment",
+                                              "attachments", "textBody", "htmlBody", "bodyValues"}},
+                    {"bodyProperties", QJsonArray{"partId", "blobId", "size", "name", "type", "charset", "disposition", "cid"}},
+                    {"fetchTextBodyValues", true},
+                    {"fetchHTMLBodyValues", true},
+                    {"maxBodyValueBytes", 524288},
+                },
+                "eg"});
 
             callJmap(nextCalls, [this, createdIds, newMbState, newEmailState, cb = std::move(cb)](
                                     bool ok3, const QJsonArray &resps3, const QString &err3,
@@ -1030,9 +1018,7 @@ void JmapProvider::syncChanges(std::function<void(const SyncSummary &summary)> c
                 QList<MessageRecord> msgs;
                 for (const auto &r : resps3) {
                     const auto arr = r.toArray();
-                    if (arr.size() >= 2 && arr[0].toString() == "Mailbox/get") {
-                        processMailboxesJson(arr[1].toObject().value("list").toArray());
-                    } else if (arr.size() >= 2 && arr[0].toString() == "Email/get") {
+                    if (arr.size() >= 2 && arr[0].toString() == "Email/get") {
                         for (const auto &v : arr[1].toObject().value("list").toArray())
                             msgs << emailJsonToRecord(v.toObject());
                     }
@@ -1050,7 +1036,7 @@ void JmapProvider::syncChanges(std::function<void(const SyncSummary &summary)> c
                     }
                 }
                 if (m_db) {
-                    m_db->upsertMessagesBatch(m_account.id, msgs);
+                    m_db->upsertMessagesBatch(m_account.id, msgs, false);
                     if (!newMbState.isEmpty())
                         m_db->setSyncCursor(m_account.id, "jmap_mailbox_state", newMbState);
                     if (!newEmailState.isEmpty())
@@ -1063,6 +1049,93 @@ void JmapProvider::syncChanges(std::function<void(const SyncSummary &summary)> c
     });
 }
 
+QString JmapProvider::downloadUrlForAttachment(const AttachmentRecord &att) const {
+    QString dlUrl = m_session.downloadUrl;
+    dlUrl.replace("{accountId}", QUrl::toPercentEncoding(m_session.mailAccountId));
+    dlUrl.replace("{blobId}", QUrl::toPercentEncoding(att.blobId));
+    dlUrl.replace("{type}", QUrl::toPercentEncoding(att.mimeType.isEmpty() ? QString("application/octet-stream") : att.mimeType));
+    dlUrl.replace("{name}", QUrl::toPercentEncoding(att.filename.isEmpty() ? QString("file") : att.filename));
+    return dlUrl;
+}
+
+void JmapProvider::resolveInlineCids(const MessageRecord &msg, std::function<void(bool ok, const QString &error)> cb) {
+    if (!m_db || !msg.bodyHtml.contains("cid:", Qt::CaseInsensitive)) {
+        cb(true, {});
+        return;
+    }
+
+    QList<std::pair<QString, AttachmentRecord>> toFetch;
+    QSet<QString> seenCids;
+    for (const auto &att : msg.attachments) {
+        if (att.contentId.isEmpty() || att.blobId.isEmpty())
+            continue;
+        if (att.sizeBytes < 0 || att.sizeBytes > 5 * 1024 * 1024)
+            continue;
+        QString cid = att.contentId.trimmed();
+        if (cid.startsWith('<') && cid.endsWith('>') && cid.size() >= 2)
+            cid = cid.mid(1, cid.size() - 2).trimmed();
+        if (cid.isEmpty() || seenCids.contains(cid))
+            continue;
+        if (msg.bodyHtml.contains(cid, Qt::CaseInsensitive)) {
+            seenCids.insert(cid);
+            toFetch.append({cid, att});
+        }
+    }
+
+    if (toFetch.isEmpty()) {
+        cb(true, {});
+        return;
+    }
+
+    ensureSession([this, msg, toFetch, cb = std::move(cb)](bool ok, const QString &err, bool) mutable {
+        if (!ok) {
+            cb(false, err);
+            return;
+        }
+        auto inlineParts = std::make_shared<QHash<QString, MimeInlinePart>>();
+        auto lastErr = std::make_shared<QString>();
+        auto fetchNext = std::make_shared<std::function<void(int)>>();
+
+        *fetchNext = [this, msg, toFetch, inlineParts, lastErr, fetchNext, cb](int idx) mutable {
+            if (idx >= toFetch.size()) {
+                if (!inlineParts->isEmpty()) {
+                    const auto sanitized = HtmlSanitizer::sanitize(msg.bodyHtml, *inlineParts);
+                    m_db->updateMessageBody(msg.id, msg.bodyText, sanitized.sanitizedHtml,
+                                            sanitized.hasRemoteImages, {});
+                    cb(true, {});
+                } else {
+                    cb(false, *lastErr);
+                }
+                return;
+            }
+
+            const QString cid = toFetch.at(idx).first;
+            const AttachmentRecord att = toFetch.at(idx).second;
+            QNetworkRequest req{QUrl(downloadUrlForAttachment(att))};
+            req.setRawHeader("Authorization", authHeaderValue());
+            req.setTransferTimeout(20000);
+            QNetworkReply *reply = m_nam.get(req);
+            connect(reply, &QNetworkReply::finished, this,
+                    [reply, cid, att, idx, inlineParts, lastErr, fetchNext]() mutable {
+                reply->deleteLater();
+                if (reply->error() == QNetworkReply::NoError) {
+                    const QByteArray bytes = reply->readAll();
+                    if (!bytes.isEmpty()) {
+                        const QString mime = att.mimeType.isEmpty()
+                                                 ? QString("application/octet-stream")
+                                                 : att.mimeType;
+                        inlineParts->insert(cid, MimeInlinePart{cid, mime, bytes});
+                    }
+                } else {
+                    *lastErr = reply->errorString();
+                }
+                (*fetchNext)(idx + 1);
+            });
+        };
+        (*fetchNext)(0);
+    });
+}
+
 void JmapProvider::fetchMessageBody(const QString &messageId, std::function<void(bool ok, const QString &error)> cb) {
     if (!m_db) {
         cb(false, "No database");
@@ -1071,6 +1144,10 @@ void JmapProvider::fetchMessageBody(const QString &messageId, std::function<void
     const MessageRecord m = m_db->message(messageId);
     if (m.remoteId.isEmpty()) {
         cb(false, tr("Message not found."));
+        return;
+    }
+    if (!m.bodyHtml.isEmpty() || !m.bodyText.isEmpty()) {
+        resolveInlineCids(m, std::move(cb));
         return;
     }
     QJsonArray calls;
@@ -1093,18 +1170,25 @@ void JmapProvider::fetchMessageBody(const QString &messageId, std::function<void
             cb(false, err);
             return;
         }
+        MessageRecord updated;
+        bool hasUpdated = false;
         for (const auto &r : resps) {
             const auto arr = r.toArray();
             if (arr.size() >= 2 && arr[0].toString() == "Email/get") {
                 const auto list = arr[1].toObject().value("list").toArray();
                 if (!list.isEmpty()) {
-                    const MessageRecord updated = emailJsonToRecord(list.first().toObject());
+                    updated = emailJsonToRecord(list.first().toObject());
+                    updated.id = messageId;
                     m_db->updateMessageBody(messageId, updated.bodyText, updated.bodyHtml,
                                             updated.hasRemoteImages, updated.attachments);
+                    hasUpdated = true;
                 }
             }
         }
-        cb(true, {});
+        if (hasUpdated)
+            resolveInlineCids(updated, std::move(cb));
+        else
+            cb(true, {});
     });
 }
 
@@ -1133,13 +1217,7 @@ void JmapProvider::downloadAttachment(const QString &attachmentId, const QString
             cb(false, err);
             return;
         }
-        QString dlUrl = m_session.downloadUrl;
-        dlUrl.replace("{accountId}", QUrl::toPercentEncoding(m_session.mailAccountId));
-        dlUrl.replace("{blobId}", QUrl::toPercentEncoding(target.blobId));
-        dlUrl.replace("{type}", QUrl::toPercentEncoding(target.mimeType.isEmpty() ? QString("application/octet-stream") : target.mimeType));
-        dlUrl.replace("{name}", QUrl::toPercentEncoding(target.filename.isEmpty() ? QString("file") : target.filename));
-
-        QNetworkRequest req{QUrl(dlUrl)};
+        QNetworkRequest req{QUrl(downloadUrlForAttachment(target))};
         req.setRawHeader("Authorization", authHeaderValue());
         req.setTransferTimeout(60000);
         QNetworkReply *reply = m_nam.get(req);

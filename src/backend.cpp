@@ -156,7 +156,7 @@ QObject *Backend::urlInterceptor() const {
     return m_interceptor;
 }
 
-QObject *Backend::webProfile() const {
+QQuickWebEngineProfile *Backend::webProfile() const {
     return m_webProfile;
 }
 
@@ -310,7 +310,20 @@ void Backend::selectThread(const QString &threadId) {
         }
         if (!m_demoMode) {
             for (const auto &msg : m_db->threadMessages(threadId)) {
-                if (msg.bodyHtml.isEmpty() && msg.bodyText.isEmpty()) {
+                const bool emptyBody = msg.bodyHtml.isEmpty() && msg.bodyText.isEmpty();
+                bool needsCidFetch = false;
+                if (!emptyBody && !m_inlineFetchAttempted.contains(msg.id)
+                    && msg.bodyHtml.contains("cid:", Qt::CaseInsensitive)) {
+                    for (const auto &att : msg.attachments) {
+                        if (!att.contentId.isEmpty() && !att.blobId.isEmpty()) {
+                            needsCidFetch = true;
+                            break;
+                        }
+                    }
+                }
+                if (emptyBody || needsCidFetch) {
+                    if (needsCidFetch)
+                        m_inlineFetchAttempted.insert(msg.id);
                     m_syncEngine->fetchMessageBody(msg.id, [this, threadId](bool ok, const QString &) {
                         if (ok && m_selectedThreadId == threadId)
                             refreshSelectedThread();

@@ -339,7 +339,7 @@ Rectangle {
                             selectByMouse: true
                             textFormat: TextEdit.RichText
                             wrapMode: TextEdit.Wrap
-                            text: msgDelegate.rawBodyHtml
+                            text: visible ? msgDelegate.rawBodyHtml : ""
                             color: theme.foreground
                             font.pixelSize: theme.textSize + 1
                             onLinkActivated: function(link) { backend.openExternalLink(link) }

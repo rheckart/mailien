@@ -60,6 +60,8 @@ private:
     void fetchThreadsAndMessages(const QStringList &emailIds, const QString &newEmailState,
                                  const QString &newMailboxState, bool updateCursors,
                                  std::function<void(const SyncSummary &summary)> cb);
+    void resolveInlineCids(const MessageRecord &msg, std::function<void(bool ok, const QString &error)> cb);
+    QString downloadUrlForAttachment(const AttachmentRecord &att) const;
     MessageRecord emailJsonToRecord(const QJsonObject &obj) const;
     void processMailboxesJson(const QJsonArray &list);
     void processIdentitiesJson(const QJsonArray &list);

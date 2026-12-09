@@ -12,9 +12,9 @@
 #include <QObject>
 #include <QSet>
 #include <QTimer>
+#include <QtWebEngineQuick/QQuickWebEngineProfile>
 
 class MailUrlInterceptor;
-class QQuickWebEngineProfile;
 
 class Backend : public QObject {
     Q_OBJECT
@@ -56,7 +56,7 @@ class Backend : public QObject {
     // Reader & WebEngine
     Q_PROPERTY(bool webEngineAvailable READ webEngineAvailable CONSTANT)
     Q_PROPERTY(QObject *urlInterceptor READ urlInterceptor CONSTANT)
-    Q_PROPERTY(QObject *webProfile READ webProfile CONSTANT)
+    Q_PROPERTY(QQuickWebEngineProfile *webProfile READ webProfile CONSTANT)
     Q_PROPERTY(bool remoteImagesShown READ remoteImagesShown NOTIFY remoteImagesChanged)
 
     // Composer
@@ -130,7 +130,7 @@ public:
 
     bool webEngineAvailable() const { return m_webEngineAvailable; }
     QObject *urlInterceptor() const;
-    QObject *webProfile() const;
+    QQuickWebEngineProfile *webProfile() const;
     bool remoteImagesShown() const;
 
     bool composeOpen() const { return m_composeOpen; }
@@ -288,6 +288,7 @@ private:
     QString m_selectedThreadId;
     ThreadRecord m_selectedThread;
     QSet<QString> m_allowedRemoteThreads;
+    QSet<QString> m_inlineFetchAttempted;
 
     QString m_bannerError;
     QString m_bannerAccountId;
