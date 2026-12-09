@@ -796,6 +796,13 @@ private slots:
         QCOMPARE(db.mailboxByRemoteId(acc.id, "INBOX").unreadCount, 7);
         QCOMPARE(db.queryThreads("mailbox:test_gm::mb::Label_1").size(), 1);
 
+        // Resumed initial sync skips already-cached threads (0 extra GetThread requests)!
+        bool resynced = false;
+        gm.syncInitial([&](const SyncSummary &s) { resynced = s.ok; });
+        QTRY_VERIFY(resynced);
+        QCOMPARE(gt1Attempts, 3);
+        QCOMPARE(db.mailboxByRemoteId(acc.id, "INBOX").unreadCount, 7);
+
         OutboxOpRecord archiveOp;
         archiveOp.opType = "archive";
         archiveOp.targetIds = {"gm1"};

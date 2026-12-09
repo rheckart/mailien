@@ -52,7 +52,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+F"; enabled: !backend.composeOpen; onActivated: backend.openForward() }
     Shortcut { sequence: "Ctrl+E"; onActivated: { backend.setActiveModule(0); searchField.forceActiveFocus() } }
     Shortcut { sequence: "Ctrl+,"; onActivated: backend.setSettingsOpen(!backend.settingsOpen) }
-    Shortcut { sequence: "Ctrl+Q"; onActivated: Qt.quit() }
+    Shortcut { sequence: "Ctrl+Q"; context: Qt.ApplicationShortcut; onActivated: Qt.quit() }
     Shortcut { sequence: "Delete"; enabled: !win.typing && backend.activeModule === 0; onActivated: backend.trashSelected() }
     Shortcut { sequence: "Shift+Delete"; enabled: !win.typing && backend.activeModule === 0; onActivated: backend.purgeSelected() }
     Shortcut {

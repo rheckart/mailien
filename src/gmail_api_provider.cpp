@@ -102,6 +102,16 @@ bool isRateLimitOrQuotaError(int status, const QJsonObject &obj, const QString &
     return false;
 }
 
+QStringList filterUncachedThreadIds(const QJsonObject &thList, const DbStore *db, const QString &accountId) {
+    QStringList missing;
+    for (const auto &tv : thList.value("threads").toArray()) {
+        const QString tid = tv.toObject().value("id").toString();
+        if (!tid.isEmpty() && (!db || db->threadByRemoteId(accountId, tid).messageCount == 0))
+            missing << tid;
+    }
+    return missing;
+}
+
 } // namespace
 
 GmailApiProvider::GmailApiProvider(const AccountRecord &account, DbStore *db, SecretStore *secrets, QObject *parent)
@@ -423,7 +433,7 @@ void GmailApiProvider::fetchBatchPaced(
 
     auto st = std::make_shared<BatchState>();
     st->ids = ids;
-    const int spacingMs = isLoopbackApi() ? 0 : 150;
+    const int spacingMs = isLoopbackApi() ? 0 : 250;
     auto pump = std::make_shared<std::function<void()>>();
 
     *pump = [this, st, pathPrefix, isThread, spacingMs, pump, cb]() mutable {
@@ -527,20 +537,17 @@ void GmailApiProvider::syncInitial(std::function<void(const SyncSummary &summary
                 if (okS)
                     processSendAsJson(sendJson.value("sendAs").toArray());
 
-                apiRequest("GET", "/threads?maxResults=40", {}, [this, historyId, cb = std::move(cb)](
+                apiRequest("GET", "/threads?maxResults=25", {}, [this, historyId, cb = std::move(cb)](
                                                                    bool okT, int, const QJsonObject &thList,
                                                                    const QString &errT, bool authErrT, bool) mutable {
                     if (!okT) {
                         cb({false, authErrT, 0, {}, {}, errT});
                         return;
                     }
-                    QStringList threadIds;
-                    for (const auto &tv : thList.value("threads").toArray()) {
-                        const QString tid = tv.toObject().value("id").toString();
-                        if (!tid.isEmpty())
-                            threadIds << tid;
-                    }
-                    if (threadIds.isEmpty()) {
+                    const QStringList missingThreadIds = filterUncachedThreadIds(thList, m_db, m_account.id);
+                    if (missingThreadIds.isEmpty()) {
+                        if (m_db)
+                            m_db->recalculateMailboxCounts(m_account.id);
                         refreshInboxLabelCount([this, historyId, cb = std::move(cb)]() mutable {
                             if (m_db) {
                                 if (!historyId.isEmpty())
@@ -552,9 +559,9 @@ void GmailApiProvider::syncInitial(std::function<void(const SyncSummary &summary
                         return;
                     }
 
-                    fetchThreadsPaced(threadIds, [this, historyId, cb = std::move(cb)](
-                                                     bool okBatch, const QList<MessageRecord> &msgs,
-                                                     const QString &batchErr, bool batchAuthErr) mutable {
+                    fetchThreadsPaced(missingThreadIds, [this, historyId, cb = std::move(cb)](
+                                                            bool okBatch, const QList<MessageRecord> &msgs,
+                                                            const QString &batchErr, bool batchAuthErr) mutable {
                         if (!msgs.isEmpty() && m_db)
                             m_db->upsertMessagesBatch(m_account.id, msgs, true);
                         if (!okBatch) {
@@ -581,26 +588,21 @@ void GmailApiProvider::syncMailbox(const QString &remoteMailboxId, std::function
         cb({true, false, 0, {}, {}, {}});
         return;
     }
-    apiRequest("GET", QString("/threads?labelIds=%1&maxResults=35").arg(QString::fromLatin1(QUrl::toPercentEncoding(remoteMailboxId))),
+    apiRequest("GET", QString("/threads?labelIds=%1&maxResults=20").arg(QString::fromLatin1(QUrl::toPercentEncoding(remoteMailboxId))),
                {}, [this, cb = std::move(cb)](bool okT, int, const QJsonObject &thList, const QString &errT,
                                              bool authErrT, bool) mutable {
                    if (!okT) {
                        cb({false, authErrT, 0, {}, {}, errT});
                        return;
                    }
-                   QStringList threadIds;
-                   for (const auto &tv : thList.value("threads").toArray()) {
-                       const QString tid = tv.toObject().value("id").toString();
-                       if (!tid.isEmpty())
-                           threadIds << tid;
-                   }
-                   if (threadIds.isEmpty()) {
+                   const QStringList missingThreadIds = filterUncachedThreadIds(thList, m_db, m_account.id);
+                   if (missingThreadIds.isEmpty()) {
                        cb({true, false, 0, {}, {}, {}});
                        return;
                    }
-                   fetchThreadsPaced(threadIds, [this, cb = std::move(cb)](
-                                                    bool okBatch, const QList<MessageRecord> &msgs,
-                                                    const QString &batchErr, bool batchAuthErr) mutable {
+                   fetchThreadsPaced(missingThreadIds, [this, cb = std::move(cb)](
+                                                           bool okBatch, const QList<MessageRecord> &msgs,
+                                                           const QString &batchErr, bool batchAuthErr) mutable {
                        if (!msgs.isEmpty() && m_db)
                            m_db->upsertMessagesBatch(m_account.id, msgs, false);
                        cb({okBatch, batchAuthErr, 0, {}, {}, batchErr});
