@@ -179,6 +179,11 @@ Rectangle {
                 required property bool hasRemoteImages
                 required property bool expanded
                 required property var attachments
+                required property bool hasInvite
+                required property string inviteTitle
+                required property string inviteTimeText
+                required property string inviteOrganizer
+                required property string inviteRsvpStatus // "", "NEEDS-ACTION", "ACCEPTED", "TENTATIVE", "DECLINED"
 
                 width: ListView.view.width
                 height: card.implicitHeight
@@ -311,6 +316,128 @@ Rectangle {
                                     text: qsTr("Load Images")
                                     implicitHeight: 24
                                     onClicked: backend.allowRemoteImagesForThread()
+                                }
+                            }
+                        }
+
+                        // Calendar Invitation (.ics) banner card
+                        Rectangle {
+                            id: inviteBanner
+                            objectName: "inviteBanner"
+                            Layout.fillWidth: true
+                            implicitHeight: inviteCol.implicitHeight + 20
+                            visible: msgDelegate.expanded && msgDelegate.hasInvite
+                            color: theme.surfaceMuted
+                            border.color: theme.borderStrong
+                            border.width: 1
+                            radius: Math.min(4, theme.radius)
+
+                            ColumnLayout {
+                                id: inviteCol
+                                anchors.fill: parent
+                                anchors.margins: 10
+                                spacing: 8
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    Label {
+                                        text: qsTr("Calendar Invitation")
+                                        font.pixelSize: Math.max(10, theme.textSize - 2)
+                                        font.bold: true
+                                        color: theme.accent
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+
+                                    Rectangle {
+                                        id: inviteStatusPill
+                                        readonly property color pillColor: msgDelegate.inviteRsvpStatus === "ACCEPTED"
+                                                                           ? theme.success
+                                                                           : (msgDelegate.inviteRsvpStatus === "TENTATIVE" ? theme.warning : theme.danger)
+                                        visible: msgDelegate.inviteRsvpStatus === "ACCEPTED"
+                                                 || msgDelegate.inviteRsvpStatus === "TENTATIVE"
+                                                 || msgDelegate.inviteRsvpStatus === "DECLINED"
+                                        implicitWidth: inviteStatusLbl.implicitWidth + 12
+                                        implicitHeight: 20
+                                        radius: Math.min(3, theme.radius)
+                                        color: theme.background
+                                        border.color: pillColor
+                                        border.width: 1
+
+                                        Label {
+                                            id: inviteStatusLbl
+                                            anchors.centerIn: parent
+                                            text: msgDelegate.inviteRsvpStatus === "ACCEPTED"
+                                                  ? qsTr("Accepted")
+                                                  : (msgDelegate.inviteRsvpStatus === "TENTATIVE" ? qsTr("Tentative") : qsTr("Declined"))
+                                            font.pixelSize: Math.max(10, theme.textSize - 2)
+                                            font.bold: true
+                                            color: inviteStatusPill.pillColor
+                                        }
+                                    }
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: msgDelegate.inviteTitle.length > 0 ? msgDelegate.inviteTitle : qsTr("Untitled Event")
+                                    font.bold: true
+                                    font.pixelSize: theme.textSize + 1
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: msgDelegate.inviteTimeText.length > 0 || msgDelegate.inviteOrganizer.length > 0
+                                    text: (msgDelegate.inviteTimeText.length > 0 && msgDelegate.inviteOrganizer.length > 0)
+                                          ? qsTr("%1  •  Organizer: %2").arg(msgDelegate.inviteTimeText, msgDelegate.inviteOrganizer)
+                                          : (msgDelegate.inviteTimeText.length > 0
+                                             ? msgDelegate.inviteTimeText
+                                             : qsTr("Organizer: %1").arg(msgDelegate.inviteOrganizer))
+                                    font.pixelSize: Math.max(11, theme.textSize - 1)
+                                    color: theme.textMuted
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+
+                                    AccentButton {
+                                        objectName: "inviteAcceptBtn"
+                                        text: qsTr("Accept")
+                                        highlighted: msgDelegate.inviteRsvpStatus === "ACCEPTED"
+                                        flat: msgDelegate.inviteRsvpStatus !== "ACCEPTED"
+                                        implicitHeight: 26
+                                        onClicked: backend.rsvpMessageInvite(msgDelegate.messageId, "ACCEPTED")
+                                    }
+
+                                    AccentButton {
+                                        objectName: "inviteMaybeBtn"
+                                        text: qsTr("Maybe")
+                                        highlighted: msgDelegate.inviteRsvpStatus === "TENTATIVE"
+                                        flat: msgDelegate.inviteRsvpStatus !== "TENTATIVE"
+                                        implicitHeight: 26
+                                        onClicked: backend.rsvpMessageInvite(msgDelegate.messageId, "TENTATIVE")
+                                    }
+
+                                    AccentButton {
+                                        objectName: "inviteDeclineBtn"
+                                        text: qsTr("Decline")
+                                        highlighted: msgDelegate.inviteRsvpStatus === "DECLINED"
+                                        flat: msgDelegate.inviteRsvpStatus !== "DECLINED"
+                                        implicitHeight: 26
+                                        onClicked: backend.rsvpMessageInvite(msgDelegate.messageId, "DECLINED")
+                                    }
+
+                                    AccentButton {
+                                        objectName: "inviteOpenCalBtn"
+                                        text: qsTr("Add / Open Calendar")
+                                        flat: true
+                                        implicitHeight: 26
+                                        onClicked: backend.openInviteInCalendar(msgDelegate.messageId)
+                                    }
                                 }
                             }
                         }

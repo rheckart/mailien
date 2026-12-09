@@ -10,6 +10,9 @@
         <file alias="ComposeOverlay.qml">ComposeOverlay.qml</file>
         <file alias="LabelPickerPopup.qml">LabelPickerPopup.qml</file>
         <file alias="SettingsDialog.qml">SettingsDialog.qml</file>
+        <file alias="CalendarView.qml">CalendarView.qml</file>
+        <file alias="EventEditorDialog.qml">EventEditorDialog.qml</file>
+        <file alias="ContactsView.qml">ContactsView.qml</file>
         <file alias="Phase2Placeholder.qml">Phase2Placeholder.qml</file>
         <file alias="mailien.svg">../share/mailien.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>

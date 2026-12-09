@@ -20,13 +20,35 @@ ApplicationWindow {
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     property bool sidebarVisible: true
+    property bool forceQuitRequested: false
 
     readonly property bool typing: (activeFocusItem !== null
                                     && (activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit))
                                    || backend.composeOpen
                                    || backend.settingsOpen
+                                   || Boolean(backend.eventEditorOpen)
                                    || labelPicker.opened
                                    || help.opened
+
+    onClosing: function(close) {
+        if (!win.forceQuitRequested && backend && backend.keepInTray && backend.trayAvailable) {
+            close.accepted = false
+            win.hide()
+        }
+    }
+
+    Connections {
+        target: backend
+        function onShowWindowRequested() {
+            win.show()
+            win.raise()
+            win.requestActivate()
+        }
+        function onQuitRequested() {
+            win.forceQuitRequested = true
+            Qt.quit()
+        }
+    }
 
     // Single-key Omamail shortcuts (disabled while typing or inside modals)
     Shortcut { sequence: "j"; enabled: !win.typing && backend.activeModule === 0; onActivated: moveThreadSelection(1) }
@@ -43,7 +65,7 @@ ApplicationWindow {
     Shortcut { sequence: "/"; enabled: !win.typing && backend.activeModule === 0; onActivated: searchField.forceActiveFocus() }
     Shortcut { sequence: "["; enabled: !win.typing && backend.activeModule === 0; onActivated: win.sidebarVisible = !win.sidebarVisible }
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: help.opened ? help.close() : help.open() }
-    Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
+    Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: { win.forceQuitRequested = true; Qt.quit() } }
 
     // Standard desktop shortcuts
     Shortcut { sequence: "Ctrl+N"; onActivated: backend.openNewCompose() }
@@ -52,12 +74,12 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+F"; enabled: !backend.composeOpen; onActivated: backend.openForward() }
     Shortcut { sequence: "Ctrl+E"; onActivated: { backend.setActiveModule(0); searchField.forceActiveFocus() } }
     Shortcut { sequence: "Ctrl+,"; onActivated: backend.setSettingsOpen(!backend.settingsOpen) }
-    Shortcut { sequence: "Ctrl+Q"; context: Qt.ApplicationShortcut; onActivated: Qt.quit() }
+    Shortcut { sequence: "Ctrl+Q"; context: Qt.ApplicationShortcut; onActivated: { win.forceQuitRequested = true; Qt.quit() } }
     Shortcut { sequence: "Delete"; enabled: !win.typing && backend.activeModule === 0; onActivated: backend.trashSelected() }
     Shortcut { sequence: "Shift+Delete"; enabled: !win.typing && backend.activeModule === 0; onActivated: backend.purgeSelected() }
     Shortcut {
         sequence: "Escape"
-        enabled: !help.opened && !labelPicker.opened && !backend.composeOpen && !backend.settingsOpen && searchField.activeFocus
+        enabled: !help.opened && !labelPicker.opened && !backend.composeOpen && !backend.settingsOpen && !Boolean(backend.eventEditorOpen) && searchField.activeFocus
         onActivated: {
             searchField.text = ""
             backend.setSearchQuery("")
@@ -301,14 +323,12 @@ ApplicationWindow {
                     }
                 }
 
-                Phase2Placeholder {
-                    moduleTitle: qsTr("Calendar")
-                    moduleDescription: qsTr("Day, Week, Month, and Agenda calendar views with Fastmail CalDAV and Google Calendar two-way sync and invitation RSVP.")
+                CalendarView {
+                    rightToLeft: win.rightToLeft
                 }
 
-                Phase2Placeholder {
-                    moduleTitle: qsTr("Contacts")
-                    moduleDescription: qsTr("Unified searchable address book synced with Fastmail CardDAV and Google Contacts, plus correspondent detail cards.")
+                ContactsView {
+                    rightToLeft: win.rightToLeft
                 }
             }
 
@@ -414,6 +434,10 @@ ApplicationWindow {
     }
 
     ComposeOverlay {
+        rightToLeft: win.rightToLeft
+    }
+
+    EventEditorDialog {
         rightToLeft: win.rightToLeft
     }
 

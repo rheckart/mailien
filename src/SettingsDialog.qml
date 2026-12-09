@@ -126,60 +126,148 @@ Popup {
                             id: accountsRepeater
                             model: backend.accountsModel
                             delegate: Rectangle {
+                                id: accCard
                                 required property string accountId
                                 required property string provider
                                 required property string providerLabel
                                 required property string email
+                                required property bool hasAppPassword
                                 required property string status
                                 required property string lastError
                                 required property string lastSyncText
+                                property bool editingAppPassword: false
 
                                 Layout.fillWidth: true
-                                implicitHeight: accRow.implicitHeight + 16
+                                implicitHeight: accCol.implicitHeight + 20
                                 color: theme.surfaceMuted
                                 border.color: theme.borderColor
                                 radius: Math.min(4, theme.radius)
 
-                                RowLayout {
-                                    id: accRow
+                                ColumnLayout {
+                                    id: accCol
                                     anchors.fill: parent
                                     anchors.margins: 10
-                                    spacing: 10
+                                    spacing: 8
 
-                                    ColumnLayout {
+                                    RowLayout {
                                         Layout.fillWidth: true
-                                        spacing: 2
-                                        Label { text: email; font.bold: true }
-                                        Label {
-                                            text: qsTr("%1  •  Status: %2  •  Last sync: %3").arg(providerLabel, status, lastSyncText)
-                                            font.pixelSize: Math.max(11, theme.textSize - 2)
-                                            color: status === "ok" ? theme.textMuted : theme.warning
-                                        }
-                                        Label {
-                                            visible: lastError.length > 0
+                                        spacing: 10
+
+                                        ColumnLayout {
                                             Layout.fillWidth: true
-                                            text: lastError
-                                            wrapMode: Text.Wrap
-                                            color: theme.danger
-                                            font.pixelSize: Math.max(11, theme.textSize - 2)
+                                            spacing: 2
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 8
+                                                Label { text: accCard.email; font.bold: true }
+
+                                                Rectangle {
+                                                    visible: accCard.provider === "fastmail_jmap" && !accCard.hasAppPassword
+                                                    implicitWidth: missingPwLbl.implicitWidth + 10
+                                                    implicitHeight: 18
+                                                    radius: Math.min(3, theme.radius)
+                                                    color: theme.background
+                                                    border.color: theme.warning
+                                                    border.width: 1
+
+                                                    Label {
+                                                        id: missingPwLbl
+                                                        anchors.centerIn: parent
+                                                        text: qsTr("App Password missing")
+                                                        font.pixelSize: Math.max(10, theme.textSize - 3)
+                                                        color: theme.warning
+                                                    }
+                                                }
+                                            }
+
+                                            Label {
+                                                text: qsTr("%1  •  Status: %2  •  Last sync: %3").arg(accCard.providerLabel, accCard.status, accCard.lastSyncText)
+                                                font.pixelSize: Math.max(11, theme.textSize - 2)
+                                                color: accCard.status === "ok" ? theme.textMuted : theme.warning
+                                            }
+                                            Label {
+                                                visible: accCard.lastError.length > 0
+                                                Layout.fillWidth: true
+                                                text: accCard.lastError
+                                                wrapMode: Text.Wrap
+                                                color: theme.danger
+                                                font.pixelSize: Math.max(11, theme.textSize - 2)
+                                            }
+                                        }
+
+                                        AccentButton {
+                                            visible: accCard.provider === "fastmail_jmap"
+                                            text: qsTr("App Password")
+                                            flat: !accCard.editingAppPassword
+                                            highlighted: accCard.editingAppPassword
+                                            onClicked: {
+                                                accCard.editingAppPassword = !accCard.editingAppPassword
+                                                if (accCard.editingAppPassword)
+                                                    calPwField.forceActiveFocus()
+                                            }
+                                        }
+                                        AccentButton {
+                                            visible: accCard.provider === "gmail_oauth"
+                                            text: qsTr("Reconnect")
+                                            flat: true
+                                            onClicked: backend.reconnectGmailAccount(accCard.accountId)
+                                        }
+                                        AccentButton {
+                                            text: qsTr("Test")
+                                            flat: true
+                                            onClicked: backend.testAccount(accCard.accountId)
+                                        }
+                                        AccentButton {
+                                            text: qsTr("Remove")
+                                            flat: true
+                                            onClicked: backend.removeAccount(accCard.accountId)
                                         }
                                     }
 
-                                    AccentButton {
-                                        visible: provider === "gmail_oauth"
-                                        text: qsTr("Reconnect")
-                                        flat: true
-                                        onClicked: backend.reconnectGmailAccount(accountId)
-                                    }
-                                    AccentButton {
-                                        text: qsTr("Test")
-                                        flat: true
-                                        onClicked: backend.testAccount(accountId)
-                                    }
-                                    AccentButton {
-                                        text: qsTr("Remove")
-                                        flat: true
-                                        onClicked: backend.removeAccount(accountId)
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        visible: accCard.provider === "fastmail_jmap" && accCard.editingAppPassword
+                                        spacing: 8
+
+                                        FlatTextField {
+                                            id: calPwField
+                                            Layout.fillWidth: true
+                                            implicitHeight: 30
+                                            echoMode: TextInput.Password
+                                            placeholderText: accCard.hasAppPassword
+                                                             ? qsTr("Enter new Fastmail CalDAV/CardDAV App Password")
+                                                             : qsTr("Enter Fastmail CalDAV/CardDAV App Password")
+                                            onAccepted: {
+                                                if (text.trim().length > 0) {
+                                                    backend.updateFastmailAppPassword(accCard.accountId, text)
+                                                    text = ""
+                                                    accCard.editingAppPassword = false
+                                                }
+                                            }
+                                        }
+
+                                        AccentButton {
+                                            text: qsTr("Save")
+                                            highlighted: true
+                                            implicitHeight: 30
+                                            enabled: calPwField.text.trim().length > 0
+                                            onClicked: {
+                                                backend.updateFastmailAppPassword(accCard.accountId, calPwField.text)
+                                                calPwField.text = ""
+                                                accCard.editingAppPassword = false
+                                            }
+                                        }
+
+                                        AccentButton {
+                                            text: qsTr("Cancel")
+                                            flat: true
+                                            implicitHeight: 30
+                                            onClicked: {
+                                                calPwField.text = ""
+                                                accCard.editingAppPassword = false
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -589,6 +677,46 @@ Popup {
                         Switch {
                             checked: backend.defaultMailClient
                             onToggled: backend.setDefaultMailClient(checked)
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label { text: qsTr("Keep running in Omarchy system tray on close"); font.bold: true }
+                            Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                text: qsTr("Hide window to the StatusNotifier tray icon when closed instead of quitting.")
+                                color: theme.textMuted
+                                font.pixelSize: Math.max(11, theme.textSize - 1)
+                            }
+                        }
+                        Switch {
+                            checked: Boolean(backend.keepInTray)
+                            onToggled: backend.setKeepInTray(checked)
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label { text: qsTr("Calendar event reminder notifications"); font.bold: true }
+                            Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                text: qsTr("Send an urgent OS notification before upcoming calendar events.")
+                                color: theme.textMuted
+                                font.pixelSize: Math.max(11, theme.textSize - 1)
+                            }
+                        }
+                        Switch {
+                            checked: Boolean(backend.eventRemindersEnabled)
+                            onToggled: backend.setEventRemindersEnabled(checked)
                         }
                     }
 
