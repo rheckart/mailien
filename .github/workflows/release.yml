@@ -68,7 +68,7 @@ jobs:
           AUR_MAINTAINER: ${{ vars.AUR_MAINTAINER || 'Rob Heckart <rheckart@users.noreply.github.com>' }}
         run: |
           set -euo pipefail
-          PKG_DIR="$GITHUB_WORKSPACE/.release-pkg"
+          PKG_DIR="$GITHUB_WORKSPACE/release-pkg"
           rm -rf "$PKG_DIR"
           mkdir -p "$PKG_DIR"
 
@@ -130,8 +130,8 @@ jobs:
         with:
           name: arch-package
           path: |
-            .release-pkg/mailien-*.pkg.tar.zst
-            .release-pkg/SHA256SUMS
+            release-pkg/mailien-*.pkg.tar.zst
+            release-pkg/SHA256SUMS
           if-no-files-found: error
 
       - name: Upload AUR metadata artifact
@@ -139,8 +139,9 @@ jobs:
         with:
           name: aur-metadata
           path: |
-            .release-pkg/PKGBUILD
-            .release-pkg/.SRCINFO
+            release-pkg/PKGBUILD
+            release-pkg/.SRCINFO
+          include-hidden-files: true
           if-no-files-found: error
 
   github-release:
