@@ -7,6 +7,7 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QSurfaceFormat>
 #include <QTimer>
 #include <QUrl>
 #include <QVariantMap>
@@ -33,8 +34,20 @@ int main(int argc, char *argv[]) {
 
     const bool offscreen = qEnvironmentVariable("QT_QPA_PLATFORM") == "offscreen"
                            || !qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT");
-    if (!offscreen)
+    if (!offscreen) {
+        // Mailien is a fully opaque desktop window. Request zero alpha buffer
+        // bits and, on Hyprland (which never uses Qt CSD), avoid QtWayland's
+        // automatic ARGB8888 CSD surface promotion so WebEngine/Chromium GPU
+        // textures can never punch transparent holes through to the wallpaper.
+        QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
+        fmt.setAlphaBufferSize(0);
+        QSurfaceFormat::setDefaultFormat(fmt);
+        if (!qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE")
+            && !qEnvironmentVariableIsSet("QT_WAYLAND_DISABLE_WINDOWDECORATION")) {
+            qputenv("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1");
+        }
         QtWebEngineQuick::initialize();
+    }
 
     QGuiApplication app(argc, argv);
     app.setApplicationName("mailien");

@@ -9,8 +9,8 @@ public:
     explicit MailUrlInterceptor(QObject *parent = nullptr)
         : QWebEngineUrlRequestInterceptor(parent) {}
 
-    void setAllowRemote(bool allow) { m_allowRemote.store(allow, std::memory_order_relaxed); }
-    bool allowRemote() const { return m_allowRemote.load(std::memory_order_relaxed); }
+    void setAllowRemote(bool allow) { m_allowRemote.store(allow, std::memory_order_release); }
+    bool allowRemote() const { return m_allowRemote.load(std::memory_order_acquire); }
 
     void interceptRequest(QWebEngineUrlRequestInfo &info) override;
 

@@ -1,12 +1,18 @@
 import QtQuick
 import QtWebEngine
 
-Item {
+Rectangle {
     id: root
+    color: theme.background
+    clip: true
     property string htmlContent: ""
+    property bool remoteImagesAllowed: false
     property var scrollTarget: null
     property int contentHeight: 160
     property string loadedHtml: ""
+    property bool loadedRemoteImagesAllowed: false
+    property bool loadScheduled: false
+    property int renderRecoveryAttempts: 0
     readonly property int minWebHeight: 120
     readonly property int maxWebHeight: 4800
 
@@ -33,13 +39,29 @@ Item {
         )
     }
 
+    function scheduleLoad() {
+        if (root.loadScheduled)
+            return
+        root.loadScheduled = true
+        Qt.callLater(root.loadIfNeeded)
+    }
+
     function loadIfNeeded() {
-        if (root.htmlContent === root.loadedHtml)
+        root.loadScheduled = false
+        if (root.htmlContent.length === 0) {
+            root.loadedHtml = ""
+            root.loadedRemoteImagesAllowed = root.remoteImagesAllowed
+            return
+        }
+        let htmlChanged = (root.htmlContent !== root.loadedHtml)
+        let remoteChanged = (root.remoteImagesAllowed !== root.loadedRemoteImagesAllowed)
+        if (!htmlChanged && !remoteChanged)
             return
         root.loadedHtml = root.htmlContent
-        root.contentHeight = 160
-        if (root.htmlContent.length > 0)
-            web.loadHtml(root.htmlContent, "about:blank")
+        root.loadedRemoteImagesAllowed = root.remoteImagesAllowed
+        if (htmlChanged || !root.remoteImagesAllowed)
+            root.contentHeight = 160
+        web.loadHtml(root.htmlContent, "about:blank")
     }
 
     Timer {
@@ -47,6 +69,13 @@ Item {
         interval: 80
         repeat: false
         onTriggered: root.measureDomHeight()
+    }
+
+    Timer {
+        id: renderRecoveryTimer
+        interval: 120
+        repeat: false
+        onTriggered: root.scheduleLoad()
     }
 
     onWidthChanged: {
@@ -59,7 +88,7 @@ Item {
         anchors.fill: parent
         visible: root.htmlContent.length > 0
         profile: backend.webProfile
-        backgroundColor: theme.background
+        backgroundColor: Qt.rgba(theme.background.r, theme.background.g, theme.background.b, 1.0)
         settings.javascriptEnabled: false
         settings.pluginsEnabled: false
         settings.localContentCanAccessRemoteUrls: false
@@ -70,6 +99,7 @@ Item {
 
         onLoadingChanged: function(info) {
             if (info.status === WebEngineView.LoadSucceededStatus) {
+                root.renderRecoveryAttempts = 0
                 if (web.contentsSize.height > 0)
                     root.applyContentsHeight(web.contentsSize.height)
                 root.measureDomHeight()
@@ -79,6 +109,13 @@ Item {
             if (web.contentsSize.height > 0)
                 root.applyContentsHeight(web.contentsSize.height)
         }
+        onRenderProcessTerminated: function(terminationStatus, exitCode) {
+            if (root.htmlContent.length > 0 && root.renderRecoveryAttempts < 2) {
+                root.renderRecoveryAttempts += 1
+                root.loadedHtml = ""
+                renderRecoveryTimer.restart()
+            }
+        }
         onNavigationRequested: function(request) {
             if (request.navigationType === WebEngineNavigationRequest.LinkClickedNavigation) {
                 request.reject()
@@ -86,7 +123,7 @@ Item {
             }
         }
 
-        Component.onCompleted: root.loadIfNeeded()
+        Component.onCompleted: root.scheduleLoad()
     }
 
     // Intercept vertical wheel/trackpad scrolling above WebEngineView so scrolling
@@ -141,5 +178,6 @@ Item {
         }
     }
 
-    onHtmlContentChanged: root.loadIfNeeded()
+    onHtmlContentChanged: root.scheduleLoad()
+    onRemoteImagesAllowedChanged: root.scheduleLoad()
 }

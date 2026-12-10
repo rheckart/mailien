@@ -128,6 +128,7 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
         m_remoteImagesDefault = m_db->setting("remote_images_default", "block");
         m_notificationsEnabled = m_db->setting("notifications_enabled", "1") == "1";
     }
+    updateInterceptorRemotePolicy();
     m_defaultMailClient = DesktopIntegration::isDefaultMailClient({}, false);
 
     m_syncEngine = new SyncEngine(m_db, m_secrets, this);
@@ -402,9 +403,9 @@ void Backend::selectThread(const QString &threadId) {
         return;
     }
     m_selectedThreadId = tid;
-    refreshSelectedThread();
     updateInterceptorRemotePolicy();
     emit remoteImagesChanged();
+    refreshSelectedThread();
 
     if (!tid.isEmpty() && m_db) {
         const auto tr = m_db->thread(tid);

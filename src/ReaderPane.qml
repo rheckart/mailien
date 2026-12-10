@@ -459,6 +459,7 @@ Rectangle {
                                     elide: Text.ElideRight
                                 }
                                 AccentButton {
+                                    objectName: "loadImagesBtn"
                                     text: qsTr("Load Images")
                                     implicitHeight: 24
                                     onClicked: backend.allowRemoteImagesForThread()
@@ -592,6 +593,13 @@ Rectangle {
                             visible: msgDelegate.expanded && backend.webEngineAvailable && status !== Loader.Error
                             active: msgDelegate.expanded && backend.webEngineAvailable
                             source: "qrc:/HtmlWebView.qml"
+                        }
+
+                        Binding {
+                            target: webBodyLoader.item
+                            property: "remoteImagesAllowed"
+                            value: backend.remoteImagesShown
+                            when: webBodyLoader.status === Loader.Ready
                         }
 
                         Binding {

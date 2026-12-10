@@ -45,6 +45,7 @@
 #include "translator.h"
 #include "tray_service.h"
 #include "vcard_codec.h"
+#include "web_interceptor.h"
 
 namespace {
 
@@ -4024,6 +4025,101 @@ private slots:
             QVERIFY(requestsSeen.contains("DELETE /drafts/d_100"));
             QVERIFY(db.message(acc.id + "::m::gm_draft_m2").id.isEmpty());
         }
+    }
+
+    void remoteImagesLoadingAndOpaqueWebView() {
+        // 1. Protocol-relative image/CSS URLs are normalized to https:// and flagged as remote images,
+        //    while plain clickable <a href="//..."> links are untouched.
+        const auto protoSan = HtmlSanitizer::sanitize(
+            QStringLiteral("<p><a href=\"//example.com/page\">Link</a><img src=\"//cdn.example.com/hero.png\"><div style=\"background:url(//cdn.example.com/bg.jpg)\"></div></p>"));
+        QVERIFY(protoSan.hasRemoteImages);
+        QVERIFY(protoSan.sanitizedHtml.contains(QStringLiteral("src=\"https://cdn.example.com/hero.png\"")));
+        QVERIFY(protoSan.sanitizedHtml.contains(QStringLiteral("url(https://cdn.example.com/bg.jpg)")));
+        QVERIFY(protoSan.sanitizedHtml.contains(QStringLiteral("href=\"//example.com/page\"")));
+
+        // 2. Backend remote images policy updates BEFORE threadMessagesModel resets when switching threads
+        //    and emits remoteImagesChanged so HtmlWebView reloads on "Load Images" or Settings toggle.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Theme theme(dir.path());
+        DbStore db(":memory:");
+        QVERIFY(db.open());
+        InMemorySecretStore secrets;
+        Backend backend(&theme, &db, &secrets, nullptr, true, false);
+
+        QString blockedThreadId;
+        QString remoteThreadId;
+        const auto threads = db.queryThreads("unified:inbox", "all", {}, 50, 0);
+        for (const auto &t : threads) {
+            bool hasRemote = false;
+            for (const auto &m : db.threadMessages(t.id)) {
+                if (m.hasRemoteImages)
+                    hasRemote = true;
+            }
+            if (hasRemote && remoteThreadId.isEmpty())
+                remoteThreadId = t.id;
+            else if (!hasRemote && blockedThreadId.isEmpty())
+                blockedThreadId = t.id;
+        }
+        QVERIFY(!remoteThreadId.isEmpty());
+        QVERIFY(!blockedThreadId.isEmpty());
+
+        backend.selectThread(remoteThreadId);
+        QCOMPARE(backend.remoteImagesShown(), false);
+
+        QSignalSpy remoteSpy(&backend, &Backend::remoteImagesChanged);
+        backend.allowRemoteImagesForThread();
+        QCOMPARE(backend.remoteImagesShown(), true);
+        QVERIFY(remoteSpy.count() >= 1);
+
+        // Verify remoteImagesShown is already updated BEFORE modelReset fires when switching threads.
+        auto *msgModel = qobject_cast<QAbstractItemModel *>(backend.threadMessagesModel());
+        QVERIFY(msgModel);
+        bool remoteStateAtReset = true;
+        QMetaObject::Connection conn = connect(msgModel, &QAbstractItemModel::modelReset, this, [&] {
+            remoteStateAtReset = backend.remoteImagesShown();
+        });
+        backend.selectThread(blockedThreadId);
+        QCOMPARE(remoteStateAtReset, false);
+        QCOMPARE(backend.remoteImagesShown(), false);
+
+        remoteStateAtReset = false;
+        backend.selectThread(remoteThreadId);
+        QCOMPARE(remoteStateAtReset, true);
+        QCOMPARE(backend.remoteImagesShown(), true);
+        disconnect(conn);
+
+        // Settings toggle ("allow" -> "block" -> "allow") updates remoteImagesShown and persists.
+        backend.selectThread(blockedThreadId);
+        QCOMPARE(backend.remoteImagesShown(), false);
+        remoteSpy.clear();
+        backend.setRemoteImagesDefault("allow");
+        QCOMPARE(backend.remoteImagesShown(), true);
+        QVERIFY(remoteSpy.count() >= 1);
+        QCOMPARE(db.setting("remote_images_default"), QString("allow"));
+
+        // Fresh Backend instance honors persisted remote_images_default = "allow" immediately.
+        Backend backendAllow(&theme, &db, &secrets, nullptr, false, false);
+        QCOMPARE(backendAllow.remoteImagesDefault(), QString("allow"));
+        QCOMPARE(backendAllow.remoteImagesShown(), true);
+
+        // 3. Verify QML wiring for remote image reloading and opaque WebEngineView backing.
+        QFile readerQml(":/ReaderPane.qml");
+        QVERIFY(readerQml.open(QIODevice::ReadOnly));
+        const QByteArray readerSrc = readerQml.readAll();
+        QVERIFY(readerSrc.contains("loadImagesBtn"));
+        QVERIFY(readerSrc.contains("property: \"remoteImagesAllowed\""));
+        QVERIFY(readerSrc.contains("value: backend.remoteImagesShown"));
+        QVERIFY(readerSrc.indexOf("property: \"remoteImagesAllowed\"")
+                < readerSrc.indexOf("property: \"htmlContent\""));
+
+        QFile webQml(":/HtmlWebView.qml");
+        QVERIFY(webQml.open(QIODevice::ReadOnly));
+        const QByteArray webSrc = webQml.readAll();
+        QVERIFY(webSrc.contains("Rectangle {"));
+        QVERIFY(webSrc.contains("property bool remoteImagesAllowed: false"));
+        QVERIFY(webSrc.contains("onRemoteImagesAllowedChanged:"));
+        QVERIFY(webSrc.contains("onRenderProcessTerminated:"));
     }
 };
 

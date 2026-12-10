@@ -68,6 +68,18 @@ HtmlSanitizeResult HtmlSanitizer::sanitize(const QString &rawHtml,
         out = rewritten;
     }
 
+    // Normalize protocol-relative resource URLs (src="//...", url(//...)) to https://
+    // because loadHtml(..., "about:blank") cannot resolve "//host/..." against about:blank.
+    static const QRegularExpression protoRelAttrRe(
+        R"re((\b(?:src|poster|background)\s*=\s*)(["'])\s*//)re",
+        QRegularExpression::CaseInsensitiveOption);
+    out.replace(protoRelAttrRe, "\\1\\2https://");
+
+    static const QRegularExpression protoRelCssRe(
+        R"re((url\(\s*["']?)\s*//)re",
+        QRegularExpression::CaseInsensitiveOption);
+    out.replace(protoRelCssRe, "\\1https://");
+
     // Detect remote images/stylesheets/media (clickable <a href="..."> links do NOT count).
     static const QRegularExpression remoteAttrRe(
         R"re(\b(?:src|srcset|poster|background)\s*=\s*(?:["']\s*https?:|https?:))re",
