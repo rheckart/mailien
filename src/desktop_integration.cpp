@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QLocalSocket>
 #include <QProcess>
 #include <QSaveFile>
@@ -33,8 +34,17 @@ QString fencedBlock() {
         "-- mailien:end");
 }
 
+bool shouldSuppressNotifications() {
+    return qEnvironmentVariable("QT_QPA_PLATFORM") == QLatin1String("offscreen")
+           || !qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT")
+           || QGuiApplication::platformName() == QLatin1String("offscreen")
+           || !qEnvironmentVariableIsEmpty("MAILIEN_DISABLE_NOTIFICATIONS");
+}
+
 void sendDesktopNotification(const QString &summary, const QString &body,
                              const QVariantMap &hints, int timeoutMs) {
+    if (shouldSuppressNotifications())
+        return;
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (!bus.isConnected())
         return;

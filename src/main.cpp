@@ -38,7 +38,7 @@ int main(int argc, char *argv[]) {
 
     QGuiApplication app(argc, argv);
     app.setApplicationName("mailien");
-    app.setApplicationVersion("0.1.0");
+    app.setApplicationVersion(QStringLiteral(MAILIEN_VERSION));
     app.setDesktopFileName("mailien");
     app.setWindowIcon(QIcon::fromTheme("mailien", QIcon(":/mailien.png")));
 

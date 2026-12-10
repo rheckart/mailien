@@ -8,16 +8,24 @@ Popup {
     id: root
     objectName: "composeOverlay"
     property bool rightToLeft: false
+    property bool linkBarOpen: false
+    property int linkSavedCursor: 0
+    property int linkSavedSelStart: 0
+    property int linkSavedSelEnd: 0
 
     anchors.centerIn: Overlay.overlay
-    width: Math.min(parent ? parent.width - 64 : 760, 760)
-    height: Math.min(parent ? parent.height - 64 : 620, 620)
+    width: Math.min(parent ? parent.width - 64 : 800, 800)
+    height: Math.min(parent ? parent.height - 64 : 640, 640)
     visible: backend.composeOpen
     modal: true
     focus: true
-    closePolicy: Popup.CloseOnEscape
+    closePolicy: linkBarOpen ? Popup.NoAutoClose : Popup.CloseOnEscape
     padding: 0
-    onClosed: if (backend.composeOpen) backend.closeCompose()
+    onClosed: {
+        linkBarOpen = false
+        if (backend.composeOpen)
+            backend.closeCompose()
+    }
 
     Overlay.modal: Rectangle {
         color: theme.light ? Qt.rgba(0, 0, 0, 0.30) : Qt.rgba(0, 0, 0, 0.58)
@@ -30,49 +38,73 @@ Popup {
         radius: theme.radius
     }
 
-    function wrapSelection(prefix, suffix) {
-        let s = bodyEditor.selectionStart
-        let e = bodyEditor.selectionEnd
-        if (e > s) {
-            let sel = bodyEditor.text.slice(s, e)
-            bodyEditor.remove(s, e)
-            bodyEditor.insert(s, prefix + sel + suffix)
-        } else {
-            let pos = bodyEditor.cursorPosition
-            bodyEditor.insert(pos, prefix + suffix)
-            bodyEditor.cursorPosition = pos + prefix.length
-        }
-        backend.setComposeBodyHtml(bodyEditor.text)
+    function openLinkBar() {
+        linkSavedCursor = bodyEditor.cursorPosition
+        linkSavedSelStart = bodyEditor.selectionStart
+        linkSavedSelEnd = bodyEditor.selectionEnd
+        backend.composeEditor.updateCursor(linkSavedCursor, linkSavedSelStart, linkSavedSelEnd)
+        let existingHref = backend.composeEditor.currentLinkHref
+        let existingText = backend.composeEditor.currentLinkText
+        let selText = backend.composeEditor.selectedText
+        linkTextField.text = existingHref.length > 0 ? existingText : selText.trim()
+        linkUrlField.text = existingHref
+        linkBarOpen = true
+        linkUrlField.forceActiveFocus()
+        if (linkUrlField.text.length > 0)
+            linkUrlField.selectAll()
+    }
+
+    function closeLinkBar() {
+        linkBarOpen = false
+        bodyEditor.forceActiveFocus()
+        backend.composeEditor.updateCursor(bodyEditor.cursorPosition, bodyEditor.selectionStart, bodyEditor.selectionEnd)
+    }
+
+    function submitLinkBar() {
+        if (linkUrlField.text.trim().length === 0)
+            return
+        backend.composeEditor.updateCursor(linkSavedCursor, linkSavedSelStart, linkSavedSelEnd)
+        backend.composeEditor.applyLink(linkUrlField.text, linkTextField.text)
+        linkBarOpen = false
         bodyEditor.forceActiveFocus()
     }
 
-    function quoteSelection() {
-        let txt = bodyEditor.text
-        let s = bodyEditor.selectionStart
-        let e = bodyEditor.selectionEnd
-        let lineStart = txt.lastIndexOf("\n", Math.max(0, s - 1))
-        lineStart = lineStart < 0 ? 0 : lineStart + 1
-        let lineEnd = txt.indexOf("\n", e)
-        if (lineEnd < 0)
-            lineEnd = txt.length
-        let slice = txt.slice(lineStart, lineEnd)
-        let quoted = slice.split("\n").map(function(line) { return "> " + line }).join("\n")
-        bodyEditor.remove(lineStart, lineEnd)
-        bodyEditor.insert(lineStart, quoted)
-        backend.setComposeBodyHtml(bodyEditor.text)
+    function runFormatAction(fn) {
+        backend.composeEditor.updateCursor(bodyEditor.cursorPosition, bodyEditor.selectionStart, bodyEditor.selectionEnd)
+        fn()
         bodyEditor.forceActiveFocus()
+    }
+
+    function syncFieldsFromBackend(force) {
+        if (force || (!toField.activeFocus && toField.text !== backend.composeTo))
+            toField.text = backend.composeTo
+        if (force || (!ccField.activeFocus && ccField.text !== backend.composeCc))
+            ccField.text = backend.composeCc
+        if (force || (!bccField.activeFocus && bccField.text !== backend.composeBcc))
+            bccField.text = backend.composeBcc
+        if (force || (!subjectField.activeFocus && subjectField.text !== backend.composeSubject))
+            subjectField.text = backend.composeSubject
+        if (fromBox.currentIndex !== backend.composeIdentityIndex)
+            fromBox.currentIndex = backend.composeIdentityIndex
     }
 
     onVisibleChanged: if (visible) {
-        bodyEditor.text = backend.composeBodyHtml
+        linkBarOpen = false
+        syncFieldsFromBackend(true)
         bodyEditor.cursorPosition = 0
+        bodyFlickable.contentY = 0
+        backend.composeEditor.updateCursor(0, 0, 0)
         if (toField.text.length === 0)
             toField.forceActiveFocus()
         else
             bodyEditor.forceActiveFocus()
     }
     onOpened: {
+        linkBarOpen = false
+        syncFieldsFromBackend(true)
         bodyEditor.cursorPosition = 0
+        bodyFlickable.contentY = 0
+        backend.composeEditor.updateCursor(0, 0, 0)
         if (toField.text.length === 0)
             toField.forceActiveFocus()
         else
@@ -82,15 +114,47 @@ Popup {
     Connections {
         target: backend
         function onComposeChanged() {
-            if (backend.composeOpen && bodyEditor.text !== backend.composeBodyHtml && !bodyEditor.activeFocus)
-                bodyEditor.text = backend.composeBodyHtml
+            if (backend.composeOpen)
+                root.syncFieldsFromBackend(false)
+        }
+    }
+
+    Connections {
+        target: backend.composeEditor
+        function onCursorMovedByEditor(newPos) {
+            bodyEditor.cursorPosition = newPos
         }
     }
 
     Shortcut {
         sequence: "Ctrl+Return"
-        enabled: root.visible
+        enabled: root.visible && !root.linkBarOpen
         onActivated: backend.sendCompose()
+    }
+    Shortcut {
+        sequence: "Ctrl+B"
+        enabled: root.visible && bodyEditor.activeFocus
+        onActivated: root.runFormatAction(function() { backend.composeEditor.toggleBold() })
+    }
+    Shortcut {
+        sequence: "Ctrl+I"
+        enabled: root.visible && bodyEditor.activeFocus
+        onActivated: root.runFormatAction(function() { backend.composeEditor.toggleItalic() })
+    }
+    Shortcut {
+        sequence: "Ctrl+U"
+        enabled: root.visible && bodyEditor.activeFocus
+        onActivated: root.runFormatAction(function() { backend.composeEditor.toggleUnderline() })
+    }
+    Shortcut {
+        sequence: "Ctrl+K"
+        enabled: root.visible && (bodyEditor.activeFocus || root.linkBarOpen)
+        onActivated: root.openLinkBar()
+    }
+    Shortcut {
+        sequence: "Escape"
+        enabled: root.visible && root.linkBarOpen
+        onActivated: root.closeLinkBar()
     }
 
     ColumnLayout {
@@ -113,7 +177,9 @@ Popup {
 
                 Label {
                     Layout.fillWidth: true
-                    text: backend.composeSubject.length > 0 ? backend.composeSubject : qsTr("New Message")
+                    text: backend.composeSubject.length > 0
+                          ? backend.composeSubject
+                          : (backend.composeEditingDraft ? qsTr("Edit Draft") : qsTr("New Message"))
                     font.bold: true
                     elide: Text.ElideRight
                 }
@@ -123,6 +189,7 @@ Popup {
                     color: theme.textFaint
                 }
                 AccentButton {
+                    objectName: "composeSaveCloseBtn"
                     text: qsTr("Save and Close")
                     flat: true
                     onClicked: backend.closeCompose()
@@ -247,6 +314,8 @@ Popup {
                 spacing: 8
                 Label { Layout.preferredWidth: 68; text: qsTr("Cc / Bcc"); color: theme.textMuted }
                 FlatTextField {
+                    id: ccField
+                    objectName: "composeCcField"
                     Layout.fillWidth: true
                     implicitHeight: 32
                     text: backend.composeCc
@@ -254,6 +323,8 @@ Popup {
                     onTextEdited: backend.setComposeCc(text)
                 }
                 FlatTextField {
+                    id: bccField
+                    objectName: "composeBccField"
                     Layout.fillWidth: true
                     implicitHeight: 32
                     text: backend.composeBcc
@@ -277,37 +348,218 @@ Popup {
                 }
             }
 
-            // Simple formatting strip
+            // Rich formatting toolbar
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 4
+                spacing: 3
+
                 AccentButton {
+                    objectName: "fmtBoldBtn"
                     text: "B"
                     font.bold: true
-                    flat: true
-                    onClicked: root.wrapSelection("**", "**")
+                    flat: !backend.composeEditor.bold
+                    highlighted: backend.composeEditor.bold
+                    implicitHeight: 26
+                    leftPadding: 8; rightPadding: 8
+                    focusPolicy: Qt.NoFocus
+                    onClicked: root.runFormatAction(function() { backend.composeEditor.toggleBold() })
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Bold (Ctrl+B)")
                 }
                 AccentButton {
+                    objectName: "fmtItalicBtn"
                     text: "I"
                     font.italic: true
-                    flat: true
-                    onClicked: root.wrapSelection("*", "*")
+                    flat: !backend.composeEditor.italic
+                    highlighted: backend.composeEditor.italic
+                    implicitHeight: 26
+                    leftPadding: 8; rightPadding: 8
+                    focusPolicy: Qt.NoFocus
+                    onClicked: root.runFormatAction(function() { backend.composeEditor.toggleItalic() })
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Italic (Ctrl+I)")
                 }
                 AccentButton {
-                    text: "Quote"
-                    flat: true
-                    onClicked: root.quoteSelection()
+                    objectName: "fmtUnderlineBtn"
+                    text: "U"
+                    font.underline: true
+                    flat: !backend.composeEditor.underline
+                    highlighted: backend.composeEditor.underline
+                    implicitHeight: 26
+                    leftPadding: 8; rightPadding: 8
+                    focusPolicy: Qt.NoFocus
+                    onClicked: root.runFormatAction(function() { backend.composeEditor.toggleUnderline() })
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Underline (Ctrl+U)")
                 }
+                AccentButton {
+                    objectName: "fmtStrikeBtn"
+                    text: "S"
+                    font.strikeout: true
+                    flat: !backend.composeEditor.strikethrough
+                    highlighted: backend.composeEditor.strikethrough
+                    implicitHeight: 26
+                    leftPadding: 8; rightPadding: 8
+                    focusPolicy: Qt.NoFocus
+                    onClicked: root.runFormatAction(function() { backend.composeEditor.toggleStrikethrough() })
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Strikethrough")
+                }
+
+                Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 16; color: theme.borderColor }
+
+                AccentButton {
+                    objectName: "fmtBulletBtn"
+                    text: "•"
+                    flat: !backend.composeEditor.bulletList
+                    highlighted: backend.composeEditor.bulletList
+                    implicitHeight: 26
+                    leftPadding: 8; rightPadding: 8
+                    focusPolicy: Qt.NoFocus
+                    onClicked: root.runFormatAction(function() { backend.composeEditor.toggleBulletList() })
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Bulleted list")
+                }
+                AccentButton {
+                    objectName: "fmtNumberBtn"
+                    text: "1."
+                    flat: !backend.composeEditor.numberedList
+                    highlighted: backend.composeEditor.numberedList
+                    implicitHeight: 26
+                    leftPadding: 7; rightPadding: 7
+                    focusPolicy: Qt.NoFocus
+                    onClicked: root.runFormatAction(function() { backend.composeEditor.toggleNumberedList() })
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Numbered list")
+                }
+                AccentButton {
+                    objectName: "fmtQuoteBtn"
+                    text: qsTr("Quote")
+                    flat: !backend.composeEditor.blockquote
+                    highlighted: backend.composeEditor.blockquote
+                    implicitHeight: 26
+                    leftPadding: 8; rightPadding: 8
+                    focusPolicy: Qt.NoFocus
+                    onClicked: root.runFormatAction(function() { backend.composeEditor.toggleBlockquote() })
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Quote")
+                }
+                AccentButton {
+                    objectName: "fmtCodeBtn"
+                    text: "</>"
+                    font.family: theme.fontMono
+                    flat: !backend.composeEditor.inlineCode
+                    highlighted: backend.composeEditor.inlineCode
+                    implicitHeight: 26
+                    leftPadding: 7; rightPadding: 7
+                    focusPolicy: Qt.NoFocus
+                    onClicked: root.runFormatAction(function() { backend.composeEditor.toggleInlineCode() })
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Inline code")
+                }
+
+                Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 16; color: theme.borderColor }
+
+                AccentButton {
+                    objectName: "fmtLinkBtn"
+                    text: qsTr("Link")
+                    flat: backend.composeEditor.currentLinkHref.length === 0 && !root.linkBarOpen
+                    highlighted: backend.composeEditor.currentLinkHref.length > 0 || root.linkBarOpen
+                    implicitHeight: 26
+                    leftPadding: 8; rightPadding: 8
+                    focusPolicy: Qt.NoFocus
+                    onClicked: root.openLinkBar()
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Insert or edit link (Ctrl+K)")
+                }
+                AccentButton {
+                    objectName: "fmtClearBtn"
+                    text: "Tx"
+                    flat: true
+                    implicitHeight: 26
+                    leftPadding: 7; rightPadding: 7
+                    focusPolicy: Qt.NoFocus
+                    onClicked: root.runFormatAction(function() { backend.composeEditor.clearFormatting() })
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Clear formatting")
+                }
+
                 Item { Layout.fillWidth: true }
+
                 AccentButton {
                     text: qsTr("Attach File")
                     flat: true
+                    implicitHeight: 26
+                    focusPolicy: Qt.NoFocus
                     onClicked: backend.addComposeAttachment()
+                }
+            }
+
+            // Inline link editor bar (Ctrl+K or Link button)
+            Rectangle {
+                id: linkBar
+                objectName: "composeLinkBar"
+                Layout.fillWidth: true
+                implicitHeight: linkBarRow.implicitHeight + 12
+                visible: root.linkBarOpen
+                color: theme.surfaceRaised
+                border.color: theme.accent
+                border.width: 1
+                radius: Math.min(4, theme.radius)
+
+                RowLayout {
+                    id: linkBarRow
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    spacing: 6
+
+                    FlatTextField {
+                        id: linkTextField
+                        objectName: "linkTextField"
+                        Layout.preferredWidth: 180
+                        implicitHeight: 28
+                        placeholderText: qsTr("Link text")
+                        onAccepted: root.submitLinkBar()
+                    }
+                    FlatTextField {
+                        id: linkUrlField
+                        objectName: "linkUrlField"
+                        Layout.fillWidth: true
+                        implicitHeight: 28
+                        placeholderText: qsTr("https://example.com")
+                        onAccepted: root.submitLinkBar()
+                    }
+                    AccentButton {
+                        objectName: "linkApplyBtn"
+                        text: qsTr("Apply")
+                        highlighted: true
+                        implicitHeight: 28
+                        enabled: linkUrlField.text.trim().length > 0
+                        onClicked: root.submitLinkBar()
+                    }
+                    AccentButton {
+                        objectName: "linkRemoveBtn"
+                        visible: backend.composeEditor.currentLinkHref.length > 0
+                        text: qsTr("Remove")
+                        flat: true
+                        implicitHeight: 28
+                        onClicked: {
+                            backend.composeEditor.updateCursor(root.linkSavedCursor, root.linkSavedSelStart, root.linkSavedSelEnd)
+                            backend.composeEditor.removeLink()
+                            root.closeLinkBar()
+                        }
+                    }
+                    AccentButton {
+                        text: qsTr("Cancel")
+                        flat: true
+                        implicitHeight: 28
+                        onClicked: root.closeLinkBar()
+                    }
                 }
             }
         }
 
-        // Body editor
+        // Body editor (WYSIWYG rich text)
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -319,26 +571,124 @@ Popup {
             radius: Math.min(4, theme.radius)
             clip: true
 
-            ScrollView {
+            ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: 1
-                contentWidth: availableWidth
-                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                spacing: 0
 
-                T.TextArea {
-                    id: bodyEditor
-                    objectName: "composeBodyEditor"
-                    textFormat: TextEdit.PlainText
-                    wrapMode: TextEdit.Wrap
-                    selectByMouse: true
-                    padding: 12
-                    color: theme.foreground
-                    selectionColor: theme.accent
-                    selectedTextColor: theme.accentForeground
-                    font.pixelSize: theme.textSize
-                    onTextChanged: {
-                        if (activeFocus)
-                            backend.setComposeBodyHtml(text)
+                Flickable {
+                    id: bodyFlickable
+                    objectName: "composeBodyFlickable"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    contentWidth: width
+                    contentHeight: Math.max(height, bodyEditor.contentHeight + bodyEditor.topPadding + bodyEditor.bottomPadding)
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickableDirection: Flickable.VerticalFlick
+
+                    function ensureCursorVisible(rect) {
+                        let maxY = Math.max(0, contentHeight - height)
+                        if (contentY > rect.y - 12)
+                            contentY = Math.max(0, rect.y - 12)
+                        else if (contentY + height < rect.y + rect.height + 12)
+                            contentY = Math.min(maxY, rect.y + rect.height + 12 - height)
+                    }
+
+                    onContentHeightChanged: {
+                        let maxY = Math.max(0, contentHeight - height)
+                        if (contentY > maxY)
+                            contentY = maxY
+                    }
+
+                    ScrollBar.vertical: ScrollBar {
+                        id: bodyScrollBar
+                        objectName: "composeBodyScrollBar"
+                        policy: ScrollBar.AsNeeded
+                        interactive: true
+                    }
+
+                    T.TextArea {
+                        id: bodyEditor
+                        objectName: "composeBodyEditor"
+                        width: bodyFlickable.width
+                        height: Math.max(bodyFlickable.height, contentHeight + topPadding + bottomPadding)
+                        textFormat: TextEdit.RichText
+                        wrapMode: TextEdit.Wrap
+                        selectByMouse: true
+                        persistentSelection: true
+                        padding: 12
+                        rightPadding: 18
+                        color: theme.foreground
+                        selectionColor: theme.accent
+                        selectedTextColor: theme.accentForeground
+                        font.pixelSize: theme.textSize
+                        Component.onCompleted: backend.composeEditor.attach(bodyEditor.textDocument)
+                        onCursorPositionChanged: if (!root.linkBarOpen) backend.composeEditor.updateCursor(cursorPosition, selectionStart, selectionEnd)
+                        onSelectionStartChanged: if (!root.linkBarOpen) backend.composeEditor.updateCursor(cursorPosition, selectionStart, selectionEnd)
+                        onSelectionEndChanged: if (!root.linkBarOpen) backend.composeEditor.updateCursor(cursorPosition, selectionStart, selectionEnd)
+                        onCursorRectangleChanged: bodyFlickable.ensureCursorVisible(cursorRectangle)
+                        onLinkActivated: function(link) { backend.openExternalLink(link) }
+                    }
+                }
+
+                // Active link inspector strip when cursor is inside a hyperlink
+                Rectangle {
+                    id: activeLinkStrip
+                    objectName: "activeLinkStrip"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 30
+                    visible: !root.linkBarOpen && backend.composeEditor.currentLinkHref.length > 0
+                    color: theme.surfaceRaised
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        height: 1
+                        color: theme.borderColor
+                    }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 8
+                        spacing: 6
+
+                        Label {
+                            text: qsTr("Link:")
+                            font.pixelSize: Math.max(11, theme.textSize - 2)
+                            color: theme.textMuted
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: backend.composeEditor.currentLinkHref
+                            font.family: theme.fontMono
+                            font.pixelSize: Math.max(11, theme.textSize - 2)
+                            color: theme.accent
+                            elide: Text.ElideRight
+                        }
+                        AccentButton {
+                            text: qsTr("Open")
+                            flat: true
+                            implicitHeight: 22
+                            focusPolicy: Qt.NoFocus
+                            onClicked: backend.openExternalLink(backend.composeEditor.currentLinkHref)
+                        }
+                        AccentButton {
+                            text: qsTr("Edit")
+                            flat: true
+                            implicitHeight: 22
+                            focusPolicy: Qt.NoFocus
+                            onClicked: root.openLinkBar()
+                        }
+                        AccentButton {
+                            text: qsTr("Remove")
+                            flat: true
+                            implicitHeight: 22
+                            focusPolicy: Qt.NoFocus
+                            onClicked: root.runFormatAction(function() { backend.composeEditor.removeLink() })
+                        }
                     }
                 }
             }
@@ -403,6 +753,7 @@ Popup {
             spacing: 8
 
             AccentButton {
+                objectName: "composeDiscardBtn"
                 text: qsTr("Discard")
                 flat: true
                 onClicked: backend.discardCompose()
@@ -411,6 +762,7 @@ Popup {
             Item { Layout.fillWidth: true }
 
             AccentButton {
+                objectName: "composeSendBtn"
                 text: backend.composeSending ? qsTr("Sending...") : qsTr("Send (Ctrl+Enter)")
                 enabled: !backend.composeSending
                 highlighted: true

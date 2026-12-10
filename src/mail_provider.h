@@ -40,6 +40,18 @@ public:
     virtual void executeMutation(const OutboxOpRecord &op, std::function<void(const MutationOutcome &outcome)> cb) = 0;
     virtual void sendMessage(const DraftRecord &draft, const IdentityRecord &identity,
                              std::function<void(const MutationOutcome &outcome, const QString &sentRemoteId)> cb) = 0;
+    virtual void saveDraft(const DraftRecord &draft, const IdentityRecord &identity,
+                           std::function<void(const MutationOutcome &outcome, const QString &savedRemoteId,
+                                              const QString &savedRemoteThreadId)> cb) {
+        Q_UNUSED(draft);
+        Q_UNUSED(identity);
+        cb({MutationOutcome::RejectedError, tr("Remote draft saving is not supported by this provider.")}, {}, {});
+    }
+    virtual void deleteDraft(const QString &remoteDraftId,
+                             std::function<void(const MutationOutcome &outcome)> cb) {
+        Q_UNUSED(remoteDraftId);
+        cb({MutationOutcome::Succeeded, {}});
+    }
     virtual void startPush() = 0;
     virtual void stopPush() = 0;
 

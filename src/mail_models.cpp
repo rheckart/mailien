@@ -40,6 +40,16 @@ QString formatAddressList(const QList<EmailAddress> &list) {
     return parts.join(", ");
 }
 
+bool isDraftMessage(const MessageRecord &m) {
+    if (m.isDraft)
+        return true;
+    for (const auto &lb : m.labels) {
+        if (lb.role == "drafts")
+            return true;
+    }
+    return false;
+}
+
 bool isCalendarAttachment(const AttachmentRecord &att) {
     return att.mimeType.contains("text/calendar", Qt::CaseInsensitive)
            || att.mimeType.contains("application/ics", Qt::CaseInsensitive)
@@ -77,6 +87,86 @@ QString findSelfPartStat(const QList<EventAttendee> &attendees, const QString &s
             return att.partStat.trimmed().toUpper();
     }
     return {};
+}
+
+bool sameEmailList(const QList<EmailAddress> &a, const QList<EmailAddress> &b) {
+    if (a.size() != b.size())
+        return false;
+    for (int i = 0; i < a.size(); ++i) {
+        if (a[i].name != b[i].name || a[i].email != b[i].email)
+            return false;
+    }
+    return true;
+}
+
+bool sameMailboxLabels(const QList<MailboxRecord> &a, const QList<MailboxRecord> &b) {
+    if (a.size() != b.size())
+        return false;
+    for (int i = 0; i < a.size(); ++i) {
+        if (a[i].id != b[i].id || a[i].remoteId != b[i].remoteId || a[i].name != b[i].name
+            || a[i].fullPath != b[i].fullPath || a[i].role != b[i].role || a[i].color != b[i].color) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool sameAttachments(const QList<AttachmentRecord> &a, const QList<AttachmentRecord> &b) {
+    if (a.size() != b.size())
+        return false;
+    for (int i = 0; i < a.size(); ++i) {
+        if (a[i].id != b[i].id || a[i].filename != b[i].filename || a[i].mimeType != b[i].mimeType
+            || a[i].sizeBytes != b[i].sizeBytes || a[i].contentId != b[i].contentId
+            || a[i].isInline != b[i].isInline || a[i].localCachePath != b[i].localCachePath) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool sameSidebarEntry(const SidebarEntry &a, const SidebarEntry &b) {
+    return a.isSectionHeader == b.isSectionHeader && a.isAccountHeader == b.isAccountHeader
+           && a.scope == b.scope && a.accountId == b.accountId && a.label == b.label
+           && a.subLabel == b.subLabel && a.role == b.role && a.color == b.color
+           && a.status == b.status && a.depth == b.depth && a.unreadCount == b.unreadCount
+           && a.isCustomLabel == b.isCustomLabel && a.expanded == b.expanded;
+}
+
+bool sameThreadRecord(const ThreadRecord &a, const ThreadRecord &b) {
+    return a.id == b.id && a.accountId == b.accountId && a.accountEmail == b.accountEmail
+           && a.provider == b.provider && a.remoteThreadId == b.remoteThreadId
+           && a.subject == b.subject && a.snippet == b.snippet
+           && a.lastMessageAt == b.lastMessageAt && a.messageCount == b.messageCount
+           && a.unreadCount == b.unreadCount && a.isStarred == b.isStarred
+           && a.hasAttachments == b.hasAttachments && a.hasDraft == b.hasDraft
+           && sameEmailList(a.participants, b.participants)
+           && sameMailboxLabels(a.labels, b.labels);
+}
+
+bool sameMessageRecord(const MessageRecord &a, const MessageRecord &b) {
+    return a.id == b.id && a.accountId == b.accountId && a.threadId == b.threadId
+           && a.remoteId == b.remoteId && a.fromName == b.fromName && a.fromEmail == b.fromEmail
+           && a.subject == b.subject && a.snippet == b.snippet
+           && a.bodyText == b.bodyText && a.bodyHtml == b.bodyHtml
+           && a.dateMs == b.dateMs && a.isRead == b.isRead && a.isStarred == b.isStarred
+           && a.isDraft == b.isDraft && a.hasAttachments == b.hasAttachments
+           && a.hasRemoteImages == b.hasRemoteImages
+           && sameEmailList(a.to, b.to) && sameEmailList(a.cc, b.cc) && sameEmailList(a.bcc, b.bcc)
+           && sameMailboxLabels(a.labels, b.labels)
+           && sameAttachments(a.attachments, b.attachments);
+}
+
+bool sameAccountRecord(const AccountRecord &a, const AccountRecord &b) {
+    return a.id == b.id && a.provider == b.provider && a.displayName == b.displayName
+           && a.email == b.email && a.serverUrl == b.serverUrl && a.hasAppPassword == b.hasAppPassword
+           && a.oauthClientId == b.oauthClientId && a.status == b.status
+           && a.lastError == b.lastError && a.lastSyncAt == b.lastSyncAt;
+}
+
+bool sameIdentityRecord(const IdentityRecord &a, const IdentityRecord &b) {
+    return a.id == b.id && a.accountId == b.accountId && a.remoteId == b.remoteId
+           && a.name == b.name && a.email == b.email && a.replyTo == b.replyTo
+           && a.signatureHtml == b.signatureHtml && a.isDefault == b.isDefault;
 }
 
 } // namespace
@@ -127,6 +217,28 @@ QHash<int, QByteArray> SidebarModel::roleNames() const {
 }
 
 void SidebarModel::setEntries(const QList<SidebarEntry> &entries) {
+    if (m_entries.size() == entries.size()) {
+        bool sameStructure = true;
+        for (int i = 0; i < entries.size(); ++i) {
+            if (m_entries[i].isSectionHeader != entries[i].isSectionHeader
+                || m_entries[i].isAccountHeader != entries[i].isAccountHeader
+                || m_entries[i].scope != entries[i].scope
+                || m_entries[i].accountId != entries[i].accountId) {
+                sameStructure = false;
+                break;
+            }
+        }
+        if (sameStructure) {
+            for (int i = 0; i < entries.size(); ++i) {
+                if (!sameSidebarEntry(m_entries[i], entries[i])) {
+                    m_entries[i] = entries[i];
+                    const QModelIndex idx = index(i);
+                    emit dataChanged(idx, idx);
+                }
+            }
+            return;
+        }
+    }
     beginResetModel();
     m_entries = entries;
     endResetModel();
@@ -159,6 +271,7 @@ QVariant ThreadListModel::data(const QModelIndex &index, int role) const {
     case UnreadCountRole: return t.unreadCount;
     case IsStarredRole: return t.isStarred;
     case HasAttachmentsRole: return t.hasAttachments;
+    case HasDraftRole: return t.hasDraft;
     case LabelsRole: {
         QVariantList list;
         for (const auto &lb : t.labels) {
@@ -191,11 +304,31 @@ QHash<int, QByteArray> ThreadListModel::roleNames() const {
         {UnreadCountRole, "unreadCount"},
         {IsStarredRole, "isStarred"},
         {HasAttachmentsRole, "hasAttachments"},
+        {HasDraftRole, "hasDraft"},
         {LabelsRole, "labels"},
     };
 }
 
 void ThreadListModel::setThreads(const QList<ThreadRecord> &threads) {
+    if (m_threads.size() == threads.size()) {
+        bool sameIds = true;
+        for (int i = 0; i < threads.size(); ++i) {
+            if (m_threads[i].id != threads[i].id) {
+                sameIds = false;
+                break;
+            }
+        }
+        if (sameIds) {
+            for (int i = 0; i < threads.size(); ++i) {
+                if (!sameThreadRecord(m_threads[i], threads[i])) {
+                    m_threads[i] = threads[i];
+                    const QModelIndex idx = index(i);
+                    emit dataChanged(idx, idx);
+                }
+            }
+            return;
+        }
+    }
     beginResetModel();
     m_threads = threads;
     endResetModel();
@@ -229,6 +362,7 @@ QVariant ThreadMessagesModel::data(const QModelIndex &index, int role) const {
     case FromEmailRole: return m.fromEmail;
     case ToTextRole: return formatAddressList(m.to);
     case CcTextRole: return formatAddressList(m.cc);
+    case BccTextRole: return formatAddressList(m.bcc);
     case DateTextRole:
         return m.dateMs > 0 ? QLocale().toString(QDateTime::fromMSecsSinceEpoch(m.dateMs), QLocale::ShortFormat)
                             : QString();
@@ -242,6 +376,7 @@ QVariant ThreadMessagesModel::data(const QModelIndex &index, int role) const {
         return !m.bodyHtml.isEmpty() ? m.bodyHtml : HtmlSanitizer::plainTextToHtml(m.bodyText);
     case IsReadRole: return m.isRead;
     case IsStarredRole: return m.isStarred;
+    case IsDraftRole: return isDraftMessage(m);
     case HasRemoteImagesRole: return m.hasRemoteImages;
     case ExpandedRole: return m_expandedIds.contains(m.id);
     case AttachmentsRole: {
@@ -280,6 +415,7 @@ QHash<int, QByteArray> ThreadMessagesModel::roleNames() const {
         {FromEmailRole, "fromEmail"},
         {ToTextRole, "toText"},
         {CcTextRole, "ccText"},
+        {BccTextRole, "bccText"},
         {DateTextRole, "dateText"},
         {SnippetRole, "snippet"},
         {BodyTextRole, "bodyText"},
@@ -287,6 +423,7 @@ QHash<int, QByteArray> ThreadMessagesModel::roleNames() const {
         {RawBodyHtmlRole, "rawBodyHtml"},
         {IsReadRole, "isRead"},
         {IsStarredRole, "isStarred"},
+        {IsDraftRole, "isDraft"},
         {HasRemoteImagesRole, "hasRemoteImages"},
         {ExpandedRole, "expanded"},
         {AttachmentsRole, "attachments"},
@@ -389,6 +526,44 @@ MessageInviteSummary ThreadMessagesModel::resolveInvite(const MessageRecord &m) 
 void ThreadMessagesModel::setMessages(const QList<MessageRecord> &messages, const QString &fgHex,
                                       const QString &bgHex, const QString &accentHex, const QString &mutedHex,
                                       int fontSizePx) {
+    const bool themeChanged = (m_fgHex != fgHex || m_bgHex != bgHex || m_accentHex != accentHex
+                               || m_mutedHex != mutedHex || m_fontSize != fontSizePx);
+
+    if (m_messages.size() == messages.size()) {
+        bool sameIds = true;
+        for (int i = 0; i < messages.size(); ++i) {
+            if (m_messages[i].id != messages[i].id) {
+                sameIds = false;
+                break;
+            }
+        }
+        if (sameIds) {
+            m_fgHex = fgHex;
+            m_bgHex = bgHex;
+            m_accentHex = accentHex;
+            m_mutedHex = mutedHex;
+            m_fontSize = fontSizePx;
+            for (int i = 0; i < messages.size(); ++i) {
+                const MessageInviteSummary nextInv = resolveInvite(messages.at(i));
+                const bool invChanged = (i >= m_invites.size() || m_invites.at(i) != nextInv);
+                const bool msgChanged = !sameMessageRecord(m_messages.at(i), messages.at(i));
+                if (msgChanged || invChanged || themeChanged) {
+                    m_messages[i] = messages.at(i);
+                    if (i < m_invites.size())
+                        m_invites[i] = nextInv;
+                    else
+                        m_invites.append(nextInv);
+                    const QModelIndex idx = index(i);
+                    if (!msgChanged && !invChanged && themeChanged)
+                        emit dataChanged(idx, idx, {BodyHtmlRole});
+                    else
+                        emit dataChanged(idx, idx);
+                }
+            }
+            return;
+        }
+    }
+
     beginResetModel();
     m_messages = messages;
     m_invites.clear();
@@ -403,7 +578,7 @@ void ThreadMessagesModel::setMessages(const QList<MessageRecord> &messages, cons
     m_expandedIds.clear();
     if (!m_messages.isEmpty()) {
         for (const auto &m : m_messages) {
-            if (!m.isRead)
+            if (!m.isRead || isDraftMessage(m))
                 m_expandedIds.insert(m.id);
         }
         m_expandedIds.insert(m_messages.last().id);
@@ -549,6 +724,25 @@ QHash<int, QByteArray> AccountsModel::roleNames() const {
 }
 
 void AccountsModel::setAccounts(const QList<AccountRecord> &accounts) {
+    if (m_accounts.size() == accounts.size()) {
+        bool sameIds = true;
+        for (int i = 0; i < accounts.size(); ++i) {
+            if (m_accounts[i].id != accounts[i].id) {
+                sameIds = false;
+                break;
+            }
+        }
+        if (sameIds) {
+            for (int i = 0; i < accounts.size(); ++i) {
+                if (!sameAccountRecord(m_accounts[i], accounts[i])) {
+                    m_accounts[i] = accounts[i];
+                    const QModelIndex idx = index(i);
+                    emit dataChanged(idx, idx);
+                }
+            }
+            return;
+        }
+    }
     beginResetModel();
     m_accounts = accounts;
     endResetModel();
@@ -588,6 +782,25 @@ QHash<int, QByteArray> IdentitiesModel::roleNames() const {
 }
 
 void IdentitiesModel::setIdentities(const QList<IdentityRecord> &identities) {
+    if (m_identities.size() == identities.size()) {
+        bool sameIds = true;
+        for (int i = 0; i < identities.size(); ++i) {
+            if (m_identities[i].id != identities[i].id) {
+                sameIds = false;
+                break;
+            }
+        }
+        if (sameIds) {
+            for (int i = 0; i < identities.size(); ++i) {
+                if (!sameIdentityRecord(m_identities[i], identities[i])) {
+                    m_identities[i] = identities[i];
+                    const QModelIndex idx = index(i);
+                    emit dataChanged(idx, idx);
+                }
+            }
+            return;
+        }
+    }
     beginResetModel();
     m_identities = identities;
     endResetModel();

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(mailien LANGUAGES CXX)
+project(mailien VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,6 +20,7 @@ file(GLOB mailien_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
 list(REMOVE_ITEM mailien_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
 add_library(mailien_core STATIC ${mailien_sources})
 target_include_directories(mailien_core PUBLIC src)
+target_compile_definitions(mailien_core PUBLIC MAILIEN_VERSION="${PROJECT_VERSION}")
 target_link_libraries(mailien_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::Svg Qt6::WebEngineQuick
   PkgConfig::LIBSECRET PkgConfig::SQLITE3)

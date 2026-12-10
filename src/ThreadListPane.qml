@@ -101,6 +101,7 @@ Rectangle {
                     required property int unreadCount
                     required property bool isStarred
                     required property bool hasAttachments
+                    required property bool hasDraft
                     required property var labels
 
                     readonly property bool selected: backend.selectedThreadId === threadId
@@ -133,6 +134,25 @@ Rectangle {
                                 Layout.preferredHeight: 7
                                 radius: 4
                                 color: theme.accent
+                            }
+
+                            Rectangle {
+                                visible: row.hasDraft
+                                implicitWidth: rowDraftLbl.implicitWidth + 8
+                                implicitHeight: 16
+                                radius: Math.min(3, theme.radius)
+                                color: theme.surfaceRaised
+                                border.color: theme.warning
+                                border.width: 1
+
+                                Label {
+                                    id: rowDraftLbl
+                                    anchors.centerIn: parent
+                                    text: qsTr("Draft")
+                                    font.pixelSize: Math.max(10, theme.textSize - 3)
+                                    font.bold: true
+                                    color: theme.warning
+                                }
                             }
 
                             Label {
@@ -283,6 +303,10 @@ Rectangle {
                         anchors.fill: parent
                         hoverEnabled: true
                         onClicked: backend.selectThread(row.threadId)
+                        onDoubleClicked: {
+                            if (row.hasDraft)
+                                backend.openDraftForThread(row.threadId)
+                        }
                     }
                 }
             }

@@ -250,10 +250,10 @@ Phase2Manager::Phase2Manager(DbStore *db, SecretStore *secrets, SyncEngine *sync
 
     m_reminderTimer.setInterval(60000);
     connect(&m_reminderTimer, &QTimer::timeout, this, &Phase2Manager::checkRemindersNow);
-    m_reminderTimer.start();
-
-    if (!isOffscreenRun())
+    if (!m_demoMode && !isOffscreenRun()) {
+        m_reminderTimer.start();
         QTimer::singleShot(3500, this, &Phase2Manager::checkRemindersNow);
+    }
 
     refreshCalendars();
     refreshOccurrences();
@@ -1747,7 +1747,7 @@ void Phase2Manager::setEventRemindersEnabled(bool enabled) {
     if (m_db)
         m_db->setSetting("event_reminders_enabled", enabled ? "1" : "0");
     emit settingsChanged();
-    if (enabled && !isOffscreenRun())
+    if (enabled && !m_demoMode && !isOffscreenRun())
         checkRemindersNow();
 }
 
@@ -1758,7 +1758,7 @@ void Phase2Manager::syncTrayUnreadCount() {
 }
 
 void Phase2Manager::checkRemindersNow() {
-    if (!m_eventRemindersEnabled || !m_db)
+    if (!m_eventRemindersEnabled || !m_db || m_demoMode || isOffscreenRun())
         return;
 
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();

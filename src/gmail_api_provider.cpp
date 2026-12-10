@@ -215,7 +215,7 @@ void GmailApiProvider::apiRequestAttempt(const QString &method, const QString &p
         QNetworkRequest req{QUrl(urlStr)};
         req.setRawHeader("Authorization", "Bearer " + token.toUtf8());
         req.setRawHeader("Accept", "application/json");
-        if (!body.isEmpty() || method == "POST")
+        if (!body.isEmpty() || method == "POST" || method == "PUT")
             req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
         req.setTransferTimeout(25000);
 
@@ -224,6 +224,8 @@ void GmailApiProvider::apiRequestAttempt(const QString &method, const QString &p
             reply = m_nam.get(req);
         else if (method == "POST")
             reply = m_nam.post(req, body);
+        else if (method == "PUT")
+            reply = m_nam.put(req, body);
         else if (method == "DELETE")
             reply = m_nam.deleteResource(req);
         else
@@ -854,6 +856,7 @@ void GmailApiProvider::sendMessage(const DraftRecord &draft, const IdentityRecor
     input.cc = draft.cc;
     input.bcc = draft.bcc;
     input.subject = draft.subject;
+    input.inReplyTo = draft.replyToMessageId;
     input.bodyText = draft.bodyText;
     input.bodyHtml = draft.bodyHtml;
     input.attachmentPaths = draft.attachmentPaths;
@@ -868,8 +871,8 @@ void GmailApiProvider::sendMessage(const DraftRecord &draft, const IdentityRecor
         payload["threadId"] = draft.threadRemoteId;
 
     apiRequest("POST", "/messages/send", QJsonDocument(payload).toJson(QJsonDocument::Compact),
-               [cb = std::move(cb)](bool ok, int, const QJsonObject &obj,
-                                     const QString &err, bool authErr, bool netErr) mutable {
+               [this, draft, cb = std::move(cb)](bool ok, int, const QJsonObject &obj,
+                                                 const QString &err, bool authErr, bool netErr) mutable {
                    if (!ok) {
                        cb({authErr ? MutationOutcome::AuthError
                                    : (netErr ? MutationOutcome::RetryableError : MutationOutcome::RejectedError),
@@ -877,7 +880,120 @@ void GmailApiProvider::sendMessage(const DraftRecord &draft, const IdentityRecor
                           {});
                        return;
                    }
-                   cb({MutationOutcome::Succeeded, {}}, obj.value("id").toString());
+                   const QString sentId = obj.value("id").toString();
+                   if (!draft.remoteDraftId.isEmpty() && !draft.remoteDraftId.startsWith("local_draft_")) {
+                       deleteDraft(draft.remoteDraftId, [cb = std::move(cb), sentId](const MutationOutcome &) mutable {
+                           cb({MutationOutcome::Succeeded, {}}, sentId);
+                       });
+                   } else {
+                       cb({MutationOutcome::Succeeded, {}}, sentId);
+                   }
+               });
+}
+
+void GmailApiProvider::saveDraft(const DraftRecord &draft, const IdentityRecord &identity,
+                                 std::function<void(const MutationOutcome &outcome, const QString &savedRemoteId,
+                                                    const QString &savedRemoteThreadId)> cb) {
+    OutboundMimeInput input;
+    input.from = EmailAddress{identity.name, identity.email};
+    input.to = draft.to;
+    input.cc = draft.cc;
+    input.bcc = draft.bcc;
+    input.subject = draft.subject;
+    input.inReplyTo = draft.replyToMessageId;
+    input.bodyText = draft.bodyText;
+    input.bodyHtml = draft.bodyHtml;
+    input.attachmentPaths = draft.attachmentPaths;
+    input.includeBccHeader = true;
+
+    const QByteArray rawMime = MimeCodec::buildRawMime(input);
+    const QByteArray b64Url = rawMime.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+
+    QJsonObject msgObj;
+    msgObj["raw"] = QString::fromLatin1(b64Url);
+    if (!draft.threadRemoteId.isEmpty())
+        msgObj["threadId"] = draft.threadRemoteId;
+    QJsonObject payload;
+    payload["message"] = msgObj;
+    const QByteArray reqBody = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+
+    auto handleDraftResponse = [cb](bool ok, int, const QJsonObject &obj,
+                                    const QString &err, bool authErr, bool netErr) mutable {
+        if (!ok) {
+            cb({authErr ? MutationOutcome::AuthError
+                        : (netErr ? MutationOutcome::RetryableError : MutationOutcome::RejectedError),
+                err},
+               {}, {});
+            return;
+        }
+        const QJsonObject savedMsg = obj.value("message").toObject();
+        const QString savedId = savedMsg.value("id").toString();
+        const QString savedTid = savedMsg.value("threadId").toString();
+        cb({MutationOutcome::Succeeded, {}}, savedId, savedTid);
+    };
+
+    if (!draft.remoteDraftId.isEmpty() && !draft.remoteDraftId.startsWith("local_draft_")) {
+        apiRequest("GET", "/drafts?maxResults=100", {},
+                   [this, targetMsgId = draft.remoteDraftId, reqBody, handleDraftResponse = std::move(handleDraftResponse)](
+                       bool ok, int, const QJsonObject &obj, const QString &, bool, bool) mutable {
+                       QString gmailDraftId;
+                       if (ok) {
+                           for (const auto &v : obj.value("drafts").toArray()) {
+                               const QJsonObject d = v.toObject();
+                               if (d.value("message").toObject().value("id").toString() == targetMsgId) {
+                                   gmailDraftId = d.value("id").toString();
+                                   break;
+                               }
+                           }
+                       }
+                       if (!gmailDraftId.isEmpty())
+                           apiRequest("PUT", QString("/drafts/%1").arg(gmailDraftId), reqBody, std::move(handleDraftResponse));
+                       else
+                           apiRequest("POST", "/drafts", reqBody, std::move(handleDraftResponse));
+                   });
+    } else {
+        apiRequest("POST", "/drafts", reqBody, std::move(handleDraftResponse));
+    }
+}
+
+void GmailApiProvider::deleteDraft(const QString &remoteDraftId,
+                                   std::function<void(const MutationOutcome &outcome)> cb) {
+    if (remoteDraftId.isEmpty() || remoteDraftId.startsWith("local_draft_")) {
+        cb({MutationOutcome::Succeeded, {}});
+        return;
+    }
+    apiRequest("GET", "/drafts?maxResults=100", {},
+               [this, remoteDraftId, cb = std::move(cb)](bool ok, int, const QJsonObject &obj,
+                                                         const QString &err, bool authErr, bool netErr) mutable {
+                   if (!ok) {
+                       cb({authErr ? MutationOutcome::AuthError
+                                   : (netErr ? MutationOutcome::RetryableError : MutationOutcome::RejectedError),
+                           err});
+                       return;
+                   }
+                   QString gmailDraftId;
+                   for (const auto &v : obj.value("drafts").toArray()) {
+                       const QJsonObject d = v.toObject();
+                       if (d.value("message").toObject().value("id").toString() == remoteDraftId) {
+                           gmailDraftId = d.value("id").toString();
+                           break;
+                       }
+                   }
+                   if (gmailDraftId.isEmpty()) {
+                       cb({MutationOutcome::Succeeded, {}});
+                       return;
+                   }
+                   apiRequest("DELETE", QString("/drafts/%1").arg(gmailDraftId), {},
+                              [cb = std::move(cb)](bool delOk, int status, const QJsonObject &,
+                                                   const QString &delErr, bool delAuthErr, bool delNetErr) mutable {
+                                  if (!delOk && status != 404) {
+                                      cb({delAuthErr ? MutationOutcome::AuthError
+                                                     : (delNetErr ? MutationOutcome::RetryableError : MutationOutcome::RejectedError),
+                                          delErr});
+                                      return;
+                                  }
+                                  cb({MutationOutcome::Succeeded, {}});
+                              });
                });
 }
 

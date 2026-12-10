@@ -31,6 +31,11 @@ public:
     void executeMutation(const OutboxOpRecord &op, std::function<void(const MutationOutcome &outcome)> cb) override;
     void sendMessage(const DraftRecord &draft, const IdentityRecord &identity,
                      std::function<void(const MutationOutcome &outcome, const QString &sentRemoteId)> cb) override;
+    void saveDraft(const DraftRecord &draft, const IdentityRecord &identity,
+                   std::function<void(const MutationOutcome &outcome, const QString &savedRemoteId,
+                                      const QString &savedRemoteThreadId)> cb) override;
+    void deleteDraft(const QString &remoteDraftId,
+                     std::function<void(const MutationOutcome &outcome)> cb) override;
     void startPush() override;
     void stopPush() override;
 

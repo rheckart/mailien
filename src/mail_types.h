@@ -117,6 +117,7 @@ struct ThreadRecord {
     int unreadCount = 0;
     bool isStarred = false;
     bool hasAttachments = false;
+    bool hasDraft = false;
     QList<MailboxRecord> labels;
 };
 

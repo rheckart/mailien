@@ -1776,7 +1776,10 @@ QList<ThreadRecord> DbStore::queryThreads(const QString &scope, const QString &f
     const QString whereSql = clauses.isEmpty() ? QString("1=1") : clauses.join(" AND ");
     const QString sql = QString(R"sql(
         SELECT t.id, t.account_id, a.email, a.provider, t.remote_thread_id, t.subject, t.snippet,
-               t.participants_json, t.last_message_at, t.message_count, t.unread_count, t.is_starred, t.has_attachments
+               t.participants_json, t.last_message_at, t.message_count, t.unread_count, t.is_starred, t.has_attachments,
+               EXISTS (SELECT 1 FROM messages m LEFT JOIN message_mailboxes mm ON mm.message_id = m.id
+                       LEFT JOIN mailboxes mb ON mb.id = mm.mailbox_id
+                       WHERE m.thread_id = t.id AND (m.is_draft = 1 OR mb.role = 'drafts')) AS has_draft
         FROM threads t
         JOIN accounts a ON a.id = t.account_id
         WHERE %1
@@ -1809,6 +1812,7 @@ QList<ThreadRecord> DbStore::queryThreads(const QString &scope, const QString &f
         tr.unreadCount = sqlite3_column_int(stmt, 10);
         tr.isStarred = sqlite3_column_int(stmt, 11) != 0;
         tr.hasAttachments = sqlite3_column_int(stmt, 12) != 0;
+        tr.hasDraft = sqlite3_column_int(stmt, 13) != 0;
         out << tr;
     }
     sqlite3_finalize(stmt);
@@ -1825,7 +1829,10 @@ ThreadRecord DbStore::thread(const QString &threadId) const {
         return tr;
     const char *sql = R"sql(
         SELECT t.id, t.account_id, a.email, a.provider, t.remote_thread_id, t.subject, t.snippet,
-               t.participants_json, t.last_message_at, t.message_count, t.unread_count, t.is_starred, t.has_attachments
+               t.participants_json, t.last_message_at, t.message_count, t.unread_count, t.is_starred, t.has_attachments,
+               EXISTS (SELECT 1 FROM messages m LEFT JOIN message_mailboxes mm ON mm.message_id = m.id
+                       LEFT JOIN mailboxes mb ON mb.id = mm.mailbox_id
+                       WHERE m.thread_id = t.id AND (m.is_draft = 1 OR mb.role = 'drafts')) AS has_draft
         FROM threads t
         JOIN accounts a ON a.id = t.account_id
         WHERE t.id = ?;
@@ -1848,6 +1855,7 @@ ThreadRecord DbStore::thread(const QString &threadId) const {
         tr.unreadCount = sqlite3_column_int(stmt, 10);
         tr.isStarred = sqlite3_column_int(stmt, 11) != 0;
         tr.hasAttachments = sqlite3_column_int(stmt, 12) != 0;
+        tr.hasDraft = sqlite3_column_int(stmt, 13) != 0;
         tr.labels = threadLabels(tr.id);
     }
     sqlite3_finalize(stmt);

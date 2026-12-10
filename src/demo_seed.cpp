@@ -35,7 +35,7 @@ void DemoSeed::seed(DbStore *db) {
         {"demo_fm_inbox", fm.id, "fm_inbox", "Inbox", "Inbox", {}, "inbox", {}, 0, 4, 2},
         {"demo_fm_archive", fm.id, "fm_archive", "Archive", "Archive", {}, "archive", {}, 1, 2, 0},
         {"demo_fm_sent", fm.id, "fm_sent", "Sent", "Sent", {}, "sent", {}, 2, 2, 0},
-        {"demo_fm_drafts", fm.id, "fm_drafts", "Drafts", "Drafts", {}, "drafts", {}, 3, 0, 0},
+        {"demo_fm_drafts", fm.id, "fm_drafts", "Drafts", "Drafts", {}, "drafts", {}, 3, 1, 0},
         {"demo_fm_trash", fm.id, "fm_trash", "Trash", "Trash", {}, "trash", {}, 4, 1, 0},
         {"demo_fm_work", fm.id, "fm_work", "Work", "Work", {}, {}, "#6C9EFF", 10, 3, 1},
         {"demo_fm_releases", fm.id, "fm_releases", "Releases", "Work / Releases", "fm_work", {}, "#8BCBB1", 11, 2, 1},
@@ -210,6 +210,26 @@ void DemoSeed::seed(DbStore *db) {
         icsAtt.contentId = "demo-rsvp-roadmap-review@mailien.example";
         m7.attachments << icsAtt;
         fmMsgs << m7;
+    }
+
+    {
+        MessageRecord m8;
+        m8.accountId = fm.id;
+        m8.remoteId = "fm_m8";
+        m8.remoteThreadId = "fm_t6";
+        m8.fromName = "Maya Lin";
+        m8.fromEmail = "maya.lin@fastmail.example";
+        m8.to = {{"Soren Lindqvist", "soren@nordicstudio.example"}};
+        m8.cc = {{"Clara Vance", "clara@designworks.example"}};
+        m8.subject = "Draft: v0.5 release notes outline";
+        m8.bodyText = "Hi Soren,\n\nHere is a rough outline for the v0.5 notes on Omarchy <https://omarchy.org/>:\n- Editable drafts\n- Faster JMAP sync\n\nLet me know what else we should include.";
+        m8.bodyHtml = "<p>Hi Soren,</p><p>Here is a rough outline for the <strong>v0.5 notes</strong> on <a href=\"https://omarchy.org/\">Omarchy</a>:</p><ul><li>Editable drafts</li><li>Faster JMAP sync</li></ul><p>Let me know what else we should include.</p>";
+        m8.snippet = "Here is a rough outline for the v0.5 notes: Editable drafts, Faster JMAP sync.";
+        m8.dateMs = now - 45 * 60000;
+        m8.isRead = true;
+        m8.isDraft = true;
+        m8.remoteMailboxIds = {"fm_drafts"};
+        fmMsgs << m8;
     }
 
     db->upsertMessagesBatch(fm.id, fmMsgs, true);

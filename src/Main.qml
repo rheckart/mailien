@@ -63,6 +63,8 @@ ApplicationWindow {
     Shortcut { sequence: "a"; enabled: !win.typing && backend.activeModule === 0; onActivated: backend.openReply(true) }
     Shortcut { sequence: "f"; enabled: !win.typing && backend.activeModule === 0; onActivated: backend.openForward() }
     Shortcut { sequence: "c"; enabled: !win.typing; onActivated: backend.openNewCompose() }
+    Shortcut { sequence: "Return"; enabled: !win.typing && backend.activeModule === 0 && backend.selectedThreadHasDraft; onActivated: backend.openSelectedDraft() }
+    Shortcut { sequence: "Enter"; enabled: !win.typing && backend.activeModule === 0 && backend.selectedThreadHasDraft; onActivated: backend.openSelectedDraft() }
     Shortcut { sequence: "/"; enabled: !win.typing && backend.activeModule === 0; onActivated: searchField.forceActiveFocus() }
     Shortcut { sequence: "["; enabled: !win.typing && backend.activeModule === 0; onActivated: win.sidebarVisible = !win.sidebarVisible }
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: help.opened ? help.close() : help.open() }
@@ -92,6 +94,8 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Q"; context: Qt.ApplicationShortcut; onActivated: { win.forceQuitRequested = true; Qt.quit() } }
     Shortcut { sequence: "Delete"; enabled: !win.typing && backend.activeModule === 0; onActivated: backend.trashSelected() }
     Shortcut { sequence: "Shift+Delete"; enabled: !win.typing && backend.activeModule === 0; onActivated: backend.purgeSelected() }
+    Shortcut { sequence: "PgDown"; enabled: !win.typing && backend.activeModule === 0 && backend.selectedThreadId.length > 0; onActivated: readerPane.scrollByPage(1) }
+    Shortcut { sequence: "PgUp"; enabled: !win.typing && backend.activeModule === 0 && backend.selectedThreadId.length > 0; onActivated: readerPane.scrollByPage(-1) }
     Shortcut {
         sequence: "Escape"
         enabled: !help.opened && !labelPicker.opened && !backend.composeOpen && !backend.settingsOpen && !Boolean(backend.eventEditorOpen) && searchField.activeFocus
@@ -330,6 +334,7 @@ ApplicationWindow {
                         }
 
                         ReaderPane {
+                            id: readerPane
                             Layout.fillWidth: true
                             Layout.minimumWidth: 320
                             Layout.fillHeight: true
@@ -496,6 +501,7 @@ ApplicationWindow {
                     { keys: "s / u", action: qsTr("Star / toggle unread") },
                     { keys: "r / a / f", action: qsTr("Reply / Reply All / Forward") },
                     { keys: "c / Ctrl+N", action: qsTr("Compose new message") },
+                    { keys: "Enter", action: qsTr("Edit selected draft") },
                     { keys: "/ / Ctrl+E", action: qsTr("Search mail") },
                     { keys: "[", action: qsTr("Toggle sidebar") },
                     { keys: "Ctrl+,", action: qsTr("Open Settings") },

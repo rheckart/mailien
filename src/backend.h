@@ -6,6 +6,7 @@
 #include "gmail_oauth.h"
 #include "mail_models.h"
 #include "phase2_manager.h"
+#include "rich_text_editor.h"
 #include "secret_store.h"
 #include "sync_engine.h"
 #include "theme.h"
@@ -28,6 +29,7 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *accountsModel READ accountsModel CONSTANT)
     Q_PROPERTY(QObject *identitiesModel READ identitiesModel CONSTANT)
     Q_PROPERTY(QObject *composeAttachmentsModel READ composeAttachmentsModel CONSTANT)
+    Q_PROPERTY(QObject *composeEditor READ composeEditor CONSTANT)
     Q_PROPERTY(QObject *correspondentModel READ correspondentModel CONSTANT)
     Q_PROPERTY(QObject *calendarsModel READ calendarsModel CONSTANT)
     Q_PROPERTY(QObject *calendarOccurrencesModel READ calendarOccurrencesModel CONSTANT)
@@ -46,6 +48,9 @@ class Backend : public QObject {
     Q_PROPERTY(bool selectedThreadIsUnread READ selectedThreadIsUnread NOTIFY selectedThreadChanged)
     Q_PROPERTY(bool selectedThreadInTrash READ selectedThreadInTrash NOTIFY selectedThreadChanged)
     Q_PROPERTY(bool selectedThreadInInbox READ selectedThreadInInbox NOTIFY selectedThreadChanged)
+    Q_PROPERTY(bool selectedThreadHasDraft READ selectedThreadHasDraft NOTIFY selectedThreadChanged)
+    Q_PROPERTY(bool selectedThreadIsDraftOnly READ selectedThreadIsDraftOnly NOTIFY selectedThreadChanged)
+    Q_PROPERTY(QString selectedThreadDraftMessageId READ selectedThreadDraftMessageId NOTIFY selectedThreadChanged)
     Q_PROPERTY(QVariantList selectedThreadLabels READ selectedThreadLabels NOTIFY selectedThreadChanged)
     Q_PROPERTY(bool hasAccounts READ hasAccounts NOTIFY accountsChanged)
 
@@ -66,6 +71,7 @@ class Backend : public QObject {
 
     // Composer
     Q_PROPERTY(bool composeOpen READ composeOpen NOTIFY composeChanged)
+    Q_PROPERTY(bool composeEditingDraft READ composeEditingDraft NOTIFY composeChanged)
     Q_PROPERTY(QString composeAccountId READ composeAccountId NOTIFY composeChanged)
     Q_PROPERTY(int composeIdentityIndex READ composeIdentityIndex WRITE setComposeIdentityIndex NOTIFY composeChanged)
     Q_PROPERTY(QString composeTo READ composeTo WRITE setComposeTo NOTIFY composeChanged)
@@ -124,6 +130,7 @@ public:
     QObject *accountsModel() { return &m_accountsModel; }
     QObject *identitiesModel() { return &m_identitiesModel; }
     QObject *composeAttachmentsModel() { return &m_composeAttachmentsModel; }
+    QObject *composeEditor() { return &m_composeEditor; }
     QObject *correspondentModel() { return &m_correspondentModel; }
     QObject *calendarsModel() { return m_phase2->calendarsModel(); }
     QObject *calendarOccurrencesModel() { return m_phase2->calendarOccurrencesModel(); }
@@ -144,6 +151,9 @@ public:
     bool selectedThreadIsUnread() const { return m_selectedThread.unreadCount > 0; }
     bool selectedThreadInTrash() const;
     bool selectedThreadInInbox() const;
+    bool selectedThreadHasDraft() const { return m_selectedThreadHasDraft; }
+    bool selectedThreadIsDraftOnly() const { return m_selectedThreadIsDraftOnly; }
+    QString selectedThreadDraftMessageId() const { return m_selectedThreadDraftMessageId; }
     QVariantList selectedThreadLabels() const;
     bool hasAccounts() const;
 
@@ -161,6 +171,7 @@ public:
     bool remoteImagesShown() const;
 
     bool composeOpen() const { return m_composeOpen; }
+    bool composeEditingDraft() const { return m_composeEditingDraft; }
     QString composeAccountId() const { return m_composeAccountId; }
     int composeIdentityIndex() const { return m_composeIdentityIndex; }
     Q_INVOKABLE void setComposeIdentityIndex(int idx);
@@ -236,6 +247,11 @@ public:
 
     // Composer
     Q_INVOKABLE void openNewCompose();
+    Q_INVOKABLE void openDraftMessage(const QString &messageId);
+    Q_INVOKABLE void openSelectedDraft();
+    Q_INVOKABLE void openDraftForThread(const QString &threadId);
+    Q_INVOKABLE void discardDraftMessage(const QString &messageId);
+    Q_INVOKABLE void discardSelectedDraft();
     Q_INVOKABLE void openReply(bool replyAll);
     Q_INVOKABLE void openForward();
     Q_INVOKABLE void openMailto(const QString &uri);
@@ -333,9 +349,13 @@ private:
     void refreshAccountsAndIdentities();
     void updateInterceptorRemotePolicy();
     void mutateAndAdvance(const QString &opType);
+    void advanceSelectionIfMissing(int oldIdx);
     void showToast(const QString &text);
     void scheduleDraftAutosave();
+    void syncComposeEditorTheme();
     QString activeComposeHtmlBodyWithSignature(const IdentityRecord &id) const;
+    QString resolvedComposeHtml() const;
+    QString resolvedComposePlainText() const;
 
     Theme *m_theme = nullptr;
     DbStore *m_db = nullptr;
@@ -359,6 +379,7 @@ private:
     AccountsModel m_accountsModel;
     IdentitiesModel m_identitiesModel;
     ComposeAttachmentsModel m_composeAttachmentsModel;
+    RichTextEditor m_composeEditor;
     CorrespondentModel m_correspondentModel;
 
     int m_activeModule = 0;
@@ -369,6 +390,9 @@ private:
 
     QString m_selectedThreadId;
     ThreadRecord m_selectedThread;
+    bool m_selectedThreadHasDraft = false;
+    bool m_selectedThreadIsDraftOnly = false;
+    QString m_selectedThreadDraftMessageId;
     QSet<QString> m_allowedRemoteThreads;
     QSet<QString> m_inlineFetchAttempted;
     QSet<QString> m_inviteFetchAttempted;
@@ -380,7 +404,13 @@ private:
     QTimer m_toastTimer;
 
     bool m_composeOpen = false;
+    bool m_composeEditingDraft = false;
+    bool m_composeDirty = false;
     QString m_composeDraftId;
+    QString m_composeRemoteDraftId;
+    QString m_composeRemoteDraftAccountId;
+    QString m_composeLocalRemoteId;
+    QString m_composeLocalAccountId;
     QString m_composeAccountId;
     int m_composeIdentityIndex = 0;
     QString m_composeTo;
@@ -388,6 +418,7 @@ private:
     QString m_composeBcc;
     QString m_composeSubject;
     QString m_composeBodyHtml;
+    QString m_composeBodyText;
     QString m_composeReplyToMessageId;
     QString m_composeThreadRemoteId;
     bool m_composeSending = false;

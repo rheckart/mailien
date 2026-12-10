@@ -29,6 +29,36 @@ QString colorHex(const QColor &c) {
     return c.name(QColor::HexRgb);
 }
 
+bool isDraftMessageRecord(const MessageRecord &msg) {
+    if (msg.isDraft)
+        return true;
+    for (const auto &lb : msg.labels) {
+        if (lb.role == "drafts")
+            return true;
+    }
+    return false;
+}
+
+QString formatAddresses(const QList<EmailAddress> &list) {
+    QStringList out;
+    for (const auto &a : list)
+        out << a.formatted();
+    return out.join(", ");
+}
+
+QString draftEditableHtmlBody(const MessageRecord &msg) {
+    if (!msg.bodyHtml.trimmed().isEmpty())
+        return HtmlSanitizer::sanitize(msg.bodyHtml).sanitizedHtml;
+    if (!msg.bodyText.isEmpty()) {
+        QString raw = msg.bodyText;
+        raw.replace("\r\n", "\n");
+        raw.replace('\r', '\n');
+        const QString html = HtmlSanitizer::composeTextToHtml(raw);
+        return html.isEmpty() ? HtmlSanitizer::plainTextToHtml(raw) : html;
+    }
+    return {};
+}
+
 QString cleanPlainMessageBody(const MessageRecord &msg) {
     QString raw = !msg.bodyText.trimmed().isEmpty()
                       ? msg.bodyText
@@ -40,16 +70,14 @@ QString cleanPlainMessageBody(const MessageRecord &msg) {
     return raw.trimmed();
 }
 
-QString quotePlainReply(const MessageRecord &msg) {
+QString quoteHtmlReply(const MessageRecord &msg) {
     const QString dateStr = QDateTime::fromMSecsSinceEpoch(msg.dateMs).toString(Qt::RFC2822Date);
     const QString sender = EmailAddress{msg.fromName, msg.fromEmail}.formatted();
     const QString raw = cleanPlainMessageBody(msg);
-    QStringList quotedLines;
-    if (!raw.isEmpty()) {
-        for (const QString &line : raw.split('\n'))
-            quotedLines << (line.trimmed().isEmpty() ? QString(">") : QString("> " + line));
-    }
-    return QString("\n\nOn %1, %2 wrote:\n%3").arg(dateStr, sender, quotedLines.join('\n'));
+    QString quotedInner = raw.toHtmlEscaped();
+    quotedInner.replace('\n', QStringLiteral("<br>"));
+    return QStringLiteral("<p>On %1, %2 wrote:</p><blockquote style=\"margin:8px 0;padding-left:12px;border-left:2px solid #888;\">%3</blockquote>")
+        .arg(dateStr.toHtmlEscaped(), sender.toHtmlEscaped(), quotedInner);
 }
 
 } // namespace
@@ -160,8 +188,22 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
     });
 
     if (m_theme) {
-        connect(m_theme, &Theme::changed, this, &Backend::refreshSelectedThread);
+        connect(m_theme, &Theme::changed, this, [this] {
+            refreshSelectedThread();
+            syncComposeEditorTheme();
+        });
     }
+    syncComposeEditorTheme();
+    connect(&m_composeEditor, &RichTextEditor::documentModified, this,
+            [this](const QString &cleanHtml, const QString &plainText) {
+                if (m_composeBodyHtml != cleanHtml || m_composeBodyText != plainText) {
+                    m_composeBodyHtml = cleanHtml;
+                    m_composeBodyText = plainText;
+                    m_composeDirty = true;
+                    scheduleDraftAutosave();
+                    emit composeChanged();
+                }
+            });
 
     m_toastTimer.setSingleShot(true);
     m_toastTimer.setInterval(3500);
@@ -426,22 +468,68 @@ void Backend::selectThreadByIndex(int row) {
 
 void Backend::refreshSelectedThread() {
     if (!m_db || m_selectedThreadId.isEmpty()) {
+        const bool wasSelected = !m_selectedThread.id.isEmpty() || m_selectedThreadHasDraft
+                                 || m_selectedThreadIsDraftOnly || !m_selectedThreadDraftMessageId.isEmpty()
+                                 || m_threadMessagesModel.rowCount() > 0;
         m_selectedThread = ThreadRecord();
+        m_selectedThreadHasDraft = false;
+        m_selectedThreadIsDraftOnly = false;
+        m_selectedThreadDraftMessageId.clear();
         m_threadMessagesModel.setMessages({}, "#e6e6e9", "#0e0e10", "#FFD60A", "#8b93a6", 14);
         m_labelPickerModel.setItems({});
-        emit selectedThreadChanged();
+        if (wasSelected)
+            emit selectedThreadChanged();
         return;
     }
+    const ThreadRecord prevThread = m_selectedThread;
+    const bool prevHasDraft = m_selectedThreadHasDraft;
+    const bool prevIsDraftOnly = m_selectedThreadIsDraftOnly;
+    const QString prevDraftMsgId = m_selectedThreadDraftMessageId;
+
     m_selectedThread = m_db->thread(m_selectedThreadId);
     const auto msgs = m_db->threadMessages(m_selectedThreadId);
+    m_selectedThreadHasDraft = false;
+    m_selectedThreadIsDraftOnly = !msgs.isEmpty();
+    m_selectedThreadDraftMessageId.clear();
+    for (const auto &m : msgs) {
+        if (isDraftMessageRecord(m)) {
+            m_selectedThreadHasDraft = true;
+            m_selectedThreadDraftMessageId = m.id;
+        } else {
+            m_selectedThreadIsDraftOnly = false;
+        }
+    }
     const QString fg = m_theme ? colorHex(m_theme->foreground()) : QString("#e6e6e9");
     const QString bg = m_theme ? colorHex(m_theme->background()) : QString("#0e0e10");
     const QString acc = m_theme ? colorHex(m_theme->accent()) : QString("#FFD60A");
     const QString mut = m_theme ? colorHex(m_theme->textMuted()) : QString("#8b93a6");
     const int sz = m_theme ? m_theme->textSize() + 1 : 14;
     m_threadMessagesModel.setMessages(msgs, fg, bg, acc, mut, sz);
-    refreshLabelPicker();
-    emit selectedThreadChanged();
+
+    bool labelsChanged = prevThread.labels.size() != m_selectedThread.labels.size();
+    if (!labelsChanged) {
+        for (int i = 0; i < prevThread.labels.size(); ++i) {
+            if (prevThread.labels[i].id != m_selectedThread.labels[i].id
+                || prevThread.labels[i].name != m_selectedThread.labels[i].name
+                || prevThread.labels[i].color != m_selectedThread.labels[i].color) {
+                labelsChanged = true;
+                break;
+            }
+        }
+    }
+    if (prevThread.id != m_selectedThread.id || labelsChanged)
+        refreshLabelPicker();
+
+    const bool metaChanged = prevThread.id != m_selectedThread.id
+                             || prevThread.subject != m_selectedThread.subject
+                             || prevThread.isStarred != m_selectedThread.isStarred
+                             || prevThread.unreadCount != m_selectedThread.unreadCount
+                             || labelsChanged
+                             || prevHasDraft != m_selectedThreadHasDraft
+                             || prevIsDraftOnly != m_selectedThreadIsDraftOnly
+                             || prevDraftMsgId != m_selectedThreadDraftMessageId;
+    if (metaChanged)
+        emit selectedThreadChanged();
 }
 
 void Backend::refreshLabelPicker() {
@@ -501,11 +589,9 @@ QVariantList Backend::selectedThreadLabels() const {
     return out;
 }
 
-void Backend::mutateAndAdvance(const QString &opType) {
+void Backend::advanceSelectionIfMissing(int oldIdx) {
     if (m_selectedThreadId.isEmpty())
         return;
-    const int oldIdx = m_threadListModel.indexOfThread(m_selectedThreadId);
-    m_syncEngine->queueAndExecuteMutation(m_selectedThreadId, opType);
     if (m_threadListModel.indexOfThread(m_selectedThreadId) < 0) {
         const auto &threads = m_threadListModel.threads();
         if (threads.isEmpty()) {
@@ -514,7 +600,17 @@ void Backend::mutateAndAdvance(const QString &opType) {
             const int nextIdx = std::min(std::max(oldIdx, 0), static_cast<int>(threads.size() - 1));
             selectThread(threads.at(nextIdx).id);
         }
+    } else {
+        refreshSelectedThread();
     }
+}
+
+void Backend::mutateAndAdvance(const QString &opType) {
+    if (m_selectedThreadId.isEmpty())
+        return;
+    const int oldIdx = m_threadListModel.indexOfThread(m_selectedThreadId);
+    m_syncEngine->queueAndExecuteMutation(m_selectedThreadId, opType);
+    advanceSelectionIfMissing(oldIdx);
 }
 
 void Backend::archiveSelected() {
@@ -625,15 +721,53 @@ void Backend::openExternalLink(const QString &url) {
 }
 
 // Composer
+void Backend::syncComposeEditorTheme() {
+    if (m_theme) {
+        m_composeEditor.setThemeColors(m_theme->foreground(), m_theme->background(),
+                                       m_theme->accent(), m_theme->textMuted(), m_theme->light());
+    }
+}
+
 QString Backend::activeComposeHtmlBodyWithSignature(const IdentityRecord &id) const {
-    const QString sigText = HtmlSanitizer::htmlToPlainText(id.signatureHtml).trimmed();
-    if (sigText.isEmpty())
+    const QString trimmedSig = id.signatureHtml.trimmed();
+    if (trimmedSig.isEmpty())
         return {};
-    return "\n\n-- \n" + sigText;
+    if (RichTextEditor::looksLikeHtml(trimmedSig))
+        return QStringLiteral("<p><br></p><p>-- </p>") + HtmlSanitizer::sanitize(trimmedSig).sanitizedHtml;
+    QString esc = trimmedSig.toHtmlEscaped();
+    esc.replace("\r\n", "\n");
+    esc.replace('\n', QStringLiteral("<br>"));
+    return QStringLiteral("<p><br></p><p>-- <br>%1</p>").arg(esc);
+}
+
+QString Backend::resolvedComposeHtml() const {
+    if (m_composeBodyHtml.trimmed().isEmpty())
+        return {};
+    if (RichTextEditor::looksLikeHtml(m_composeBodyHtml))
+        return m_composeBodyHtml;
+    const QString html = HtmlSanitizer::composeTextToHtml(m_composeBodyHtml);
+    return html.isEmpty() ? HtmlSanitizer::plainTextToHtml(m_composeBodyHtml) : html;
+}
+
+QString Backend::resolvedComposePlainText() const {
+    if (!m_composeBodyText.isEmpty())
+        return m_composeBodyText;
+    if (m_composeBodyHtml.isEmpty())
+        return {};
+    if (RichTextEditor::looksLikeHtml(m_composeBodyHtml))
+        return HtmlSanitizer::htmlToPlainText(m_composeBodyHtml);
+    return m_composeBodyHtml;
 }
 
 void Backend::openNewCompose() {
+    m_draftAutosaveTimer.stop();
     m_composeDraftId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    m_composeRemoteDraftId.clear();
+    m_composeRemoteDraftAccountId.clear();
+    m_composeLocalRemoteId.clear();
+    m_composeLocalAccountId.clear();
+    m_composeEditingDraft = false;
+    m_composeDirty = false;
     m_composeTo.clear();
     m_composeCc.clear();
     m_composeBcc.clear();
@@ -648,8 +782,213 @@ void Backend::openNewCompose() {
     m_composeIdentityIndex = ids.isEmpty() ? -1 : 0;
     m_composeAccountId = ids.isEmpty() ? QString() : ids.first().accountId;
     m_composeBodyHtml = ids.isEmpty() ? QString() : activeComposeHtmlBodyWithSignature(ids.first());
+    m_composeBodyText.clear();
+    m_composeEditor.setHtmlContent(m_composeBodyHtml, true);
     m_composeOpen = true;
     emit composeChanged();
+}
+
+void Backend::openDraftMessage(const QString &messageId) {
+    if (!m_db || messageId.isEmpty())
+        return;
+    const MessageRecord msg = m_db->message(messageId);
+    if (msg.id.isEmpty() || !isDraftMessageRecord(msg))
+        return;
+
+    m_draftAutosaveTimer.stop();
+
+    DraftRecord savedDraft;
+    for (const auto &d : m_db->drafts(msg.accountId)) {
+        if ((!d.remoteDraftId.isEmpty() && d.remoteDraftId == msg.remoteId)
+            || (QStringLiteral("local_draft_") + d.id == msg.remoteId)) {
+            savedDraft = d;
+            break;
+        }
+    }
+
+    if (!savedDraft.id.isEmpty()) {
+        m_composeDraftId = savedDraft.id;
+    } else if (msg.remoteId.startsWith(QStringLiteral("local_draft_"))) {
+        m_composeDraftId = msg.remoteId.mid(12);
+    } else {
+        m_composeDraftId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    }
+
+    if (!msg.remoteId.startsWith(QStringLiteral("local_draft_"))) {
+        m_composeRemoteDraftId = msg.remoteId;
+        m_composeRemoteDraftAccountId = msg.accountId;
+    } else {
+        m_composeRemoteDraftId = savedDraft.remoteDraftId;
+        m_composeRemoteDraftAccountId = savedDraft.remoteDraftId.isEmpty() ? QString() : msg.accountId;
+    }
+    m_composeLocalRemoteId = msg.remoteId;
+    m_composeLocalAccountId = msg.accountId;
+    m_composeEditingDraft = true;
+    m_composeDirty = false;
+    m_composeAccountId = msg.accountId;
+
+    const auto ids = m_identitiesModel.identities();
+    int pickedIdx = -1;
+    if (!savedDraft.identityId.isEmpty()) {
+        for (int i = 0; i < ids.size(); ++i) {
+            if (ids[i].id == savedDraft.identityId) {
+                pickedIdx = i;
+                break;
+            }
+        }
+    }
+    if (pickedIdx < 0 && !msg.fromEmail.isEmpty()) {
+        for (int i = 0; i < ids.size(); ++i) {
+            if (ids[i].accountId == msg.accountId
+                && ids[i].email.compare(msg.fromEmail, Qt::CaseInsensitive) == 0) {
+                pickedIdx = i;
+                break;
+            }
+        }
+    }
+    if (pickedIdx < 0) {
+        for (int i = 0; i < ids.size(); ++i) {
+            if (ids[i].accountId == msg.accountId && ids[i].isDefault) {
+                pickedIdx = i;
+                break;
+            }
+        }
+    }
+    if (pickedIdx < 0) {
+        for (int i = 0; i < ids.size(); ++i) {
+            if (ids[i].accountId == msg.accountId) {
+                pickedIdx = i;
+                break;
+            }
+        }
+    }
+    if (pickedIdx < 0 && !ids.isEmpty())
+        pickedIdx = 0;
+    m_composeIdentityIndex = pickedIdx;
+
+    m_composeTo = formatAddresses(msg.to);
+    m_composeCc = formatAddresses(msg.cc);
+    m_composeBcc = formatAddresses(msg.bcc);
+    m_composeSubject = msg.subject;
+    m_composeReplyToMessageId = !msg.inReplyTo.isEmpty() ? msg.inReplyTo : savedDraft.replyToMessageId;
+    if (!msg.remoteThreadId.isEmpty() && !msg.remoteThreadId.startsWith(QStringLiteral("local_draft_")))
+        m_composeThreadRemoteId = msg.remoteThreadId;
+    else
+        m_composeThreadRemoteId = savedDraft.threadRemoteId;
+    m_composeBodyHtml = draftEditableHtmlBody(msg);
+    m_composeBodyText = msg.bodyText;
+    m_composeEditor.setHtmlContent(m_composeBodyHtml, true);
+
+    QStringList attPaths;
+    for (const QString &p : savedDraft.attachmentPaths) {
+        if (!p.isEmpty() && QFile::exists(p) && !attPaths.contains(p))
+            attPaths << p;
+    }
+    const QString expectedDraftId = m_composeDraftId;
+    for (const auto &att : msg.attachments) {
+        if (att.isInline)
+            continue;
+        if (!att.localCachePath.isEmpty() && QFile::exists(att.localCachePath)) {
+            if (!attPaths.contains(att.localCachePath))
+                attPaths << att.localCachePath;
+        } else if (!m_demoMode && !att.id.isEmpty()) {
+            QString safeMsg = msg.id;
+            safeMsg.replace('/', '_');
+            safeMsg.replace(':', '_');
+            const QString cacheDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
+                                     + "/draft_attachments/" + safeMsg;
+            QDir().mkpath(cacheDir);
+            const QString safeName = att.filename.isEmpty() ? QStringLiteral("attachment") : att.filename;
+            const QString destPath = cacheDir + "/" + safeName;
+            if (QFile::exists(destPath)) {
+                if (!attPaths.contains(destPath))
+                    attPaths << destPath;
+            } else {
+                m_syncEngine->downloadAttachment(att.id, destPath, [this, expectedDraftId, destPath](bool ok, const QString &) {
+                    if (!ok || !m_composeOpen || m_composeDraftId != expectedDraftId)
+                        return;
+                    QStringList cur = m_composeAttachmentsModel.paths();
+                    if (!cur.contains(destPath)) {
+                        cur << destPath;
+                        m_composeAttachmentsModel.setPaths(cur);
+                    }
+                });
+            }
+        }
+    }
+    m_composeAttachmentsModel.setPaths(attPaths);
+    m_composeError.clear();
+    m_composeDraftSavedText.clear();
+    m_composeOpen = true;
+    emit composeChanged();
+
+    if (!m_demoMode && msg.bodyText.isEmpty() && msg.bodyHtml.isEmpty()
+        && !msg.remoteId.startsWith(QStringLiteral("local_draft_"))) {
+        m_syncEngine->fetchMessageBody(msg.id, [this, messageId, expectedDraftId](bool ok, const QString &) {
+            if (!ok || !m_db || !m_composeOpen || m_composeDraftId != expectedDraftId || m_composeDirty)
+                return;
+            const MessageRecord refreshed = m_db->message(messageId);
+            const QString body = draftEditableHtmlBody(refreshed);
+            if (!body.isEmpty()) {
+                m_composeBodyHtml = body;
+                m_composeBodyText = refreshed.bodyText;
+                m_composeEditor.setHtmlContent(m_composeBodyHtml, true);
+                emit composeChanged();
+            }
+        });
+    }
+}
+
+void Backend::openSelectedDraft() {
+    if (!m_selectedThreadDraftMessageId.isEmpty())
+        openDraftMessage(m_selectedThreadDraftMessageId);
+}
+
+void Backend::openDraftForThread(const QString &threadId) {
+    if (!m_db || threadId.isEmpty())
+        return;
+    if (m_selectedThreadId != threadId)
+        selectThread(threadId);
+    const auto msgs = m_db->threadMessages(threadId);
+    QString draftId;
+    for (const auto &m : msgs) {
+        if (isDraftMessageRecord(m))
+            draftId = m.id;
+    }
+    if (!draftId.isEmpty())
+        openDraftMessage(draftId);
+}
+
+void Backend::discardDraftMessage(const QString &messageId) {
+    if (!m_db || messageId.isEmpty())
+        return;
+    const MessageRecord msg = m_db->message(messageId);
+    if (msg.id.isEmpty() || !isDraftMessageRecord(msg))
+        return;
+
+    const int oldIdx = m_threadListModel.indexOfThread(m_selectedThreadId);
+
+    for (const auto &d : m_db->drafts(msg.accountId)) {
+        if ((!d.remoteDraftId.isEmpty() && d.remoteDraftId == msg.remoteId)
+            || (QStringLiteral("local_draft_") + d.id == msg.remoteId)) {
+            m_db->deleteDraft(d.id);
+        }
+    }
+    m_db->deleteMessagesByRemoteIds(msg.accountId, {msg.remoteId});
+
+    if (!m_demoMode && !msg.remoteId.startsWith(QStringLiteral("local_draft_"))) {
+        m_syncEngine->deleteDraft(msg.accountId, msg.remoteId, [](bool, const QString &) {});
+    }
+
+    refreshSidebar();
+    refreshThreads();
+    advanceSelectionIfMissing(oldIdx);
+    showToast(tr("Draft discarded"));
+}
+
+void Backend::discardSelectedDraft() {
+    if (!m_selectedThreadDraftMessageId.isEmpty())
+        discardDraftMessage(m_selectedThreadDraftMessageId);
 }
 
 void Backend::openReply(bool replyAll) {
@@ -660,7 +999,14 @@ void Backend::openReply(bool replyAll) {
         return;
     const MessageRecord &last = msgs.last();
 
+    m_draftAutosaveTimer.stop();
     m_composeDraftId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    m_composeRemoteDraftId.clear();
+    m_composeRemoteDraftAccountId.clear();
+    m_composeLocalRemoteId.clear();
+    m_composeLocalAccountId.clear();
+    m_composeEditingDraft = false;
+    m_composeDirty = false;
     m_composeReplyToMessageId = last.rfcMessageId;
     m_composeThreadRemoteId = last.remoteThreadId;
     m_composeAttachmentsModel.setPaths({});
@@ -700,7 +1046,9 @@ void Backend::openReply(bool replyAll) {
     m_composeBcc.clear();
 
     const QString sig = (pickedIdx >= 0 && pickedIdx < ids.size()) ? activeComposeHtmlBodyWithSignature(ids[pickedIdx]) : QString();
-    m_composeBodyHtml = sig + quotePlainReply(last);
+    m_composeBodyHtml = (sig.isEmpty() ? QStringLiteral("<p><br></p>") : sig) + quoteHtmlReply(last);
+    m_composeBodyText.clear();
+    m_composeEditor.setHtmlContent(m_composeBodyHtml, true);
     m_composeOpen = true;
     emit composeChanged();
 }
@@ -713,7 +1061,14 @@ void Backend::openForward() {
         return;
     const MessageRecord &last = msgs.last();
 
+    m_draftAutosaveTimer.stop();
     m_composeDraftId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    m_composeRemoteDraftId.clear();
+    m_composeRemoteDraftAccountId.clear();
+    m_composeLocalRemoteId.clear();
+    m_composeLocalAccountId.clear();
+    m_composeEditingDraft = false;
+    m_composeDirty = false;
     m_composeReplyToMessageId.clear();
     m_composeThreadRemoteId.clear();
     m_composeAttachmentsModel.setPaths({});
@@ -740,10 +1095,13 @@ void Backend::openForward() {
     m_composeAccountId = last.accountId;
 
     const QString sig = (pickedIdx >= 0 && pickedIdx < ids.size()) ? activeComposeHtmlBodyWithSignature(ids[pickedIdx]) : QString();
-    const QString fwdBody = cleanPlainMessageBody(last);
-    m_composeBodyHtml = sig + QString("\n\n---------- Forwarded message ----------\nFrom: %1\nSubject: %2\n\n%3")
-                                  .arg(EmailAddress{last.fromName, last.fromEmail}.formatted(),
-                                       last.subject, fwdBody);
+    const QString fwdBody = cleanPlainMessageBody(last).toHtmlEscaped().replace('\n', QStringLiteral("<br>"));
+    const QString fwdHeader = QStringLiteral("<p>---------- Forwarded message ----------<br>From: %1<br>Subject: %2</p><p>%3</p>")
+                                  .arg(EmailAddress{last.fromName, last.fromEmail}.formatted().toHtmlEscaped(),
+                                       last.subject.toHtmlEscaped(), fwdBody);
+    m_composeBodyHtml = (sig.isEmpty() ? QStringLiteral("<p><br></p>") : sig) + fwdHeader;
+    m_composeBodyText.clear();
+    m_composeEditor.setHtmlContent(m_composeBodyHtml, true);
     m_composeOpen = true;
     emit composeChanged();
 }
@@ -757,24 +1115,133 @@ void Backend::openMailto(const QString &uri) {
     m_composeCc = data.cc.join(", ");
     m_composeBcc = data.bcc.join(", ");
     m_composeSubject = data.subject;
-    if (!data.body.isEmpty())
-        m_composeBodyHtml = data.body + "\n\n" + m_composeBodyHtml;
+    if (!data.body.isEmpty()) {
+        const QString bodyHtml = HtmlSanitizer::composeTextToHtml(data.body);
+        m_composeBodyHtml = (bodyHtml.isEmpty() ? HtmlSanitizer::plainTextToHtml(data.body) : bodyHtml)
+                            + m_composeBodyHtml;
+        m_composeBodyText.clear();
+        m_composeEditor.setHtmlContent(m_composeBodyHtml, true);
+    }
+    m_composeDirty = true;
     emit composeChanged();
 }
 
 void Backend::closeCompose() {
+    m_draftAutosaveTimer.stop();
+    m_composeEditor.flushChanges();
+    const bool hadEdits = m_composeDirty;
     saveDraftNow();
+
+    const bool hasContent = !m_composeLocalRemoteId.isEmpty() && !m_composeAccountId.isEmpty();
+    const bool shouldSyncRemote = hadEdits && hasContent && !m_demoMode;
+
+    DraftRecord syncDraftRec;
+    IdentityRecord syncIdentity;
+    QString oldLocalRemoteId;
+    QString oldThreadId;
+    if (shouldSyncRemote) {
+        const auto ids = m_identitiesModel.identities();
+        if (m_composeIdentityIndex >= 0 && m_composeIdentityIndex < ids.size()) {
+            syncIdentity = ids[m_composeIdentityIndex];
+            syncDraftRec.id = m_composeDraftId;
+            syncDraftRec.accountId = syncIdentity.accountId;
+            syncDraftRec.remoteDraftId = (m_composeRemoteDraftAccountId == syncIdentity.accountId)
+                                             ? m_composeRemoteDraftId
+                                             : QString();
+            syncDraftRec.identityId = syncIdentity.id;
+            syncDraftRec.replyToMessageId = m_composeReplyToMessageId;
+            syncDraftRec.threadRemoteId = m_composeThreadRemoteId;
+            syncDraftRec.to = MimeCodec::parseAddressList(m_composeTo);
+            syncDraftRec.cc = MimeCodec::parseAddressList(m_composeCc);
+            syncDraftRec.bcc = MimeCodec::parseAddressList(m_composeBcc);
+            syncDraftRec.subject = m_composeSubject;
+            syncDraftRec.bodyHtml = resolvedComposeHtml();
+            syncDraftRec.bodyText = resolvedComposePlainText();
+            syncDraftRec.attachmentPaths = m_composeAttachmentsModel.paths();
+            syncDraftRec.updatedAt = QDateTime::currentMSecsSinceEpoch();
+            oldLocalRemoteId = m_composeLocalRemoteId;
+            const QString effectiveTid = !m_composeThreadRemoteId.isEmpty() ? m_composeThreadRemoteId : oldLocalRemoteId;
+            oldThreadId = QString("%1::t::%2").arg(syncIdentity.accountId, effectiveTid);
+        }
+    }
+
     m_composeOpen = false;
+    m_composeDirty = false;
+    if (hadEdits && hasContent) {
+        refreshSidebar();
+        refreshThreads();
+        refreshSelectedThread();
+    }
     emit composeChanged();
+
+    if (shouldSyncRemote && !syncIdentity.accountId.isEmpty()) {
+        m_syncEngine->saveDraft(syncDraftRec, syncIdentity, oldLocalRemoteId,
+                                [this, draftId = syncDraftRec.id, oldThreadId, accountId = syncIdentity.accountId](
+                                    bool ok, const QString &savedRemoteId, const QString &savedRemoteThreadId,
+                                    const QString &) {
+                                    if (!ok || savedRemoteId.isEmpty())
+                                        return;
+                                    const QString newThreadId = QString("%1::t::%2").arg(accountId, savedRemoteThreadId);
+                                    if (m_selectedThreadId == oldThreadId && !oldThreadId.isEmpty() && newThreadId != oldThreadId)
+                                        selectThread(newThreadId);
+                                    if (m_composeOpen && m_composeDraftId == draftId) {
+                                        m_composeRemoteDraftId = savedRemoteId;
+                                        m_composeRemoteDraftAccountId = accountId;
+                                        m_composeLocalRemoteId = savedRemoteId;
+                                        m_composeLocalAccountId = accountId;
+                                        m_composeThreadRemoteId = savedRemoteThreadId;
+                                    }
+                                });
+    }
 }
 
 void Backend::discardCompose() {
     m_draftAutosaveTimer.stop();
-    if (m_db && !m_composeDraftId.isEmpty())
-        m_db->deleteDraft(m_composeDraftId);
+    const int oldIdx = m_threadListModel.indexOfThread(m_selectedThreadId);
+    const QString draftId = m_composeDraftId;
+    const QString localAcc = m_composeLocalAccountId.isEmpty() ? m_composeAccountId : m_composeLocalAccountId;
+    const QString localRid = m_composeLocalRemoteId;
+    const QString remoteAcc = m_composeRemoteDraftAccountId.isEmpty() ? m_composeAccountId : m_composeRemoteDraftAccountId;
+    const QString remoteRid = m_composeRemoteDraftId;
+
+    if (m_db) {
+        if (!draftId.isEmpty())
+            m_db->deleteDraft(draftId);
+        QStringList localDeletes;
+        if (!localRid.isEmpty())
+            localDeletes << localRid;
+        if (!draftId.isEmpty()) {
+            const QString synthetic = QStringLiteral("local_draft_") + draftId;
+            if (!localDeletes.contains(synthetic))
+                localDeletes << synthetic;
+        }
+        if (!localAcc.isEmpty() && !localDeletes.isEmpty())
+            m_db->deleteMessagesByRemoteIds(localAcc, localDeletes);
+        if (!remoteAcc.isEmpty() && !remoteRid.isEmpty()
+            && (remoteAcc != localAcc || !localDeletes.contains(remoteRid))) {
+            m_db->deleteMessagesByRemoteIds(remoteAcc, {remoteRid});
+        }
+    }
+
+    if (!m_demoMode && !remoteAcc.isEmpty() && !remoteRid.isEmpty()
+        && !remoteRid.startsWith(QStringLiteral("local_draft_"))) {
+        m_syncEngine->deleteDraft(remoteAcc, remoteRid, [](bool, const QString &) {});
+    }
+
     m_composeOpen = false;
+    m_composeEditingDraft = false;
+    m_composeDirty = false;
+    m_composeRemoteDraftId.clear();
+    m_composeRemoteDraftAccountId.clear();
+    m_composeLocalRemoteId.clear();
+    m_composeLocalAccountId.clear();
     m_composeDraftSavedText.clear();
     emit composeChanged();
+
+    refreshSidebar();
+    refreshThreads();
+    advanceSelectionIfMissing(oldIdx);
+    showToast(tr("Draft discarded"));
 }
 
 void Backend::scheduleDraftAutosave() {
@@ -783,30 +1250,80 @@ void Backend::scheduleDraftAutosave() {
 }
 
 void Backend::saveDraftNow() {
-    if (!m_db || m_composeAccountId.isEmpty())
+    m_composeEditor.flushChanges();
+    if (!m_db || m_composeAccountId.isEmpty() || !m_composeDirty)
         return;
-    if (m_composeTo.trimmed().isEmpty() && m_composeSubject.trimmed().isEmpty()
-        && m_composeBodyHtml.trimmed().isEmpty()) {
+    const QString plainBody = resolvedComposePlainText();
+    if (m_composeTo.trimmed().isEmpty() && m_composeCc.trimmed().isEmpty() && m_composeBcc.trimmed().isEmpty()
+        && m_composeSubject.trimmed().isEmpty() && plainBody.trimmed().isEmpty()
+        && m_composeAttachmentsModel.paths().isEmpty()) {
         return;
     }
+
+    const auto ids = m_identitiesModel.identities();
+    IdentityRecord identity;
+    if (m_composeIdentityIndex >= 0 && m_composeIdentityIndex < ids.size())
+        identity = ids[m_composeIdentityIndex];
 
     DraftRecord d;
     d.id = m_composeDraftId;
     d.accountId = m_composeAccountId;
-    const auto ids = m_identitiesModel.identities();
-    if (m_composeIdentityIndex >= 0 && m_composeIdentityIndex < ids.size())
-        d.identityId = ids[m_composeIdentityIndex].id;
+    d.remoteDraftId = (m_composeRemoteDraftAccountId == m_composeAccountId) ? m_composeRemoteDraftId : QString();
+    d.identityId = identity.id;
     d.replyToMessageId = m_composeReplyToMessageId;
     d.threadRemoteId = m_composeThreadRemoteId;
     d.to = MimeCodec::parseAddressList(m_composeTo);
     d.cc = MimeCodec::parseAddressList(m_composeCc);
     d.bcc = MimeCodec::parseAddressList(m_composeBcc);
     d.subject = m_composeSubject;
-    d.bodyText = m_composeBodyHtml;
-    d.bodyHtml = HtmlSanitizer::composeTextToHtml(m_composeBodyHtml);
+    d.bodyHtml = resolvedComposeHtml();
+    d.bodyText = plainBody;
     d.attachmentPaths = m_composeAttachmentsModel.paths();
     d.updatedAt = QDateTime::currentMSecsSinceEpoch();
     m_db->saveDraft(d);
+
+    if (!m_composeLocalAccountId.isEmpty() && m_composeLocalAccountId != m_composeAccountId
+        && !m_composeLocalRemoteId.isEmpty()) {
+        if (m_composeLocalRemoteId.startsWith(QStringLiteral("local_draft_")))
+            m_db->deleteMessagesByRemoteIds(m_composeLocalAccountId, {m_composeLocalRemoteId});
+        m_composeLocalRemoteId.clear();
+    }
+
+    const QString localRemoteId = !m_composeLocalRemoteId.isEmpty()
+                                      ? m_composeLocalRemoteId
+                                      : (QStringLiteral("local_draft_") + m_composeDraftId);
+    m_composeLocalRemoteId = localRemoteId;
+    m_composeLocalAccountId = m_composeAccountId;
+
+    MessageRecord msg;
+    msg.accountId = m_composeAccountId;
+    msg.remoteId = localRemoteId;
+    msg.remoteThreadId = !m_composeThreadRemoteId.isEmpty() ? m_composeThreadRemoteId : localRemoteId;
+    msg.inReplyTo = m_composeReplyToMessageId;
+    msg.fromName = identity.name;
+    msg.fromEmail = identity.email;
+    msg.to = d.to;
+    msg.cc = d.cc;
+    msg.bcc = d.bcc;
+    msg.subject = d.subject;
+    msg.bodyText = d.bodyText;
+    msg.bodyHtml = d.bodyHtml;
+    msg.snippet = MimeCodec::snippetFromBody(d.bodyText, d.bodyHtml);
+    msg.dateMs = d.updatedAt;
+    msg.isRead = true;
+    msg.isDraft = true;
+    msg.hasAttachments = !d.attachmentPaths.isEmpty();
+    const MailboxRecord draftsMb = m_db->mailboxByRole(m_composeAccountId, "drafts");
+    if (!draftsMb.remoteId.isEmpty())
+        msg.remoteMailboxIds = {draftsMb.remoteId};
+
+    m_db->upsertMessagesBatch(m_composeAccountId, {msg}, m_composeAccountId.startsWith("demo_"));
+    if (!m_composeOpen) {
+        refreshSidebar();
+        refreshThreads();
+        refreshSelectedThread();
+    }
+
     m_composeDraftSavedText = tr("Draft saved locally");
     emit composeChanged();
 }
@@ -816,6 +1333,8 @@ void Backend::setComposeIdentityIndex(int idx) {
     if (idx >= 0 && idx < ids.size() && idx != m_composeIdentityIndex) {
         m_composeIdentityIndex = idx;
         m_composeAccountId = ids[idx].accountId;
+        m_composeDirty = true;
+        scheduleDraftAutosave();
         emit composeChanged();
     }
 }
@@ -823,6 +1342,7 @@ void Backend::setComposeIdentityIndex(int idx) {
 void Backend::setComposeTo(const QString &v) {
     if (m_composeTo != v) {
         m_composeTo = v;
+        m_composeDirty = true;
         scheduleDraftAutosave();
         emit composeChanged();
     }
@@ -831,6 +1351,7 @@ void Backend::setComposeTo(const QString &v) {
 void Backend::setComposeCc(const QString &v) {
     if (m_composeCc != v) {
         m_composeCc = v;
+        m_composeDirty = true;
         scheduleDraftAutosave();
         emit composeChanged();
     }
@@ -839,6 +1360,7 @@ void Backend::setComposeCc(const QString &v) {
 void Backend::setComposeBcc(const QString &v) {
     if (m_composeBcc != v) {
         m_composeBcc = v;
+        m_composeDirty = true;
         scheduleDraftAutosave();
         emit composeChanged();
     }
@@ -847,6 +1369,7 @@ void Backend::setComposeBcc(const QString &v) {
 void Backend::setComposeSubject(const QString &v) {
     if (m_composeSubject != v) {
         m_composeSubject = v;
+        m_composeDirty = true;
         scheduleDraftAutosave();
         emit composeChanged();
     }
@@ -855,6 +1378,9 @@ void Backend::setComposeSubject(const QString &v) {
 void Backend::setComposeBodyHtml(const QString &v) {
     if (m_composeBodyHtml != v) {
         m_composeBodyHtml = v;
+        m_composeBodyText.clear();
+        m_composeEditor.setHtmlContent(v, false);
+        m_composeDirty = true;
         scheduleDraftAutosave();
         emit composeChanged();
     }
@@ -872,6 +1398,7 @@ void Backend::addComposeAttachment() {
             if (!cur.contains(p))
                 cur << p;
         m_composeAttachmentsModel.setPaths(cur);
+        m_composeDirty = true;
         scheduleDraftAutosave();
     });
 }
@@ -881,11 +1408,14 @@ void Backend::removeComposeAttachment(int index) {
     if (index >= 0 && index < cur.size()) {
         cur.removeAt(index);
         m_composeAttachmentsModel.setPaths(cur);
+        m_composeDirty = true;
         scheduleDraftAutosave();
     }
 }
 
 void Backend::sendCompose() {
+    m_draftAutosaveTimer.stop();
+    m_composeEditor.flushChanges();
     const auto toAddrs = MimeCodec::parseAddressList(m_composeTo);
     const auto ccAddrs = MimeCodec::parseAddressList(m_composeCc);
     const auto bccAddrs = MimeCodec::parseAddressList(m_composeBcc);
@@ -905,6 +1435,7 @@ void Backend::sendCompose() {
     DraftRecord draft;
     draft.id = m_composeDraftId;
     draft.accountId = identity.accountId;
+    draft.remoteDraftId = (m_composeRemoteDraftAccountId == identity.accountId) ? m_composeRemoteDraftId : QString();
     draft.identityId = identity.id;
     draft.replyToMessageId = m_composeReplyToMessageId;
     draft.threadRemoteId = m_composeThreadRemoteId;
@@ -912,18 +1443,46 @@ void Backend::sendCompose() {
     draft.cc = ccAddrs;
     draft.bcc = bccAddrs;
     draft.subject = m_composeSubject;
-    draft.bodyText = m_composeBodyHtml;
-    draft.bodyHtml = HtmlSanitizer::composeTextToHtml(m_composeBodyHtml);
+    draft.bodyHtml = resolvedComposeHtml();
+    draft.bodyText = resolvedComposePlainText();
     draft.attachmentPaths = m_composeAttachmentsModel.paths();
+
+    const int oldIdx = m_threadListModel.indexOfThread(m_selectedThreadId);
+    const QString oldLocalAcc = m_composeLocalAccountId;
+    const QString oldLocalRid = m_composeLocalRemoteId;
+    const QString oldRemoteAcc = m_composeRemoteDraftAccountId;
+    const QString oldRemoteRid = m_composeRemoteDraftId;
 
     m_composeSending = true;
     m_composeError.clear();
     emit composeChanged();
 
-    m_syncEngine->sendDraft(draft, identity, [this](bool ok, const QString &err) {
+    m_syncEngine->sendDraft(draft, identity, [this, draft, oldIdx, oldLocalAcc, oldLocalRid, oldRemoteAcc, oldRemoteRid](
+                                                 bool ok, const QString &err) {
         m_composeSending = false;
         if (ok) {
+            if (m_db) {
+                if (!oldLocalAcc.isEmpty() && !oldLocalRid.isEmpty()
+                    && (oldLocalAcc != draft.accountId || oldLocalRid != draft.remoteDraftId)) {
+                    m_db->deleteMessagesByRemoteIds(oldLocalAcc, {oldLocalRid});
+                }
+                if (!oldRemoteAcc.isEmpty() && !oldRemoteRid.isEmpty() && oldRemoteAcc != draft.accountId) {
+                    m_db->deleteMessagesByRemoteIds(oldRemoteAcc, {oldRemoteRid});
+                    if (!m_demoMode && !oldRemoteRid.startsWith(QStringLiteral("local_draft_")))
+                        m_syncEngine->deleteDraft(oldRemoteAcc, oldRemoteRid, [](bool, const QString &) {});
+                }
+            }
             m_composeOpen = false;
+            m_composeEditingDraft = false;
+            m_composeDirty = false;
+            m_composeRemoteDraftId.clear();
+            m_composeRemoteDraftAccountId.clear();
+            m_composeLocalRemoteId.clear();
+            m_composeLocalAccountId.clear();
+            m_composeDraftSavedText.clear();
+            refreshSidebar();
+            refreshThreads();
+            advanceSelectionIfMissing(oldIdx);
             showToast(tr("Message sent"));
         } else {
             m_composeError = err;
@@ -1504,6 +2063,7 @@ void Backend::composeToEmail(const QString &email, const QString &name) {
     m_composeTo = trimmedName.isEmpty()
                       ? trimmedEmail
                       : EmailAddress{trimmedName, trimmedEmail}.formatted();
+    m_composeDirty = true;
     emit composeChanged();
 }
 

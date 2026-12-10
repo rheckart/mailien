@@ -32,6 +32,8 @@ public:
     void executeMutation(const OutboxOpRecord &op, std::function<void(const MutationOutcome &outcome)> cb) override;
     void sendMessage(const DraftRecord &draft, const IdentityRecord &identity,
                      std::function<void(const MutationOutcome &outcome, const QString &sentRemoteId)> cb) override;
+    void deleteDraft(const QString &remoteDraftId,
+                     std::function<void(const MutationOutcome &outcome)> cb) override;
     void startPush() override;
     void stopPush() override;
 
@@ -43,7 +45,7 @@ private:
     void dispatchWork(std::function<void()> fn);
     QList<MailboxRecord> buildMailboxesFromFolders(const QList<ImapFolder> &folders,
                                                    QString *allMailRaw, QString *trashRaw,
-                                                   QString *spamRaw) const;
+                                                   QString *spamRaw, QString *draftsRaw = nullptr) const;
     MessageRecord fetchedToMessageRecord(const ImapFetchMessage &fm, const QString &extraSystemRole = {}) const;
 
     void openIdleSocket();

@@ -1416,6 +1416,13 @@ void JmapProvider::sendMessage(const DraftRecord &draft, const IdentityRecord &i
                 if (!draft.bcc.isEmpty())
                     emailObj["bcc"] = toJmapAddresses(draft.bcc);
                 emailObj["subject"] = draft.subject;
+                if (!draft.replyToMessageId.isEmpty()) {
+                    QString inRep = draft.replyToMessageId.trimmed();
+                    if (inRep.startsWith('<') && inRep.endsWith('>') && inRep.size() > 2)
+                        inRep = inRep.mid(1, inRep.size() - 2);
+                    if (!inRep.isEmpty())
+                        emailObj["inReplyTo"] = QJsonArray{inRep};
+                }
 
                 QString plain = draft.bodyText;
                 if (plain.isEmpty() && !draft.bodyHtml.isEmpty())
@@ -1467,8 +1474,8 @@ void JmapProvider::sendMessage(const DraftRecord &draft, const IdentityRecord &i
                     },
                     "sc"});
 
-                callJmap(calls, [cb](bool ok2, const QJsonArray &resps, const QString &err2,
-                                     bool authErr2, bool netErr2) mutable {
+                callJmap(calls, [this, draft, cb](bool ok2, const QJsonArray &resps, const QString &err2,
+                                                  bool authErr2, bool netErr2) mutable {
                     if (!ok2) {
                         cb({authErr2 ? MutationOutcome::AuthError
                                      : (netErr2 ? MutationOutcome::RetryableError : MutationOutcome::RejectedError),
@@ -1507,10 +1514,19 @@ void JmapProvider::sendMessage(const DraftRecord &draft, const IdentityRecord &i
                                 subOk = true;
                         }
                     }
-                    if (subOk)
-                        cb({MutationOutcome::Succeeded, {}}, createdEmailId);
-                    else
+                    if (subOk) {
+                        if (!draft.remoteDraftId.isEmpty()
+                            && !draft.remoteDraftId.startsWith("local_draft_")
+                            && draft.remoteDraftId != createdEmailId) {
+                            deleteDraft(draft.remoteDraftId, [cb = std::move(cb), createdEmailId](const MutationOutcome &) mutable {
+                                cb({MutationOutcome::Succeeded, {}}, createdEmailId);
+                            });
+                        } else {
+                            cb({MutationOutcome::Succeeded, {}}, createdEmailId);
+                        }
+                    } else {
                         cb({MutationOutcome::RejectedError, tr("Fastmail did not confirm email submission.")}, {});
+                    }
                 });
                 return;
             }
@@ -1549,6 +1565,219 @@ void JmapProvider::sendMessage(const DraftRecord &draft, const IdentityRecord &i
             });
         };
         (*uploadNext)(0);
+    });
+}
+
+void JmapProvider::saveDraft(const DraftRecord &draft, const IdentityRecord &identity,
+                             std::function<void(const MutationOutcome &outcome, const QString &savedRemoteId,
+                                                const QString &savedRemoteThreadId)> cb) {
+    ensureSession([this, draft, identity, cb = std::move(cb)](bool ok, const QString &err, bool authErr) mutable {
+        if (!ok) {
+            cb({authErr ? MutationOutcome::AuthError : MutationOutcome::RetryableError, err}, {}, {});
+            return;
+        }
+        const QString draftsId = m_db ? m_db->mailboxByRole(m_account.id, "drafts").remoteId : QString();
+        if (draftsId.isEmpty()) {
+            cb({MutationOutcome::RejectedError, tr("Fastmail Drafts or Sent mailbox was not synced yet.")}, {}, {});
+            return;
+        }
+
+        struct UploadedAtt {
+            QString blobId;
+            QString type;
+            QString name;
+            qint64 size = 0;
+        };
+        auto uploaded = std::make_shared<QList<UploadedAtt>>();
+        auto uploadNext = std::make_shared<std::function<void(int)>>();
+        *uploadNext = [this, draft, identity, draftsId, uploaded, uploadNext, cb](int index) mutable {
+            if (index >= draft.attachmentPaths.size()) {
+                QJsonObject emailObj;
+                QJsonObject draftBoxes;
+                draftBoxes.insert(draftsId, true);
+                emailObj["mailboxIds"] = draftBoxes;
+                emailObj["keywords"] = QJsonObject{{"$draft", true}, {"$seen", true}};
+                emailObj["from"] = toJmapAddresses({EmailAddress{identity.name, identity.email}});
+                if (!draft.to.isEmpty())
+                    emailObj["to"] = toJmapAddresses(draft.to);
+                if (!draft.cc.isEmpty())
+                    emailObj["cc"] = toJmapAddresses(draft.cc);
+                if (!draft.bcc.isEmpty())
+                    emailObj["bcc"] = toJmapAddresses(draft.bcc);
+                emailObj["subject"] = draft.subject;
+                if (!draft.replyToMessageId.isEmpty()) {
+                    QString inRep = draft.replyToMessageId.trimmed();
+                    if (inRep.startsWith('<') && inRep.endsWith('>') && inRep.size() > 2)
+                        inRep = inRep.mid(1, inRep.size() - 2);
+                    if (!inRep.isEmpty())
+                        emailObj["inReplyTo"] = QJsonArray{inRep};
+                }
+
+                QString plain = draft.bodyText;
+                if (plain.isEmpty() && !draft.bodyHtml.isEmpty())
+                    plain = HtmlSanitizer::htmlToPlainText(draft.bodyHtml);
+
+                QJsonObject bodyValues;
+                bodyValues["text"] = QJsonObject{{"value", plain}};
+                emailObj["textBody"] = QJsonArray{QJsonObject{{"partId", "text"}, {"type", "text/plain"}}};
+                if (!draft.bodyHtml.isEmpty()) {
+                    bodyValues["html"] = QJsonObject{{"value", draft.bodyHtml}};
+                    emailObj["htmlBody"] = QJsonArray{QJsonObject{{"partId", "html"}, {"type", "text/html"}}};
+                }
+                emailObj["bodyValues"] = bodyValues;
+
+                if (!uploaded->isEmpty()) {
+                    QJsonArray atts;
+                    for (const auto &u : *uploaded) {
+                        atts.append(QJsonObject{
+                            {"blobId", u.blobId},
+                            {"type", u.type},
+                            {"name", u.name},
+                            {"disposition", "attachment"},
+                        });
+                    }
+                    emailObj["attachments"] = atts;
+                }
+
+                QJsonArray calls;
+                calls.append(QJsonArray{
+                    "Email/set",
+                    QJsonObject{{"accountId", m_session.mailAccountId},
+                                {"create", QJsonObject{{"draftMsg", emailObj}}}},
+                    "ds"});
+
+                callJmap(calls, [this, draft, cb](bool ok2, const QJsonArray &resps, const QString &err2,
+                                                  bool authErr2, bool netErr2) mutable {
+                    if (!ok2) {
+                        cb({authErr2 ? MutationOutcome::AuthError
+                                     : (netErr2 ? MutationOutcome::RetryableError : MutationOutcome::RejectedError),
+                            err2},
+                           {}, {});
+                        return;
+                    }
+                    QString createdEmailId;
+                    QString createdThreadId;
+                    for (const auto &r : resps) {
+                        const auto arr = r.toArray();
+                        if (arr.size() < 2)
+                            continue;
+                        if (arr[0].toString() == "error") {
+                            cb({MutationOutcome::RejectedError, formatJmapError(arr[1].toObject(), tr("Could not create message."))}, {}, {});
+                            return;
+                        }
+                        if (arr[0].toString() == "Email/set") {
+                            const auto notCreated = arr[1].toObject().value("notCreated").toObject();
+                            if (!notCreated.isEmpty()) {
+                                cb({MutationOutcome::RejectedError,
+                                    formatJmapError(notCreated.value("draftMsg").toObject(), tr("Could not create message."))},
+                                   {}, {});
+                                return;
+                            }
+                            const QJsonObject created = arr[1].toObject().value("created").toObject().value("draftMsg").toObject();
+                            createdEmailId = created.value("id").toString();
+                            createdThreadId = created.value("threadId").toString();
+                        }
+                    }
+                    if (createdEmailId.isEmpty()) {
+                        cb({MutationOutcome::RejectedError, tr("Could not create message.")}, {}, {});
+                        return;
+                    }
+                    if (!draft.remoteDraftId.isEmpty()
+                        && !draft.remoteDraftId.startsWith("local_draft_")
+                        && draft.remoteDraftId != createdEmailId) {
+                        deleteDraft(draft.remoteDraftId, [cb = std::move(cb), createdEmailId, createdThreadId](const MutationOutcome &) mutable {
+                            cb({MutationOutcome::Succeeded, {}}, createdEmailId, createdThreadId);
+                        });
+                    } else {
+                        cb({MutationOutcome::Succeeded, {}}, createdEmailId, createdThreadId);
+                    }
+                });
+                return;
+            }
+
+            const QString path = draft.attachmentPaths.at(index);
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly)) {
+                cb({MutationOutcome::RejectedError, tr("Cannot read attachment %1").arg(path)}, {}, {});
+                return;
+            }
+            const QByteArray bytes = file.readAll();
+            const QFileInfo fi(path);
+            const QString mime = QMimeDatabase().mimeTypeForFile(fi).name();
+            QString upUrl = m_session.uploadUrl;
+            upUrl.replace("{accountId}", QUrl::toPercentEncoding(m_session.mailAccountId));
+
+            QNetworkRequest req{QUrl(upUrl)};
+            req.setRawHeader("Authorization", authHeaderValue());
+            req.setHeader(QNetworkRequest::ContentTypeHeader, mime);
+            req.setTransferTimeout(60000);
+            QNetworkReply *reply = m_nam.post(req, bytes);
+            connect(reply, &QNetworkReply::finished, this, [reply, mime, fi, index, uploaded, uploadNext, cb]() mutable {
+                reply->deleteLater();
+                if (reply->error() != QNetworkReply::NoError) {
+                    cb({MutationOutcome::RetryableError, reply->errorString()}, {}, {});
+                    return;
+                }
+                const auto doc = QJsonDocument::fromJson(reply->readAll()).object();
+                const QString blobId = doc.value("blobId").toString();
+                if (blobId.isEmpty()) {
+                    cb({MutationOutcome::RejectedError, tr("Fastmail upload failed.")}, {}, {});
+                    return;
+                }
+                uploaded->append({blobId, mime, fi.fileName(), doc.value("size").toInteger()});
+                (*uploadNext)(index + 1);
+            });
+        };
+        (*uploadNext)(0);
+    });
+}
+
+void JmapProvider::deleteDraft(const QString &remoteDraftId,
+                               std::function<void(const MutationOutcome &outcome)> cb) {
+    if (remoteDraftId.isEmpty() || remoteDraftId.startsWith("local_draft_")) {
+        cb({MutationOutcome::Succeeded, {}});
+        return;
+    }
+    ensureSession([this, remoteDraftId, cb = std::move(cb)](bool ok, const QString &err, bool authErr) mutable {
+        if (!ok) {
+            cb({authErr ? MutationOutcome::AuthError : MutationOutcome::RetryableError, err});
+            return;
+        }
+        QJsonArray calls;
+        calls.append(QJsonArray{
+            "Email/set",
+            QJsonObject{{"accountId", m_session.mailAccountId},
+                        {"destroy", QJsonArray{remoteDraftId}}},
+            "dd"});
+        callJmap(calls, [remoteDraftId, cb = std::move(cb)](bool ok2, const QJsonArray &resps, const QString &err2,
+                                                            bool authErr2, bool netErr2) mutable {
+            if (!ok2) {
+                cb({authErr2 ? MutationOutcome::AuthError
+                             : (netErr2 ? MutationOutcome::RetryableError : MutationOutcome::RejectedError),
+                    err2});
+                return;
+            }
+            for (const auto &r : resps) {
+                const auto arr = r.toArray();
+                if (arr.size() < 2)
+                    continue;
+                if (arr[0].toString() == "error") {
+                    cb({MutationOutcome::RejectedError, formatJmapError(arr[1].toObject(), tr("Fastmail refused to purge message."))});
+                    return;
+                }
+                if (arr[0].toString() == "Email/set") {
+                    const QJsonObject notDestroyed = arr[1].toObject().value("notDestroyed").toObject();
+                    if (notDestroyed.contains(remoteDraftId)) {
+                        const QJsonObject errObj = notDestroyed.value(remoteDraftId).toObject();
+                        if (errObj.value("type").toString() != "notFound") {
+                            cb({MutationOutcome::RejectedError, formatJmapError(errObj, tr("Fastmail refused to purge message."))});
+                            return;
+                        }
+                    }
+                }
+            }
+            cb({MutationOutcome::Succeeded, {}});
+        });
     });
 }
 

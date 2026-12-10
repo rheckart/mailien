@@ -112,7 +112,7 @@ QStringList GmailImapProvider::mapGmLabelsToMailboxIds(const QStringList &gmLabe
 
 QList<MailboxRecord> GmailImapProvider::buildMailboxesFromFolders(const QList<ImapFolder> &folders,
                                                                   QString *allMailRaw, QString *trashRaw,
-                                                                  QString *spamRaw) const {
+                                                                  QString *spamRaw, QString *draftsRaw) const {
     QList<MailboxRecord> out;
     auto addSys = [&](const QString &rid, const QString &name, const QString &role) {
         MailboxRecord mb;
@@ -139,6 +139,8 @@ QList<MailboxRecord> GmailImapProvider::buildMailboxesFromFolders(const QList<Im
             *trashRaw = f.rawPath;
         if (hasAttr(f, "\\Junk") && spamRaw)
             *spamRaw = f.rawPath;
+        if (hasAttr(f, "\\Drafts") && draftsRaw)
+            *draftsRaw = f.rawPath;
 
         if (!f.selectable)
             continue;
@@ -278,7 +280,8 @@ void GmailImapProvider::syncInitial(std::function<void(const SyncSummary &summar
         QString allMailRaw = "[Gmail]/All Mail";
         QString trashRaw = "[Gmail]/Trash";
         QString spamRaw = "[Gmail]/Spam";
-        const QList<MailboxRecord> mbs = buildMailboxesFromFolders(folders, &allMailRaw, &trashRaw, &spamRaw);
+        QString draftsRaw = "[Gmail]/Drafts";
+        const QList<MailboxRecord> mbs = buildMailboxesFromFolders(folders, &allMailRaw, &trashRaw, &spamRaw, &draftsRaw);
 
         if (m_db) {
             m_db->upsertMailboxes(m_account.id, mbs, true);
@@ -334,6 +337,7 @@ void GmailImapProvider::syncInitial(std::function<void(const SyncSummary &summar
             m_db->setSyncCursor(m_account.id, "imap_all_mail_box", allMailRaw);
             m_db->setSyncCursor(m_account.id, "imap_trash_box", trashRaw);
             m_db->setSyncCursor(m_account.id, "imap_spam_box", spamRaw);
+            m_db->setSyncCursor(m_account.id, "imap_drafts_box", draftsRaw);
             m_db->updateAccountStatus(m_account.id, "ok", {}, QDateTime::currentMSecsSinceEpoch());
         }
 
@@ -536,6 +540,9 @@ void GmailImapProvider::executeMutation(const OutboxOpRecord &op, std::function<
         const QString spamBox = m_db && !m_db->syncCursor(m_account.id, "imap_spam_box").isEmpty()
                                     ? m_db->syncCursor(m_account.id, "imap_spam_box")
                                     : QString("[Gmail]/Spam");
+        const QString draftsBox = m_db && !m_db->syncCursor(m_account.id, "imap_drafts_box").isEmpty()
+                                      ? m_db->syncCursor(m_account.id, "imap_drafts_box")
+                                      : QString("[Gmail]/Drafts");
         const QString labelRemote = QJsonDocument::fromJson(op.payloadJson.toUtf8()).object().value("labelRemoteId").toString();
 
         auto findUidsInCurrent = [&](const QString &remoteId) -> QList<quint64> {
@@ -572,18 +579,23 @@ void GmailImapProvider::executeMutation(const OutboxOpRecord &op, std::function<
             if (!uids.isEmpty())
                 ok = client.uidMoveOrCopy(uidListToSet(uids), dest, &err);
         } else if (op.opType == "purge") {
-            if (client.selectMailbox(trashBox, nullptr, &err)) {
-                QList<quint64> uids;
-                for (const QString &rid : op.targetIds)
-                    uids << findUidsInCurrent(rid);
-                if (!uids.isEmpty()) {
-                    const QString set = uidListToSet(uids);
-                    ok = client.uidStore(set, "+FLAGS.SILENT", "(\\Deleted)", &err)
-                         && client.uidExpunge(set, &err);
+            bool purged = false;
+            for (const QString &box : QStringList{trashBox, draftsBox}) {
+                if (client.selectMailbox(box, nullptr, &err)) {
+                    QList<quint64> uids;
+                    for (const QString &rid : op.targetIds)
+                        uids << findUidsInCurrent(rid);
+                    if (!uids.isEmpty()) {
+                        const QString set = uidListToSet(uids);
+                        ok = client.uidStore(set, "+FLAGS.SILENT", "(\\Deleted)", &err)
+                             && client.uidExpunge(set, &err);
+                        purged = true;
+                        break;
+                    }
                 }
-            } else {
-                ok = false;
             }
+            if (!purged && !err.isEmpty())
+                ok = false;
         } else if (op.opType == "untrash") {
             if (client.selectMailbox(trashBox, nullptr, &err)) {
                 QList<quint64> uids;
@@ -642,6 +654,7 @@ void GmailImapProvider::sendMessage(const DraftRecord &draft, const IdentityReco
     input.cc = draft.cc;
     input.bcc = draft.bcc;
     input.subject = draft.subject;
+    input.inReplyTo = draft.replyToMessageId;
     input.bodyText = draft.bodyText;
     input.bodyHtml = draft.bodyHtml;
     input.attachmentPaths = draft.attachmentPaths;
@@ -653,17 +666,105 @@ void GmailImapProvider::sendMessage(const DraftRecord &draft, const IdentityReco
     for (const auto &a : draft.cc) rcpts << a.email;
     for (const auto &a : draft.bcc) rcpts << a.email;
 
-    dispatchWork([this, pw, identity, rcpts, rawMime, msgId = input.rfcMessageId, cb = std::move(cb)]() mutable {
+    const QString oldRemoteDraftId = (!draft.remoteDraftId.isEmpty() && !draft.remoteDraftId.startsWith("local_draft_"))
+                                         ? draft.remoteDraftId
+                                         : QString();
+
+    dispatchWork([this, pw, identity, rcpts, rawMime, msgId = input.rfcMessageId, oldRemoteDraftId, cb = std::move(cb)]() mutable {
         QString err;
         bool authErr = false;
         const auto sec = static_cast<SmtpClient::Security>(m_smtpSec);
         const bool ok = SmtpClient::send(m_smtpHost, m_smtpPort, sec, m_account.email, pw,
                                          identity.email, rcpts, rawMime, &err, &authErr);
+        if (ok && !oldRemoteDraftId.isEmpty()) {
+            QMutexLocker lock(&m_imapLock);
+            ImapClient client;
+            QString imapErr;
+            bool imapAuth = false;
+            if (client.connectAndLogin(m_imapHost, m_imapPort, m_imapTls, m_account.email, pw, &imapErr, &imapAuth)) {
+                const QString draftsBox = m_db && !m_db->syncCursor(m_account.id, "imap_drafts_box").isEmpty()
+                                              ? m_db->syncCursor(m_account.id, "imap_drafts_box")
+                                              : QString("[Gmail]/Drafts");
+                const QString allMailBox = m_db && !m_db->syncCursor(m_account.id, "imap_all_mail_box").isEmpty()
+                                               ? m_db->syncCursor(m_account.id, "imap_all_mail_box")
+                                               : QString("[Gmail]/All Mail");
+                for (const QString &box : QStringList{draftsBox, allMailBox}) {
+                    if (!client.selectMailbox(box, nullptr, &imapErr))
+                        continue;
+                    QList<quint64> uids;
+                    if (oldRemoteDraftId.startsWith("uid_"))
+                        uids << oldRemoteDraftId.mid(4).toULongLong();
+                    else
+                        client.searchUids(QString("X-GM-MSGID %1").arg(oldRemoteDraftId), &uids);
+                    if (!uids.isEmpty()) {
+                        const QString set = uidListToSet(uids);
+                        client.uidStore(set, "+FLAGS.SILENT", "(\\Deleted)", &imapErr);
+                        client.uidExpunge(set, &imapErr);
+                        break;
+                    }
+                }
+                client.disconnect();
+            }
+        }
         QMetaObject::invokeMethod(this, [cb = std::move(cb), ok, err, authErr, msgId]() mutable {
             if (ok)
                 cb({MutationOutcome::Succeeded, {}}, msgId);
             else
                 cb({authErr ? MutationOutcome::AuthError : MutationOutcome::RetryableError, err}, {});
+        }, Qt::QueuedConnection);
+    });
+}
+
+void GmailImapProvider::deleteDraft(const QString &remoteDraftId,
+                                    std::function<void(const MutationOutcome &outcome)> cb) {
+    if (remoteDraftId.isEmpty() || remoteDraftId.startsWith("local_draft_")) {
+        cb({MutationOutcome::Succeeded, {}});
+        return;
+    }
+    const QString pw = loadPassword();
+    if (pw.isEmpty()) {
+        cb({MutationOutcome::AuthError, tr("Missing Gmail App Password.")});
+        return;
+    }
+    dispatchWork([this, remoteDraftId, pw, cb = std::move(cb)]() mutable {
+        QMutexLocker lock(&m_imapLock);
+        ImapClient client;
+        QString err;
+        bool authErr = false;
+        if (!client.connectAndLogin(m_imapHost, m_imapPort, m_imapTls, m_account.email, pw, &err, &authErr)) {
+            QMetaObject::invokeMethod(this, [cb = std::move(cb), err, authErr]() mutable {
+                cb({authErr ? MutationOutcome::AuthError : MutationOutcome::RetryableError, err});
+            }, Qt::QueuedConnection);
+            return;
+        }
+        const QString draftsBox = m_db && !m_db->syncCursor(m_account.id, "imap_drafts_box").isEmpty()
+                                      ? m_db->syncCursor(m_account.id, "imap_drafts_box")
+                                      : QString("[Gmail]/Drafts");
+        const QString allMailBox = m_db && !m_db->syncCursor(m_account.id, "imap_all_mail_box").isEmpty()
+                                       ? m_db->syncCursor(m_account.id, "imap_all_mail_box")
+                                       : QString("[Gmail]/All Mail");
+        bool ok = true;
+        for (const QString &box : QStringList{draftsBox, allMailBox}) {
+            if (!client.selectMailbox(box, nullptr, &err))
+                continue;
+            QList<quint64> uids;
+            if (remoteDraftId.startsWith("uid_"))
+                uids << remoteDraftId.mid(4).toULongLong();
+            else
+                client.searchUids(QString("X-GM-MSGID %1").arg(remoteDraftId), &uids);
+            if (!uids.isEmpty()) {
+                const QString set = uidListToSet(uids);
+                ok = client.uidStore(set, "+FLAGS.SILENT", "(\\Deleted)", &err)
+                     && client.uidExpunge(set, &err);
+                break;
+            }
+        }
+        client.disconnect();
+        QMetaObject::invokeMethod(this, [cb = std::move(cb), ok, err]() mutable {
+            if (ok)
+                cb({MutationOutcome::Succeeded, {}});
+            else
+                cb({MutationOutcome::RejectedError, err});
         }, Qt::QueuedConnection);
     });
 }

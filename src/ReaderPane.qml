@@ -9,6 +9,24 @@ Rectangle {
 
     signal requestOpenLabelPicker()
 
+    property string lastThreadId: ""
+
+    function scrollByPage(direction) {
+        let step = Math.max(120, Math.round(msgList.height * 0.85))
+        msgList.scrollByY(direction * step)
+    }
+
+    Connections {
+        target: backend
+        function onSelectedThreadChanged() {
+            if (backend.selectedThreadId !== root.lastThreadId) {
+                root.lastThreadId = backend.selectedThreadId
+                msgList.cancelFlick()
+                msgList.contentY = 0
+            }
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -104,38 +122,57 @@ Rectangle {
                     spacing: 6
 
                     AccentButton {
-                        text: qsTr("Reply")
+                        objectName: "editDraftBtn"
+                        visible: backend.selectedThreadHasDraft
+                        text: qsTr("Edit Draft")
                         highlighted: true
+                        onClicked: backend.openSelectedDraft()
+                    }
+                    AccentButton {
+                        objectName: "discardDraftBtn"
+                        visible: backend.selectedThreadIsDraftOnly
+                        text: qsTr("Discard Draft")
+                        onClicked: backend.discardSelectedDraft()
+                    }
+                    AccentButton {
+                        visible: !backend.selectedThreadIsDraftOnly
+                        text: qsTr("Reply")
+                        highlighted: !backend.selectedThreadHasDraft
                         onClicked: backend.openReply(false)
                     }
                     AccentButton {
+                        visible: !backend.selectedThreadIsDraftOnly
                         text: qsTr("Reply All")
                         onClicked: backend.openReply(true)
                     }
                     AccentButton {
+                        visible: !backend.selectedThreadIsDraftOnly
                         text: qsTr("Forward")
                         onClicked: backend.openForward()
                     }
                     AccentButton {
-                        visible: !backend.selectedThreadInTrash
+                        visible: !backend.selectedThreadIsDraftOnly && !backend.selectedThreadInTrash
                         text: qsTr("Archive")
                         onClicked: backend.archiveSelected()
                     }
                     AccentButton {
-                        visible: backend.selectedThreadInTrash
+                        visible: !backend.selectedThreadIsDraftOnly && backend.selectedThreadInTrash
                         text: qsTr("Restore")
                         onClicked: backend.untrashSelected()
                     }
                     AccentButton {
+                        visible: !backend.selectedThreadIsDraftOnly
                         text: backend.selectedThreadInTrash ? qsTr("Delete Forever") : qsTr("Trash")
                         onClicked: backend.trashSelected()
                     }
                     AccentButton {
+                        visible: !backend.selectedThreadIsDraftOnly
                         text: backend.selectedThreadIsUnread ? qsTr("Read") : qsTr("Unread")
                         flat: true
                         onClicked: backend.toggleReadSelected()
                     }
                     AccentButton {
+                        visible: !backend.selectedThreadIsDraftOnly
                         text: qsTr("Spam")
                         flat: true
                         onClicked: backend.markSpamSelected()
@@ -153,40 +190,83 @@ Rectangle {
         }
 
         // Conversation Messages
-        ListView {
+        Flickable {
             id: msgList
             objectName: "threadMessagesList"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            model: backend.threadMessagesModel
-            spacing: 10
-            topMargin: 14
-            bottomMargin: 24
+            contentWidth: width
+            contentHeight: msgColumn.height
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            readonly property int count: msgRepeater.count
 
-            delegate: Item {
-                id: msgDelegate
-                required property int index
-                required property string messageId
-                required property string fromName
-                required property string fromEmail
-                required property string toText
-                required property string ccText
-                required property string dateText
-                required property string snippet
-                required property string bodyHtml
-                required property string rawBodyHtml
-                required property bool hasRemoteImages
-                required property bool expanded
-                required property var attachments
-                required property bool hasInvite
-                required property string inviteTitle
-                required property string inviteTimeText
-                required property string inviteOrganizer
-                required property string inviteRsvpStatus // "", "NEEDS-ACTION", "ACCEPTED", "TENTATIVE", "DECLINED"
+            function clampContentY() {
+                let maxY = Math.max(0, contentHeight - height)
+                if (contentY > maxY)
+                    contentY = maxY
+                else if (contentY < 0)
+                    contentY = 0
+            }
 
-                width: ListView.view.width
-                height: card.implicitHeight
+            function scrollByY(deltaY) {
+                let maxY = Math.max(0, contentHeight - height)
+                let nextY = Math.max(0, Math.min(maxY, contentY + deltaY))
+                if (nextY !== contentY) {
+                    cancelFlick()
+                    contentY = nextY
+                    return true
+                }
+                return false
+            }
+
+            onContentHeightChanged: clampContentY()
+            onHeightChanged: clampContentY()
+
+            ScrollBar.vertical: ScrollBar {
+                id: readerScrollBar
+                objectName: "readerScrollBar"
+                policy: ScrollBar.AsNeeded
+                interactive: true
+            }
+
+            Column {
+                id: msgColumn
+                width: msgList.width
+                topPadding: 14
+                bottomPadding: 24
+                spacing: 10
+
+                Repeater {
+                    id: msgRepeater
+                    model: backend.threadMessagesModel
+
+                    delegate: Item {
+                        id: msgDelegate
+                        required property int index
+                        required property string messageId
+                        required property string fromName
+                        required property string fromEmail
+                        required property string toText
+                        required property string ccText
+                        required property string bccText
+                        required property string dateText
+                        required property string snippet
+                        required property string bodyHtml
+                        required property string rawBodyHtml
+                        required property bool isDraft
+                        required property bool hasRemoteImages
+                        required property bool expanded
+                        required property var attachments
+                        required property bool hasInvite
+                        required property string inviteTitle
+                        required property string inviteTimeText
+                        required property string inviteOrganizer
+                        required property string inviteRsvpStatus // "", "NEEDS-ACTION", "ACCEPTED", "TENTATIVE", "DECLINED"
+
+                        width: msgColumn.width
+                        height: card.implicitHeight
 
                 Rectangle {
                     id: card
@@ -197,7 +277,7 @@ Rectangle {
                     implicitHeight: cardCol.implicitHeight + 24
                     radius: Math.min(4, theme.radius)
                     color: msgDelegate.expanded ? theme.background : theme.surfaceMuted
-                    border.color: theme.borderColor
+                    border.color: msgDelegate.isDraft ? theme.accent : theme.borderColor
                     border.width: 1
 
                     ColumnLayout {
@@ -240,6 +320,23 @@ Rectangle {
                                     RowLayout {
                                         Layout.fillWidth: true
                                         spacing: 6
+                                        Rectangle {
+                                            visible: msgDelegate.isDraft
+                                            implicitWidth: draftTagLbl.implicitWidth + 10
+                                            implicitHeight: 18
+                                            radius: Math.min(3, theme.radius)
+                                            color: theme.surfaceRaised
+                                            border.color: theme.warning
+                                            border.width: 1
+                                            Label {
+                                                id: draftTagLbl
+                                                anchors.centerIn: parent
+                                                text: qsTr("Draft")
+                                                font.pixelSize: Math.max(10, theme.textSize - 3)
+                                                font.bold: true
+                                                color: theme.warning
+                                            }
+                                        }
                                         Label {
                                             text: msgDelegate.fromName
                                             font.bold: true
@@ -258,9 +355,15 @@ Rectangle {
                                     Label {
                                         Layout.fillWidth: true
                                         visible: msgDelegate.expanded
-                                        text: msgDelegate.ccText.length > 0
-                                              ? qsTr("To: %1  •  Cc: %2").arg(msgDelegate.toText, msgDelegate.ccText)
-                                              : qsTr("To: %1").arg(msgDelegate.toText)
+                                        text: {
+                                            let toVal = msgDelegate.toText.length > 0 ? msgDelegate.toText : qsTr("(no recipients)")
+                                            let s = msgDelegate.ccText.length > 0
+                                                    ? qsTr("To: %1  •  Cc: %2").arg(toVal, msgDelegate.ccText)
+                                                    : qsTr("To: %1").arg(toVal)
+                                            if (msgDelegate.bccText.length > 0)
+                                                s += "  •  " + qsTr("Bcc: %1").arg(msgDelegate.bccText)
+                                            return s
+                                        }
                                         font.pixelSize: Math.max(11, theme.textSize - 2)
                                         color: theme.textMuted
                                         elide: Text.ElideRight
@@ -287,6 +390,49 @@ Rectangle {
                             MouseArea {
                                 anchors.fill: parent
                                 onClicked: backend.toggleThreadMessageExpanded(msgDelegate.index)
+                            }
+                        }
+
+                        // Draft notice bar with Edit / Discard actions
+                        Rectangle {
+                            id: draftBanner
+                            objectName: "draftBanner"
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 36
+                            visible: msgDelegate.expanded && msgDelegate.isDraft
+                            color: theme.surfaceRaised
+                            border.color: theme.warning
+                            border.width: 1
+                            radius: Math.min(4, theme.radius)
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                spacing: 8
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Draft — not sent yet")
+                                    font.pixelSize: Math.max(11, theme.textSize - 1)
+                                    font.bold: true
+                                    color: theme.warning
+                                    elide: Text.ElideRight
+                                }
+                                AccentButton {
+                                    objectName: "msgEditDraftBtn"
+                                    text: qsTr("Edit Draft")
+                                    highlighted: true
+                                    implicitHeight: 24
+                                    onClicked: backend.openDraftMessage(msgDelegate.messageId)
+                                }
+                                AccentButton {
+                                    objectName: "msgDiscardDraftBtn"
+                                    text: qsTr("Discard Draft")
+                                    flat: true
+                                    implicitHeight: 24
+                                    onClicked: backend.discardDraftMessage(msgDelegate.messageId)
+                                }
                             }
                         }
 
@@ -455,6 +601,13 @@ Rectangle {
                             when: webBodyLoader.status === Loader.Ready
                         }
 
+                        Binding {
+                            target: webBodyLoader.item
+                            property: "scrollTarget"
+                            value: msgList
+                            when: webBodyLoader.status === Loader.Ready
+                        }
+
                         TextEdit {
                             Layout.fillWidth: true
                             visible: msgDelegate.expanded && (!backend.webEngineAvailable || webBodyLoader.status === Loader.Error)
@@ -513,6 +666,8 @@ Rectangle {
                                 }
                             }
                         }
+                    }
+                }
                     }
                 }
             }

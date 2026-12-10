@@ -1,0 +1,223 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build-pkg:
+    name: Build Arch package
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Install git for the checkout
+        run: pacman -Syu --noconfirm --needed git
+
+      - uses: actions/checkout@v4
+
+      - name: Validate tag and CMake version
+        id: version
+        run: |
+          set -euo pipefail
+          TAG="${{ github.ref_name }}"
+          TAG_VERSION="${TAG#v}"
+          if [[ ! "$TAG_VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "::error::Tag '$TAG' must follow vX.Y.Z numeric format for Arch pkgver."
+            exit 1
+          fi
+
+          CMAKE_VERSION="$(sed -nE 's/^project\(mailien VERSION ([^ )]+).*/\1/p' CMakeLists.txt)"
+          if [[ -z "$CMAKE_VERSION" ]]; then
+            echo "::error::Could not parse project(mailien VERSION ...) from CMakeLists.txt."
+            exit 1
+          fi
+
+          if [[ "$TAG_VERSION" != "$CMAKE_VERSION" ]]; then
+            echo "::error::Tag version ($TAG_VERSION) does not match CMakeLists.txt version ($CMAKE_VERSION)."
+            exit 1
+          fi
+
+          echo "version=$TAG_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Install build and packaging dependencies
+        run: |
+          pacman -S --noconfirm --needed \
+            base-devel cmake dbus pkgconf pacman-contrib \
+            qt6-base qt6-declarative qt6-svg qt6-wayland qt6-webengine \
+            libsecret sqlite hicolor-icon-theme xdg-desktop-portal
+
+      - name: Set up builder user and UTF-8 locale
+        run: |
+          useradd -m builder
+          sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
+          locale-gen
+
+      - name: Build package and generate .SRCINFO
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REPO: ${{ github.repository }}
+          AUR_MAINTAINER: ${{ vars.AUR_MAINTAINER || 'Rob Heckart <rheckart@users.noreply.github.com>' }}
+        run: |
+          set -euo pipefail
+          PKG_DIR="$GITHUB_WORKSPACE/.release-pkg"
+          rm -rf "$PKG_DIR"
+          mkdir -p "$PKG_DIR"
+
+          cat <<'EOF' > "$PKG_DIR/PKGBUILD"
+          # Maintainer: __MAINTAINER__
+          pkgname=mailien
+          pkgver=__VERSION__
+          pkgrel=1
+          pkgdesc='Native Fastmail (JMAP) and Gmail client for Omarchy Linux'
+          arch=('x86_64' 'aarch64')
+          url='https://github.com/__REPO__'
+          license=('MIT')
+          options=('!debug')
+          depends=(
+            'hicolor-icon-theme'
+            'libsecret'
+            'qt6-base'
+            'qt6-declarative'
+            'qt6-svg'
+            'qt6-wayland'
+            'qt6-webengine'
+            'sqlite'
+            'xdg-desktop-portal'
+          )
+          makedepends=('cmake')
+          checkdepends=('dbus')
+          source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+          sha256sums=('SKIP')
+
+          build() {
+            cd "$pkgname-$pkgver"
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+            cmake --build build -j"$(nproc)"
+          }
+
+          check() {
+            cd "$pkgname-$pkgver"
+            LANG=en_US.UTF-8 dbus-run-session -- ctest --test-dir build --output-on-failure --no-tests=error
+          }
+
+          package() {
+            cd "$pkgname-$pkgver"
+            DESTDIR="$pkgdir" cmake --install build --prefix /usr
+          }
+          EOF
+
+          sed -i \
+            -e "s|__MAINTAINER__|${AUR_MAINTAINER}|g" \
+            -e "s|__VERSION__|${VERSION}|g" \
+            -e "s|__REPO__|${REPO}|g" \
+            "$PKG_DIR/PKGBUILD"
+
+          chown -R builder:builder "$PKG_DIR"
+          su builder -c "cd '$PKG_DIR' && updpkgsums && makepkg --noconfirm && makepkg --printsrcinfo > .SRCINFO"
+          (cd "$PKG_DIR" && sha256sum mailien-*.pkg.tar.zst > SHA256SUMS)
+
+      - name: Upload Arch package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-package
+          path: |
+            .release-pkg/mailien-*.pkg.tar.zst
+            .release-pkg/SHA256SUMS
+          if-no-files-found: error
+
+      - name: Upload AUR metadata artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aur-metadata
+          path: |
+            .release-pkg/PKGBUILD
+            .release-pkg/.SRCINFO
+          if-no-files-found: error
+
+  github-release:
+    name: Create GitHub Release
+    needs: build-pkg
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Arch package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: arch-package
+          path: dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --title "Mailien $TAG" \
+              --generate-notes
+          fi
+
+  publish-aur:
+    name: Publish to AUR
+    needs: [build-pkg, github-release]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download AUR metadata artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: aur-metadata
+          path: aur-files
+
+      - name: Push PKGBUILD and .SRCINFO to AUR
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          AUR_GIT_NAME: ${{ vars.AUR_GIT_NAME || 'Rob Heckart' }}
+          AUR_GIT_EMAIL: ${{ vars.AUR_GIT_EMAIL || 'rheckart@users.noreply.github.com' }}
+          VERSION: ${{ needs.build-pkg.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${AUR_SSH_PRIVATE_KEY:-}" ]]; then
+            echo "Skipping AUR publish: AUR_SSH_PRIVATE_KEY secret is not configured."
+            exit 0
+          fi
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          ssh-keyscan -t ed25519,rsa aur.archlinux.org >> ~/.ssh/known_hosts
+
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes"
+          git clone ssh://aur@aur.archlinux.org/mailien.git aur-repo
+          cd aur-repo
+
+          if ! git rev-parse --verify HEAD >/dev/null 2>&1; then
+            git symbolic-ref HEAD refs/heads/master
+          fi
+
+          cp ../aur-files/PKGBUILD ../aur-files/.SRCINFO .
+          git config user.name "$AUR_GIT_NAME"
+          git config user.email "$AUR_GIT_EMAIL"
+          git add PKGBUILD .SRCINFO
+
+          if git diff --cached --quiet; then
+            echo "AUR repository already up to date for v${VERSION}."
+            exit 0
+          fi
+
+          git commit -m "Release v${VERSION}"
+          git push -u origin master

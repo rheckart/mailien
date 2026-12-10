@@ -68,6 +68,7 @@ public:
         UnreadCountRole,
         IsStarredRole,
         HasAttachmentsRole,
+        HasDraftRole,
         LabelsRole,
     };
     explicit ThreadListModel(QObject *parent = nullptr) : QAbstractListModel(parent) {}
@@ -110,6 +111,7 @@ public:
         FromEmailRole,
         ToTextRole,
         CcTextRole,
+        BccTextRole,
         DateTextRole,
         SnippetRole,
         BodyTextRole,
@@ -117,6 +119,7 @@ public:
         RawBodyHtmlRole,
         IsReadRole,
         IsStarredRole,
+        IsDraftRole,
         HasRemoteImagesRole,
         ExpandedRole,
         AttachmentsRole,

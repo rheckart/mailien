@@ -1246,14 +1246,14 @@ private slots:
         QTRY_VERIFY(!backend.composeOpen());
         QTRY_VERIFY(!composeOverlay->property("visible").toBool());
 
-        // Reply opens with plain quoted text (no raw HTML tables) and cursor at top of composeBodyEditor
+        // Reply opens with clean quoted HTML (no raw HTML tables) and cursor at top of composeBodyEditor
         QTest::keyClick(window, 'r');
         QTRY_VERIFY(backend.composeOpen());
         QTRY_VERIFY(composeOverlay->property("opened").toBool());
         QTRY_VERIFY(window->activeFocusItem() != nullptr && window->activeFocusItem()->objectName() == QString("composeBodyEditor"));
         QCOMPARE(window->activeFocusItem()->property("cursorPosition").toInt(), 0);
         QVERIFY(backend.composeBodyHtml().contains("wrote:"));
-        QVERIFY(backend.composeBodyHtml().contains("> "));
+        QVERIFY(backend.composeBodyHtml().contains("<blockquote"));
         QVERIFY(!backend.composeBodyHtml().contains("<table"));
         QVERIFY(!backend.composeBodyHtml().contains("bgcolor"));
         QTest::keyClick(window, Qt::Key_Escape);
@@ -1269,6 +1269,43 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!backend.settingsOpen());
         QTRY_VERIFY(!settingsDialog->property("visible").toBool());
+
+        // Verify no-op background sync does NOT reset models (prevents periodic WebEngineView flash/repaint glitch)
+        auto *sbModel = qobject_cast<QAbstractItemModel *>(backend.sidebarModel());
+        auto *tlModel = qobject_cast<QAbstractItemModel *>(backend.threadListModel());
+        auto *tmModel = qobject_cast<QAbstractItemModel *>(backend.threadMessagesModel());
+        auto *idModel = qobject_cast<QAbstractItemModel *>(backend.identitiesModel());
+        auto *accModel = qobject_cast<QAbstractItemModel *>(backend.accountsModel());
+        QVERIFY(sbModel && tlModel && tmModel && idModel && accModel);
+
+        backend.selectScope("unified:inbox");
+        QTRY_VERIFY(!backend.selectedThreadId().isEmpty());
+        QSignalSpy sbResetSpy(sbModel, &QAbstractItemModel::modelReset);
+        QSignalSpy tlResetSpy(tlModel, &QAbstractItemModel::modelReset);
+        QSignalSpy tmResetSpy(tmModel, &QAbstractItemModel::modelReset);
+        QSignalSpy idResetSpy(idModel, &QAbstractItemModel::modelReset);
+        QSignalSpy accResetSpy(accModel, &QAbstractItemModel::modelReset);
+        QSignalSpy selSpy(&backend, &Backend::selectedThreadChanged);
+
+        emit backend.syncEngine()->accountsChanged();
+        emit backend.syncEngine()->mailboxesChanged();
+        emit backend.syncEngine()->threadsChanged();
+        QCoreApplication::processEvents();
+
+        QCOMPARE(sbResetSpy.count(), 0);
+        QCOMPARE(tlResetSpy.count(), 0);
+        QCOMPARE(tmResetSpy.count(), 0);
+        QCOMPARE(idResetSpy.count(), 0);
+        QCOMPARE(accResetSpy.count(), 0);
+        QCOMPARE(selSpy.count(), 0);
+
+        // Starring the selected thread updates in-place via dataChanged with 0 model resets
+        QSignalSpy tmDataSpy(tmModel, &QAbstractItemModel::dataChanged);
+        backend.toggleStarSelected();
+        QCoreApplication::processEvents();
+        QCOMPARE(tmResetSpy.count(), 0);
+        QCOMPARE(tlResetSpy.count(), 0);
+        QVERIFY(tmDataSpy.count() >= 1);
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
@@ -3339,6 +3376,654 @@ private slots:
         QCoreApplication::processEvents();
         QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.join('\n')));
         QVERIFY2(s_qtWarnings.isEmpty(), qPrintable(s_qtWarnings.join('\n')));
+    }
+
+    void readerPaneScrollingAndNotificationGuard() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        DbStore db(dir.filePath("scroll.db"));
+        QVERIFY(db.open());
+        DemoSeed::seed(&db);
+
+        // Add a thread with a long body and multiple replies that exceeds the reader viewport
+        const QString accId = db.accounts().first().id;
+        const MailboxRecord inboxMb = db.mailboxByRole(accId, "inbox");
+        QVERIFY(!inboxMb.id.isEmpty());
+
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        QString longBody;
+        for (int i = 0; i < 80; ++i)
+            longBody += QString("Paragraph %1: This is a long email message used to verify vertical scrolling below the fold.\n\n").arg(i + 1);
+
+        const QString threadId = accId + "::t::scroll_thread_1";
+        MessageRecord m1;
+        m1.id = accId + "::m::scroll_m1";
+        m1.accountId = accId;
+        m1.remoteId = "scroll_m1";
+        m1.threadId = threadId;
+        m1.remoteThreadId = "scroll_thread_1";
+        m1.subject = "Long Scrollable Thread";
+        m1.fromName = "Alice";
+        m1.fromEmail = "alice@example.com";
+        m1.to = {EmailAddress{"Bob", "bob@example.com"}};
+        m1.dateMs = nowMs - 120000;
+        m1.snippet = "First long message";
+        m1.bodyText = longBody;
+        m1.isRead = false;
+        m1.remoteMailboxIds = {inboxMb.remoteId};
+
+        MessageRecord m2 = m1;
+        m2.id = accId + "::m::scroll_m2";
+        m2.remoteId = "scroll_m2";
+        m2.fromName = "Bob";
+        m2.fromEmail = "bob@example.com";
+        m2.dateMs = nowMs - 60000;
+        m2.snippet = "Reply below the fold";
+        m2.bodyText = longBody;
+        m2.isRead = false;
+
+        QVERIFY(db.upsertMessagesBatch(accId, {m1, m2}, true));
+
+        Theme theme(dir.filePath("missing_theme"));
+        InMemorySecretStore secrets;
+        Backend backend(&theme, &db, &secrets, nullptr, true, false);
+
+        QQmlApplicationEngine engine;
+        QStringList qmlWarnings;
+        QObject::connect(&engine, &QQmlEngine::warnings, &engine, [&](const QList<QQmlError> &errs) {
+            for (const auto &e : errs)
+                qmlWarnings << e.toString();
+        });
+        Translator translator;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(window);
+        window->resize(1200, 620);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        std::function<QQuickItem *(QQuickItem *, const QString &)> findQuickItem =
+            [&](QQuickItem *parent, const QString &objName) -> QQuickItem * {
+            if (!parent)
+                return nullptr;
+            if (parent->objectName() == objName)
+                return parent;
+            for (QQuickItem *child : parent->childItems()) {
+                if (auto *found = findQuickItem(child, objName))
+                    return found;
+            }
+            return nullptr;
+        };
+
+        backend.selectThread(threadId);
+        QTRY_COMPARE(backend.selectedThreadId(), threadId);
+
+        QQuickItem *msgList = findQuickItem(window->contentItem(), "threadMessagesList");
+        QVERIFY(msgList);
+        QVERIFY(window->findChild<QObject *>("readerScrollBar") != nullptr);
+
+        QTRY_VERIFY2(msgList->property("contentHeight").toReal() > msgList->height() + 200.0,
+                     qPrintable(QString("Expected scrollable contentHeight (%1) > height (%2)")
+                                    .arg(msgList->property("contentHeight").toReal())
+                                    .arg(msgList->height())));
+
+        // Scroll down and back up via scrollByY (the method HtmlWebView's WheelHandler calls)
+        QCOMPARE(msgList->property("contentY").toReal(), 0.0);
+        QVariant scrolled = false;
+        QVERIFY(QMetaObject::invokeMethod(msgList, "scrollByY",
+                                          Q_RETURN_ARG(QVariant, scrolled),
+                                          Q_ARG(QVariant, 300.0)));
+        QVERIFY(scrolled.toBool());
+        QCOMPARE(msgList->property("contentY").toReal(), 300.0);
+
+        // PgDown scrolls further down, PgUp scrolls back up
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTest::keyClick(window, Qt::Key_PageDown);
+        QTRY_VERIFY(msgList->property("contentY").toReal() > 300.0);
+        const qreal afterPgDown = msgList->property("contentY").toReal();
+        QTest::keyClick(window, Qt::Key_PageUp);
+        QTRY_VERIFY(msgList->property("contentY").toReal() < afterPgDown);
+
+        // Switching to a different thread resets reader scroll position to top
+        QTest::keyClick(window, 'j');
+        QTRY_VERIFY(backend.selectedThreadId() != threadId);
+        QTRY_COMPARE(msgList->property("contentY").toReal(), 0.0);
+
+        // Verify HtmlWebView.qml wheel interception and no +16 contentsSize growth loop
+        QFile webQml(":/HtmlWebView.qml");
+        QVERIFY(webQml.open(QIODevice::ReadOnly));
+        const QByteArray webSrc = webQml.readAll();
+        QVERIFY(webSrc.contains("webWheelCatcher"));
+        QVERIFY(webSrc.contains("acceptedButtons: Qt.NoButton"));
+        QVERIFY(webSrc.contains("onWheel:"));
+        QVERIFY(webSrc.contains("scrollTarget"));
+        QVERIFY(!webSrc.contains("contentsSize.height) + 16"));
+
+        QCoreApplication::processEvents();
+        QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.join('\n')));
+    }
+
+    void draftEditingSavingSendingAndDiscarding() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        DbStore db(":memory:");
+        QVERIFY(db.open());
+        InMemorySecretStore secrets;
+        Backend backend(&theme, &db, &secrets, nullptr, true, false);
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        std::function<QQuickItem *(QQuickItem *, const QString &)> findItem =
+            [&](QQuickItem *parent, const QString &objName) -> QQuickItem * {
+            if (!parent)
+                return nullptr;
+            if (parent->objectName() == objName)
+                return parent;
+            for (QQuickItem *child : parent->childItems()) {
+                if (auto *found = findItem(child, objName))
+                    return found;
+            }
+            return nullptr;
+        };
+
+        // 1. Switch to Drafts and verify seeded draft is recognized as editable draft-only thread
+        backend.selectScope("unified:drafts");
+        QTRY_COMPARE(backend.selectedThreadId(), QString("demo_fastmail::t::fm_t6"));
+        QVERIFY(backend.selectedThreadHasDraft());
+        QVERIFY(backend.selectedThreadIsDraftOnly());
+        QCOMPARE(backend.selectedThreadDraftMessageId(), QString("demo_fastmail::m::fm_m8"));
+
+        QQuickItem *editDraftBtn = findItem(window->contentItem(), "editDraftBtn");
+        QQuickItem *discardDraftBtn = findItem(window->contentItem(), "discardDraftBtn");
+        QQuickItem *draftBanner = findItem(window->contentItem(), "draftBanner");
+        QVERIFY(editDraftBtn && editDraftBtn->isVisible());
+        QVERIFY(discardDraftBtn && discardDraftBtn->isVisible());
+        QVERIFY(draftBanner && draftBanner->isVisible());
+
+        // 2. Press Return to open the selected draft in ComposeOverlay
+        auto *composeOverlay = window->findChild<QObject *>("composeOverlay");
+        QVERIFY(composeOverlay);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(backend.composeOpen());
+        QTRY_VERIFY(composeOverlay->property("opened").toBool());
+        QVERIFY(backend.composeEditingDraft());
+        QCOMPARE(backend.composeTo(), QString("Soren Lindqvist <soren@nordicstudio.example>"));
+        QCOMPARE(backend.composeCc(), QString("Clara Vance <clara@designworks.example>"));
+        QCOMPARE(backend.composeSubject(), QString("Draft: v0.5 release notes outline"));
+        QVERIFY(backend.composeBodyHtml().contains("Editable drafts"));
+
+        // Verify QML compose fields are populated cleanly and preserve rich HTML hyperlinks
+        auto *toField = window->findChild<QObject *>("composeToField");
+        auto *ccField = window->findChild<QObject *>("composeCcField");
+        auto *subjectField = window->findChild<QObject *>("composeSubjectField");
+        auto *bodyEditor = window->findChild<QObject *>("composeBodyEditor");
+        QVERIFY(toField && ccField && subjectField && bodyEditor);
+        QCOMPARE(toField->property("text").toString(), backend.composeTo());
+        QCOMPARE(ccField->property("text").toString(), backend.composeCc());
+        QCOMPARE(subjectField->property("text").toString(), backend.composeSubject());
+        QVERIFY(backend.composeBodyHtml().contains("href=\"https://omarchy.org/\""));
+        auto *richEditor = qobject_cast<RichTextEditor *>(backend.composeEditor());
+        QVERIFY(richEditor);
+        QVERIFY(richEditor->exportCleanHtml().contains("<a href=\"https://omarchy.org/\">Omarchy</a>"));
+        QVERIFY(richEditor->exportCleanHtml().contains("<strong>v0.5 notes</strong>"));
+        QVERIFY(richEditor->exportCleanHtml().contains("<ul>"));
+        // Verify rendered plain text inside the editor shows "Omarchy" cleanly (not raw "<https://omarchy.org/>")
+        QVERIFY(!bodyEditor->property("text").toString().contains("&lt;https://omarchy.org/&gt;"));
+
+        // Verify rich-text formatting actions (bold, italic, underline, strike, link, bullet, quote)
+        backend.setComposeBodyHtml("<p>Check Docker and Traefik</p>");
+        // Select "Docker" (positions 6..12) and apply hyperlink + bold
+        richEditor->updateCursor(12, 6, 12);
+        richEditor->applyLink("docker.com", "Docker");
+        QVERIFY(backend.composeBodyHtml().contains("<a href=\"https://docker.com\">Docker</a>"));
+        QVERIFY(richEditor->exportPlainText().contains("Docker (https://docker.com)"));
+        // Cursor inside link exposes currentLinkHref & currentLinkText
+        richEditor->updateCursor(8, 8, 8);
+        QCOMPARE(richEditor->currentLinkHref(), QString("https://docker.com"));
+        QCOMPARE(richEditor->currentLinkText(), QString("Docker"));
+        // Edit existing link and verify clean HTML has no dark-mode color baked in
+        richEditor->applyLink("https://www.docker.com/", "Docker Engine");
+        QVERIFY(backend.composeBodyHtml().contains("<a href=\"https://www.docker.com/\">Docker Engine</a>"));
+        QVERIFY(!backend.composeBodyHtml().contains("color:#"));
+        // Bold & italic & underline & bullet list & quote
+        richEditor->updateCursor(5, 0, 5);
+        richEditor->toggleBold();
+        richEditor->toggleItalic();
+        QVERIFY(backend.composeBodyHtml().contains("<strong><em>Check</em></strong>"));
+        richEditor->toggleBulletList();
+        QVERIFY(backend.composeBodyHtml().contains("<ul>"));
+        QVERIFY(richEditor->exportPlainText().startsWith("- "));
+        richEditor->toggleBlockquote();
+        QVERIFY(backend.composeBodyHtml().contains("<blockquote"));
+        QVERIFY(richEditor->exportPlainText().startsWith("> "));
+        // Remove link leaves clean text without anchor
+        richEditor->updateCursor(8, 8, 8);
+        richEditor->removeLink();
+        QVERIFY(!backend.composeBodyHtml().contains("<a href="));
+
+        // Regression: selecting text in bodyEditor, opening the QML link bar (which moves focus to linkUrlField),
+        // and applying a URL must link the selected text in-place instead of duplicating it!
+        backend.setComposeBodyHtml("<p>Also a bundled offer that beats it.</p>");
+        QCoreApplication::processEvents();
+        QVERIFY(QMetaObject::invokeMethod(bodyEditor, "forceActiveFocus"));
+        QVERIFY(QMetaObject::invokeMethod(bodyEditor, "select", Q_ARG(int, 7), Q_ARG(int, 21))); // "bundled offer "
+        QVERIFY(QMetaObject::invokeMethod(composeOverlay, "openLinkBar"));
+        auto *linkUrlField = window->findChild<QObject *>("linkUrlField");
+        auto *linkTextField = window->findChild<QObject *>("linkTextField");
+        QVERIFY(linkUrlField && linkTextField);
+        QCOMPARE(linkTextField->property("text").toString(), QString("bundled offer"));
+        linkUrlField->setProperty("text", "https://example.com/bundle");
+        QVERIFY(QMetaObject::invokeMethod(composeOverlay, "submitLinkBar"));
+        QCOMPARE(richEditor->exportPlainText().count("bundled offer"), 1);
+        QVERIFY(backend.composeBodyHtml().contains("<a href=\"https://example.com/bundle\">bundled offer</a> that"));
+
+        // Regression: round-tripping blank paragraphs and blockquotes must be 100% idempotent (zero <br> explosion)
+        const QString complexHtml = "<p>Paragraph 1</p><p><br></p><p>Paragraph 2</p>"
+                                    "<blockquote><p>Quote 1</p><p><br></p><p>Quote 2</p></blockquote>";
+        richEditor->setHtmlContent(complexHtml, true);
+        const QString rt1 = richEditor->exportCleanHtml();
+        richEditor->setHtmlContent(rt1, true);
+        const QString rt2 = richEditor->exportCleanHtml();
+        richEditor->setHtmlContent(rt2, true);
+        const QString rt3 = richEditor->exportCleanHtml();
+        QCOMPARE(rt2, rt1);
+        QCOMPARE(rt3, rt1);
+        QCOMPARE(rt1.count("<br><br><br>"), 0);
+
+        // Regression: speech-to-text / multi-char insert burst after applyLink must not duplicate newlines or corrupt text
+        richEditor->setHtmlContent("<p>Check out </p>", true);
+        richEditor->updateCursor(10, 10, 10);
+        richEditor->applyLink("https://example.com/", "Example");
+        QVERIFY(QMetaObject::invokeMethod(bodyEditor, "insert",
+                                          Q_ARG(int, bodyEditor->property("cursorPosition").toInt()),
+                                          Q_ARG(QString, " and then dictated text with storage, YouTube, and more.")));
+        QCoreApplication::processEvents();
+        richEditor->flushChanges();
+        const QString afterDictation = richEditor->exportPlainText();
+        QVERIFY(afterDictation.contains("and then dictated text with storage, YouTube, and more."));
+        QCOMPARE(afterDictation.count('\n'), 0);
+
+        // 3. Edit draft subject & long body -> verify body editor scrolls with wheel & cursor
+        QString longDraftBody = "<p>Hi Soren,</p><p>Draft editing works end-to-end now with <a href=\"https://traefik.io/\">Traefik</a>!</p>";
+        for (int i = 0; i < 40; ++i)
+            longDraftBody += QString("<p>Line %1: Reviewing draft scrolling inside the compose body editor.</p>").arg(i + 1);
+        backend.setComposeSubject("Final v0.5 release notes");
+        backend.setComposeBodyHtml(longDraftBody);
+
+        auto *bodyFlickable = window->findChild<QQuickItem *>("composeBodyFlickable");
+        auto *bodyScrollBar = window->findChild<QObject *>("composeBodyScrollBar");
+        QVERIFY(bodyFlickable && bodyScrollBar);
+        QTRY_VERIFY2(bodyFlickable->property("contentHeight").toReal() > bodyFlickable->height() + 100.0,
+                     qPrintable(QString("Compose body not scrollable: contentHeight=%1 height=%2")
+                                    .arg(bodyFlickable->property("contentHeight").toReal())
+                                    .arg(bodyFlickable->height())));
+        QTRY_VERIFY(bodyScrollBar->property("size").toReal() < 1.0);
+
+        // Mouse wheel over compose body scrolls contentY down
+        const QPointF flickCenter = bodyFlickable->mapToScene(QPointF(bodyFlickable->width() / 2.0, bodyFlickable->height() / 2.0));
+        QWheelEvent wheelDown(flickCenter, window->mapToGlobal(flickCenter), QPoint(), QPoint(0, -240),
+                              Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(window, &wheelDown);
+        QTRY_VERIFY2(bodyFlickable->property("contentY").toReal() > 0.0,
+                     qPrintable(QString("Wheel did not scroll compose body: contentY=%1")
+                                    .arg(bodyFlickable->property("contentY").toReal())));
+
+        // Moving cursor to end of text keeps cursor in view near bottom
+        bodyEditor->setProperty("cursorPosition", bodyEditor->property("length").toInt());
+        QTRY_VERIFY(bodyFlickable->property("contentY").toReal() > 100.0);
+
+        backend.closeCompose();
+        QTRY_VERIFY(!backend.composeOpen());
+        QCOMPARE(backend.selectedThreadSubject(), QString("Final v0.5 release notes"));
+        QVERIFY(db.message("demo_fastmail::m::fm_m8").bodyHtml.contains("href=\"https://traefik.io/\""));
+        QVERIFY(db.message("demo_fastmail::m::fm_m8").bodyText.contains("Draft editing works end-to-end now"));
+
+        // 4. Re-open edited draft and send it -> removes draft from Drafts
+        backend.openDraftForThread("demo_fastmail::t::fm_t6");
+        QTRY_VERIFY(backend.composeOpen());
+        QCOMPARE(backend.composeSubject(), QString("Final v0.5 release notes"));
+        QVERIFY(backend.composeBodyHtml().contains("Draft editing works end-to-end now"));
+        QVERIFY(backend.composeBodyHtml().contains("href=\"https://traefik.io/\""));
+        backend.sendCompose();
+        QTRY_VERIFY(!backend.composeOpen());
+        QCOMPARE(db.queryThreads("unified:drafts").size(), 0);
+        QVERIFY(backend.selectedThreadId().isEmpty());
+
+        // 5. Compose a brand-new message, save as local draft, verify it shows up in Drafts, edit & discard
+        backend.openNewCompose();
+        QTRY_VERIFY(backend.composeOpen());
+        QVERIFY(!backend.composeEditingDraft());
+        backend.setComposeTo("clara@designworks.example");
+        backend.setComposeSubject("New local draft");
+        backend.setComposeBodyHtml("Work in progress body");
+        backend.closeCompose();
+        QTRY_VERIFY(!backend.composeOpen());
+
+        const auto draftsAfterSave = db.queryThreads("unified:drafts");
+        QCOMPARE(draftsAfterSave.size(), 1);
+        QCOMPARE(draftsAfterSave.first().subject, QString("New local draft"));
+        QVERIFY(draftsAfterSave.first().hasDraft);
+
+        backend.selectThread(draftsAfterSave.first().id);
+        QVERIFY(backend.selectedThreadHasDraft());
+        QVERIFY(backend.selectedThreadIsDraftOnly());
+        backend.discardSelectedDraft();
+        QCOMPARE(db.queryThreads("unified:drafts").size(), 0);
+
+        // 6. Mixed thread (received message + draft reply): discarding draft keeps received message intact
+        MessageRecord replyDraft;
+        replyDraft.accountId = "demo_fastmail";
+        replyDraft.remoteId = "fm_m_reply_draft";
+        replyDraft.remoteThreadId = "fm_t2";
+        replyDraft.fromName = "Maya Lin";
+        replyDraft.fromEmail = "maya.lin@fastmail.example";
+        replyDraft.to = {{"Clara Vance", "clara@designworks.example"}};
+        replyDraft.subject = "Re: Weekend flight itinerary to Copenhagen";
+        replyDraft.bodyText = "Thanks Clara, see you Friday!";
+        replyDraft.dateMs = QDateTime::currentMSecsSinceEpoch();
+        replyDraft.isRead = true;
+        replyDraft.isDraft = true;
+        replyDraft.remoteMailboxIds = {"fm_drafts"};
+        QVERIFY(db.upsertMessagesBatch("demo_fastmail", {replyDraft}, true));
+
+        backend.selectScope("unified:inbox");
+        backend.selectThread("demo_fastmail::t::fm_t2");
+        QVERIFY(backend.selectedThreadHasDraft());
+        QVERIFY(!backend.selectedThreadIsDraftOnly());
+        QCOMPARE(backend.selectedThreadDraftMessageId(), QString("demo_fastmail::m::fm_m_reply_draft"));
+        QVERIFY(editDraftBtn->isVisible());
+        QVERIFY(!discardDraftBtn->isVisible());
+
+        backend.discardDraftMessage("demo_fastmail::m::fm_m_reply_draft");
+        QVERIFY(!backend.selectedThreadHasDraft());
+        QCOMPARE(db.threadMessages("demo_fastmail::t::fm_t2").size(), 1);
+        QCOMPARE(db.threadMessages("demo_fastmail::t::fm_t2").first().remoteId, QString("fm_m4"));
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void providerDraftSaveSendAndDelete() {
+        // Part 1: Fastmail JMAP saveDraft, sendDraft (destroys old remote draft), deleteDraft
+        {
+            MiniHttpServer server;
+            QStringList destroyedIds;
+            QList<QJsonObject> createdEmails;
+            int submissionCount = 0;
+
+            server.handler = [&](const MiniHttpServer::Req &req) -> QPair<int, QByteArray> {
+                if (req.path == "/jmap/session") {
+                    const QString apiUrl = QString("http://127.0.0.1:%1/jmap/api").arg(server.serverPort());
+                    const QJsonObject sess{
+                        {"apiUrl", apiUrl},
+                        {"uploadUrl", apiUrl + "/upload/{accountId}"},
+                        {"downloadUrl", apiUrl + "/dl/{accountId}/{blobId}"},
+                        {"primaryAccounts", QJsonObject{{"urn:ietf:params:jmap:mail", "u1"}}},
+                        {"capabilities", QJsonObject{
+                            {"urn:ietf:params:jmap:core", QJsonObject{}},
+                            {"urn:ietf:params:jmap:mail", QJsonObject{}},
+                            {"urn:ietf:params:jmap:submission", QJsonObject{}},
+                        }},
+                    };
+                    return {200, QJsonDocument(sess).toJson()};
+                }
+                const auto doc = QJsonDocument::fromJson(req.body).object();
+                QJsonArray resps;
+                for (const auto &callV : doc.value("methodCalls").toArray()) {
+                    const auto call = callV.toArray();
+                    const QString name = call[0].toString();
+                    const QJsonObject args = call[1].toObject();
+                    const QString tag = call[2].toString();
+                    if (name == "Email/set") {
+                        QJsonObject created;
+                        if (args.contains("create")) {
+                            const QJsonObject cObj = args.value("create").toObject();
+                            for (auto it = cObj.begin(); it != cObj.end(); ++it) {
+                                createdEmails << it.value().toObject();
+                                const QString newId = QString("e_created_%1").arg(createdEmails.size());
+                                created.insert(it.key(), QJsonObject{{"id", newId}, {"threadId", "th_draft"}});
+                            }
+                        }
+                        QJsonArray destArr;
+                        for (const auto &dv : args.value("destroy").toArray()) {
+                            destroyedIds << dv.toString();
+                            destArr.append(dv.toString());
+                        }
+                        resps.append(QJsonArray{"Email/set", QJsonObject{
+                            {"accountId", "u1"},
+                            {"created", created},
+                            {"destroyed", destArr},
+                        }, tag});
+                    } else if (name == "EmailSubmission/set") {
+                        ++submissionCount;
+                        resps.append(QJsonArray{"EmailSubmission/set", QJsonObject{
+                            {"accountId", "u1"},
+                            {"created", QJsonObject{{"sub0", QJsonObject{{"id", "sub_id_1"}}}}},
+                        }, tag});
+                    } else if (name == "Mailbox/get") {
+                        resps.append(QJsonArray{"Mailbox/get", QJsonObject{{"accountId", "u1"}, {"state", "mb1"}, {"list", QJsonArray{}}}, tag});
+                    } else if (name == "Mailbox/changes" || name == "Email/changes") {
+                        resps.append(QJsonArray{name, QJsonObject{{"newState", "s2"}, {"created", QJsonArray{}}, {"updated", QJsonArray{}}, {"destroyed", QJsonArray{}}}, tag});
+                    } else if (name == "Identity/get") {
+                        resps.append(QJsonArray{"Identity/get", QJsonObject{{"accountId", "u1"}, {"list", QJsonArray{}}}, tag});
+                    } else if (name == "Email/query") {
+                        resps.append(QJsonArray{"Email/query", QJsonObject{{"ids", QJsonArray{}}}, tag});
+                    }
+                }
+                return {200, QJsonDocument(QJsonObject{{"methodResponses", resps}}).toJson()};
+            };
+            QVERIFY(server.start());
+
+            DbStore db(":memory:");
+            QVERIFY(db.open());
+            InMemorySecretStore secrets;
+            AccountRecord acc;
+            acc.id = "test_fm_drafts";
+            acc.provider = "fastmail_jmap";
+            acc.email = "maya@fastmail.example";
+            acc.serverUrl = QString("http://127.0.0.1:%1/jmap/session").arg(server.serverPort());
+            QVERIFY(db.upsertAccount(acc));
+            secrets.storeSecret(acc.id, "jmap_token", "fmu1-test");
+
+            QVERIFY(db.upsertMailboxes(acc.id, {
+                {acc.id + "::mb::dr", acc.id, "dr", "Drafts", "Drafts", {}, "drafts", {}, 0, 1, 0},
+                {acc.id + "::mb::sn", acc.id, "sn", "Sent", "Sent", {}, "sent", {}, 1, 0, 0},
+            }, true));
+            IdentityRecord idRec{acc.id + "::id::1", acc.id, "id1", "Maya", "maya@fastmail.example", {}, {}, true};
+            QVERIFY(db.replaceIdentities(acc.id, {idRec}));
+
+            MessageRecord existingDraft;
+            existingDraft.accountId = acc.id;
+            existingDraft.remoteId = "e_draft_orig";
+            existingDraft.remoteThreadId = "th_draft";
+            existingDraft.fromName = "Maya";
+            existingDraft.fromEmail = "maya@fastmail.example";
+            existingDraft.to = {{"Bob", "bob@test.example"}};
+            existingDraft.subject = "Original draft";
+            existingDraft.bodyText = "Old body";
+            existingDraft.dateMs = QDateTime::currentMSecsSinceEpoch();
+            existingDraft.isRead = true;
+            existingDraft.isDraft = true;
+            existingDraft.remoteMailboxIds = {"dr"};
+            QVERIFY(db.upsertMessagesBatch(acc.id, {existingDraft}, true));
+
+            SyncEngine engine(&db, &secrets);
+            engine.registerProviderForTest(acc.id, new JmapProvider(acc, &db, &secrets));
+
+            // 1. Save updated draft -> creates new draft & destroys old e_draft_orig
+            DraftRecord d;
+            d.id = "local_d1";
+            d.accountId = acc.id;
+            d.remoteDraftId = "e_draft_orig";
+            d.identityId = idRec.id;
+            d.to = {{"Bob", "bob@test.example"}};
+            d.subject = "Updated JMAP draft";
+            d.bodyText = "Updated body";
+            d.bodyHtml = "<p>Updated body</p>";
+
+            bool saveDone = false;
+            QString savedRemoteId;
+            engine.saveDraft(d, idRec, "e_draft_orig", [&](bool ok, const QString &rid, const QString &, const QString &) {
+                saveDone = ok;
+                savedRemoteId = rid;
+            });
+            QTRY_VERIFY(saveDone);
+            QCOMPARE(savedRemoteId, QString("e_created_1"));
+            QVERIFY(destroyedIds.contains("e_draft_orig"));
+            QVERIFY(db.message(acc.id + "::m::e_draft_orig").id.isEmpty());
+            QCOMPARE(db.message(acc.id + "::m::e_created_1").subject, QString("Updated JMAP draft"));
+
+            // 2. Send edited draft -> submits email & destroys e_created_1
+            d.remoteDraftId = savedRemoteId;
+            bool sendDone = false;
+            engine.sendDraft(d, idRec, [&](bool ok, const QString &) { sendDone = ok; });
+            QTRY_VERIFY(sendDone);
+            QCOMPARE(submissionCount, 1);
+            QVERIFY(destroyedIds.contains("e_created_1"));
+            QVERIFY(db.message(acc.id + "::m::e_created_1").id.isEmpty());
+
+            // 3. Explicit deleteDraft destroys remote draft
+            bool delDone = false;
+            engine.deleteDraft(acc.id, "e_other_draft", [&](bool ok, const QString &) { delDone = ok; });
+            QTRY_VERIFY(delDone);
+            QVERIFY(destroyedIds.contains("e_other_draft"));
+        }
+
+        // Part 2: Gmail API saveDraft (PUT /drafts/{id}), sendDraft (POST /messages/send + DELETE /drafts/{id}), deleteDraft
+        {
+            MiniHttpServer server;
+            QStringList requestsSeen;
+
+            server.handler = [&](const MiniHttpServer::Req &req) -> QPair<int, QByteArray> {
+                requestsSeen << (req.method + " " + req.path);
+                if (req.method == "GET" && req.path.startsWith("/drafts")) {
+                    const QJsonObject out{
+                        {"drafts", QJsonArray{
+                            QJsonObject{{"id", "d_100"}, {"message", QJsonObject{{"id", "gm_draft_m1"}, {"threadId", "gm_th_1"}}}},
+                            QJsonObject{{"id", "d_100"}, {"message", QJsonObject{{"id", "gm_draft_m2"}, {"threadId", "gm_th_1"}}}},
+                        }},
+                    };
+                    return {200, QJsonDocument(out).toJson()};
+                }
+                if (req.method == "PUT" && req.path == "/drafts/d_100") {
+                    const QJsonObject out{
+                        {"id", "d_100"},
+                        {"message", QJsonObject{{"id", "gm_draft_m2"}, {"threadId", "gm_th_1"}}},
+                    };
+                    return {200, QJsonDocument(out).toJson()};
+                }
+                if (req.method == "POST" && req.path == "/messages/send") {
+                    return {200, QJsonDocument(QJsonObject{{"id", "gm_sent_1"}, {"threadId", "gm_th_1"}}).toJson()};
+                }
+                if (req.method == "DELETE" && req.path == "/drafts/d_100") {
+                    return {204, {}};
+                }
+                if (req.method == "GET" && req.path == "/labels") {
+                    return {200, QJsonDocument(QJsonObject{{"labels", QJsonArray{}}}).toJson()};
+                }
+                if (req.method == "GET" && req.path == "/settings/sendAs") {
+                    return {200, QJsonDocument(QJsonObject{{"sendAs", QJsonArray{}}}).toJson()};
+                }
+                if (req.method == "GET" && req.path == "/profile") {
+                    return {200, QJsonDocument(QJsonObject{{"historyId", "500"}}).toJson()};
+                }
+                if (req.method == "GET" && req.path.startsWith("/threads")) {
+                    return {200, QJsonDocument(QJsonObject{{"threads", QJsonArray{}}}).toJson()};
+                }
+                return {200, QByteArray("{}")};
+            };
+            QVERIFY(server.start());
+
+            DbStore db(":memory:");
+            QVERIFY(db.open());
+            InMemorySecretStore secrets;
+            AccountRecord acc;
+            acc.id = "test_gm_drafts";
+            acc.provider = "gmail_oauth";
+            acc.email = "maya@gmail.example";
+            acc.serverUrl = QString("http://127.0.0.1:%1").arg(server.serverPort());
+            QVERIFY(db.upsertAccount(acc));
+            secrets.storeSecret(acc.id, "gmail_access_token", "tok_test");
+
+            QVERIFY(db.upsertMailboxes(acc.id, {
+                {acc.id + "::mb::DRAFT", acc.id, "DRAFT", "Drafts", "Drafts", {}, "drafts", {}, 0, 1, 0},
+            }, true));
+            IdentityRecord idRec{acc.id + "::id::1", acc.id, "maya@gmail.example", "Maya", "maya@gmail.example", {}, {}, true};
+            QVERIFY(db.replaceIdentities(acc.id, {idRec}));
+
+            MessageRecord gmDraft;
+            gmDraft.accountId = acc.id;
+            gmDraft.remoteId = "gm_draft_m1";
+            gmDraft.remoteThreadId = "gm_th_1";
+            gmDraft.subject = "Gmail Draft";
+            gmDraft.bodyText = "Initial";
+            gmDraft.dateMs = QDateTime::currentMSecsSinceEpoch();
+            gmDraft.isRead = true;
+            gmDraft.isDraft = true;
+            gmDraft.remoteMailboxIds = {"DRAFT"};
+            QVERIFY(db.upsertMessagesBatch(acc.id, {gmDraft}, true));
+
+            SyncEngine engine(&db, &secrets);
+            engine.registerProviderForTest(acc.id, new GmailApiProvider(acc, &db, &secrets));
+
+            // 1. Update existing Gmail draft via PUT /drafts/d_100
+            DraftRecord d;
+            d.id = "gm_local_1";
+            d.accountId = acc.id;
+            d.remoteDraftId = "gm_draft_m1";
+            d.threadRemoteId = "gm_th_1";
+            d.identityId = idRec.id;
+            d.to = {{"Devon", "devon@osscloud.example"}};
+            d.subject = "Gmail Draft Edited";
+            d.bodyText = "Edited text";
+            d.bodyHtml = "<p>Edited text</p>";
+
+            bool saveDone = false;
+            QString savedRemoteId;
+            engine.saveDraft(d, idRec, "gm_draft_m1", [&](bool ok, const QString &rid, const QString &, const QString &) {
+                saveDone = ok;
+                savedRemoteId = rid;
+            });
+            QTRY_VERIFY(saveDone);
+            QCOMPARE(savedRemoteId, QString("gm_draft_m2"));
+            QVERIFY(requestsSeen.contains("PUT /drafts/d_100"));
+            QVERIFY(db.message(acc.id + "::m::gm_draft_m1").id.isEmpty());
+            QCOMPARE(db.message(acc.id + "::m::gm_draft_m2").subject, QString("Gmail Draft Edited"));
+
+            // 2. Send edited Gmail draft -> POST /messages/send AND DELETE /drafts/d_100
+            d.remoteDraftId = savedRemoteId;
+            bool sendDone = false;
+            engine.sendDraft(d, idRec, [&](bool ok, const QString &) { sendDone = ok; });
+            QTRY_VERIFY(sendDone);
+            QVERIFY(requestsSeen.contains("POST /messages/send"));
+            QVERIFY(requestsSeen.contains("DELETE /drafts/d_100"));
+            QVERIFY(db.message(acc.id + "::m::gm_draft_m2").id.isEmpty());
+        }
     }
 };
 

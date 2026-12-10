@@ -3,6 +3,7 @@
 #include "gmail_api_provider.h"
 #include "gmail_imap_provider.h"
 #include "jmap_provider.h"
+#include "mime_codec.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -269,9 +270,27 @@ void SyncEngine::processNextOutboxOp(const QString &accountId) {
 
 void SyncEngine::sendDraft(const DraftRecord &draft, const IdentityRecord &identity,
                            std::function<void(bool ok, const QString &error)> cb) {
-    if (draft.accountId.startsWith("demo_")) {
-        if (m_db && !draft.id.isEmpty())
+    auto cleanupLocalDraft = [this, draft]() {
+        if (!m_db)
+            return;
+        if (!draft.id.isEmpty())
             m_db->deleteDraft(draft.id);
+        QStringList toDelete;
+        if (!draft.remoteDraftId.isEmpty())
+            toDelete << draft.remoteDraftId;
+        if (!draft.id.isEmpty()) {
+            const QString localRid = QStringLiteral("local_draft_") + draft.id;
+            if (!toDelete.contains(localRid))
+                toDelete << localRid;
+        }
+        if (!toDelete.isEmpty())
+            m_db->deleteMessagesByRemoteIds(draft.accountId, toDelete);
+        emit mailboxesChanged();
+        emit threadsChanged();
+    };
+
+    if (draft.accountId.startsWith("demo_")) {
+        cleanupLocalDraft();
         cb(true, {});
         return;
     }
@@ -281,12 +300,11 @@ void SyncEngine::sendDraft(const DraftRecord &draft, const IdentityRecord &ident
         return;
     }
     auto locker = std::make_shared<QEventLoopLocker>();
-    p->sendMessage(draft, identity, [this, draft, locker, cb = std::move(cb)](
+    p->sendMessage(draft, identity, [this, draft, cleanupLocalDraft, locker, cb = std::move(cb)](
                                         const MutationOutcome &outcome, const QString &) mutable {
         Q_UNUSED(locker);
         if (outcome.status == MutationOutcome::Succeeded) {
-            if (m_db && !draft.id.isEmpty())
-                m_db->deleteDraft(draft.id);
+            cleanupLocalDraft();
             syncAccount(draft.accountId);
             cb(true, {});
         } else {
@@ -294,6 +312,105 @@ void SyncEngine::sendDraft(const DraftRecord &draft, const IdentityRecord &ident
                 emit accountAuthRequired(draft.accountId, outcome.errorText);
             else
                 emit mutationRejected(draft.accountId, outcome.errorText);
+            cb(false, outcome.errorText);
+        }
+    });
+}
+
+void SyncEngine::saveDraft(const DraftRecord &draft, const IdentityRecord &identity,
+                           const QString &oldLocalRemoteId,
+                           std::function<void(bool ok, const QString &savedRemoteId,
+                                              const QString &savedRemoteThreadId, const QString &error)> cb) {
+    if (draft.accountId.startsWith("demo_")) {
+        cb(true, oldLocalRemoteId, draft.threadRemoteId, {});
+        return;
+    }
+    auto *p = m_providers.value(draft.accountId);
+    if (!p) {
+        cb(false, {}, {}, tr("Account provider is not connected."));
+        return;
+    }
+    auto locker = std::make_shared<QEventLoopLocker>();
+    p->saveDraft(draft, identity, [this, draft, identity, oldLocalRemoteId, locker, cb = std::move(cb)](
+                                      const MutationOutcome &outcome, const QString &savedRemoteId,
+                                      const QString &savedRemoteThreadId) mutable {
+        Q_UNUSED(locker);
+        if (outcome.status == MutationOutcome::Succeeded && !savedRemoteId.isEmpty()) {
+            const QString effectiveThreadId = !savedRemoteThreadId.isEmpty()
+                                                  ? savedRemoteThreadId
+                                                  : (!draft.threadRemoteId.isEmpty() ? draft.threadRemoteId : savedRemoteId);
+            if (m_db) {
+                QStringList staleIds;
+                if (!oldLocalRemoteId.isEmpty() && oldLocalRemoteId != savedRemoteId)
+                    staleIds << oldLocalRemoteId;
+                if (!draft.remoteDraftId.isEmpty() && draft.remoteDraftId != savedRemoteId
+                    && !staleIds.contains(draft.remoteDraftId)) {
+                    staleIds << draft.remoteDraftId;
+                }
+                if (!staleIds.isEmpty())
+                    m_db->deleteMessagesByRemoteIds(draft.accountId, staleIds);
+
+                DraftRecord updatedDraft = draft;
+                updatedDraft.remoteDraftId = savedRemoteId;
+                updatedDraft.threadRemoteId = effectiveThreadId;
+                updatedDraft.updatedAt = QDateTime::currentMSecsSinceEpoch();
+                m_db->saveDraft(updatedDraft);
+
+                MessageRecord msg;
+                msg.accountId = draft.accountId;
+                msg.remoteId = savedRemoteId;
+                msg.remoteThreadId = effectiveThreadId;
+                msg.inReplyTo = draft.replyToMessageId;
+                msg.fromName = identity.name;
+                msg.fromEmail = identity.email;
+                msg.to = draft.to;
+                msg.cc = draft.cc;
+                msg.bcc = draft.bcc;
+                msg.subject = draft.subject;
+                msg.bodyText = draft.bodyText;
+                msg.bodyHtml = draft.bodyHtml;
+                msg.snippet = MimeCodec::snippetFromBody(draft.bodyText, draft.bodyHtml);
+                msg.dateMs = updatedDraft.updatedAt;
+                msg.isRead = true;
+                msg.isDraft = true;
+                msg.hasAttachments = !draft.attachmentPaths.isEmpty();
+                const MailboxRecord draftsMb = m_db->mailboxByRole(draft.accountId, "drafts");
+                if (!draftsMb.remoteId.isEmpty())
+                    msg.remoteMailboxIds = {draftsMb.remoteId};
+                m_db->upsertMessagesBatch(draft.accountId, {msg}, false);
+            }
+            emit mailboxesChanged();
+            emit threadsChanged();
+            cb(true, savedRemoteId, effectiveThreadId, {});
+        } else {
+            if (outcome.status == MutationOutcome::AuthError)
+                emit accountAuthRequired(draft.accountId, outcome.errorText);
+            cb(false, {}, {}, outcome.errorText);
+        }
+    });
+}
+
+void SyncEngine::deleteDraft(const QString &accountId, const QString &remoteDraftId,
+                             std::function<void(bool ok, const QString &error)> cb) {
+    if (accountId.startsWith("demo_") || remoteDraftId.isEmpty() || remoteDraftId.startsWith("local_draft_")) {
+        cb(true, {});
+        return;
+    }
+    auto *p = m_providers.value(accountId);
+    if (!p) {
+        cb(false, tr("Account provider is not connected."));
+        return;
+    }
+    auto locker = std::make_shared<QEventLoopLocker>();
+    p->deleteDraft(remoteDraftId, [this, accountId, locker, cb = std::move(cb)](const MutationOutcome &outcome) mutable {
+        Q_UNUSED(locker);
+        if (outcome.status == MutationOutcome::Succeeded) {
+            cb(true, {});
+        } else {
+            if (outcome.status == MutationOutcome::AuthError)
+                emit accountAuthRequired(accountId, outcome.errorText);
+            else
+                emit mutationRejected(accountId, outcome.errorText);
             cb(false, outcome.errorText);
         }
     });

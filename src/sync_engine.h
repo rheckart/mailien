@@ -33,6 +33,12 @@ public:
     void flushOutbox(const QString &accountId = {});
     void sendDraft(const DraftRecord &draft, const IdentityRecord &identity,
                    std::function<void(bool ok, const QString &error)> cb);
+    void saveDraft(const DraftRecord &draft, const IdentityRecord &identity,
+                   const QString &oldLocalRemoteId,
+                   std::function<void(bool ok, const QString &savedRemoteId,
+                                      const QString &savedRemoteThreadId, const QString &error)> cb);
+    void deleteDraft(const QString &accountId, const QString &remoteDraftId,
+                     std::function<void(bool ok, const QString &error)> cb);
     void fetchMessageBody(const QString &messageId, std::function<void(bool ok, const QString &error)> cb);
     void downloadAttachment(const QString &attachmentId, const QString &destPath,
                             std::function<void(bool ok, const QString &error)> cb);
