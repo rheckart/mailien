@@ -172,6 +172,17 @@ jobs:
               --generate-notes
           fi
 
+  deploy-pages:
+    name: Deploy GitHub Pages & Pacman Repo
+    needs: [build-pkg, github-release]
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml
+    with:
+      tag: ${{ github.ref_name }}
+
   publish-aur:
     name: Publish to AUR
     needs: [build-pkg, github-release]

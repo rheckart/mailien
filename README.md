@@ -4,6 +4,42 @@
 
 A native, keyboard-first email, calendar, and contacts client for Omarchy Linux (C++ / Qt 6 Quick / Qt WebEngine), built with an Omamail-inspired flat UI and direct server-verified sync for Fastmail and Gmail.
 
+**Website & Pacman Repo:** [rheckart.github.io/mailien](https://rheckart.github.io/mailien/)
+
+## Install (Arch & Omarchy Linux)
+
+### Pacman Repository (Recommended — automatic updates via `pacman -Syu`)
+
+Add the `[mailien]` repository to `/etc/pacman.conf` once:
+
+```sh
+sudo tee -a /etc/pacman.conf <<'EOF'
+
+[mailien]
+SigLevel = Optional TrustAll
+Server = https://rheckart.github.io/mailien/$arch
+EOF
+```
+
+Then sync and install:
+
+```sh
+sudo pacman -Sy mailien
+```
+
+Future releases install automatically when you run `sudo pacman -Syu`. To uninstall, run `sudo pacman -R mailien`.
+
+### Direct GitHub Release (`pacman -U`)
+
+Install the latest prebuilt `x86_64` package directly without adding a repository:
+
+```sh
+sudo pacman -U "$(curl -fsSL https://api.github.com/repos/rheckart/mailien/releases/latest \
+  | grep -oE 'https://[^"]+\.pkg\.tar\.zst' | head -n1)"
+```
+
+> **Note:** If you previously installed Mailien locally into `~/.local`, remove it with `xargs rm < build/install_manifest.txt` once the package is installed so `~/.local/share/applications/mailien.desktop` doesn't shadow `/usr/share/applications/mailien.desktop`.
+
 ## Screenshots
 
 ### Mail & Inline `.ics` Invites
