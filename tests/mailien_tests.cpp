@@ -1,4 +1,5 @@
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QHash>
@@ -282,6 +283,14 @@ protected:
 };
 
 } // namespace
+
+class TestUrlCapture : public QObject {
+    Q_OBJECT
+public:
+    QStringList opened;
+public slots:
+    void handle(const QUrl &url) { opened << url.toString(); }
+};
 
 class MailienTests : public QObject {
     Q_OBJECT
@@ -4028,14 +4037,20 @@ private slots:
     }
 
     void remoteImagesLoadingAndOpaqueWebView() {
-        // 1. Protocol-relative image/CSS URLs are normalized to https:// and flagged as remote images,
-        //    while plain clickable <a href="//..."> links are untouched.
+        // 1. Protocol-relative image/CSS and link URLs are normalized to https://
+        //    so loadHtml(..., "about:blank") resolves them properly, while clickable
+        //    <a href="//..."> links alone do NOT trigger remote image blocking.
+        const auto protoLinkOnly = HtmlSanitizer::sanitize(
+            QStringLiteral("<p><a href=\"//example.com/page\">Link</a></p>"));
+        QVERIFY(!protoLinkOnly.hasRemoteImages);
+        QVERIFY(protoLinkOnly.sanitizedHtml.contains(QStringLiteral("href=\"https://example.com/page\"")));
+
         const auto protoSan = HtmlSanitizer::sanitize(
             QStringLiteral("<p><a href=\"//example.com/page\">Link</a><img src=\"//cdn.example.com/hero.png\"><div style=\"background:url(//cdn.example.com/bg.jpg)\"></div></p>"));
         QVERIFY(protoSan.hasRemoteImages);
         QVERIFY(protoSan.sanitizedHtml.contains(QStringLiteral("src=\"https://cdn.example.com/hero.png\"")));
         QVERIFY(protoSan.sanitizedHtml.contains(QStringLiteral("url(https://cdn.example.com/bg.jpg)")));
-        QVERIFY(protoSan.sanitizedHtml.contains(QStringLiteral("href=\"//example.com/page\"")));
+        QVERIFY(protoSan.sanitizedHtml.contains(QStringLiteral("href=\"https://example.com/page\"")));
 
         // 2. Backend remote images policy updates BEFORE threadMessagesModel resets when switching threads
         //    and emits remoteImagesChanged so HtmlWebView reloads on "Load Images" or Settings toggle.
@@ -4120,6 +4135,633 @@ private slots:
         QVERIFY(webSrc.contains("property bool remoteImagesAllowed: false"));
         QVERIFY(webSrc.contains("onRemoteImagesAllowedChanged:"));
         QVERIFY(webSrc.contains("onRenderProcessTerminated:"));
+    }
+
+    void webEngineSoftwareCompositingFlags() {
+        QCOMPARE(DesktopIntegration::webEngineChromiumFlags(QString()),
+                 QStringLiteral("--disable-gpu-compositing"));
+        QCOMPARE(DesktopIntegration::webEngineChromiumFlags(QStringLiteral("--no-sandbox --force-dark-mode")),
+                 QStringLiteral("--no-sandbox --force-dark-mode --disable-gpu-compositing"));
+        QCOMPARE(DesktopIntegration::webEngineChromiumFlags(QStringLiteral("--disable-gpu-compositing")),
+                 QStringLiteral("--disable-gpu-compositing"));
+        QCOMPARE(DesktopIntegration::webEngineChromiumFlags(QStringLiteral("--enable-gpu-compositing --no-sandbox")),
+                 QStringLiteral("--enable-gpu-compositing --no-sandbox"));
+        QCOMPARE(DesktopIntegration::webEngineChromiumFlags(QStringLiteral("--disable-gpu")),
+                 QStringLiteral("--disable-gpu"));
+    }
+
+    void searchBoxClearButtonAndEscape() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        DbStore db(":memory:");
+        QVERIFY(db.open());
+        InMemorySecretStore secrets;
+        Backend backend(&theme, &db, &secrets, nullptr, true, false);
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        auto findItem = [&](const QString &name) -> QQuickItem * {
+            std::function<QQuickItem *(QQuickItem *)> walk = [&](QQuickItem *p) -> QQuickItem * {
+                if (!p)
+                    return nullptr;
+                if (p->objectName() == name)
+                    return p;
+                for (auto *c : p->childItems()) {
+                    if (auto *found = walk(c))
+                        return found;
+                }
+                return nullptr;
+            };
+            return walk(window->contentItem());
+        };
+
+        auto clickItem = [&](QQuickItem *item) {
+            QVERIFY(item);
+            const QPointF pt = item->mapToScene(QPointF(item->width() / 2.0, item->height() / 2.0));
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, pt.toPoint());
+        };
+
+        QQuickItem *searchField = findItem("searchField");
+        QQuickItem *clearBtn = findItem("searchFieldClearButton");
+        QVERIFY(searchField && clearBtn);
+        QVERIFY(!clearBtn->isVisible());
+
+        auto typeText = [&](const QString &s) {
+            for (QChar ch : s)
+                QTest::keyClick(window, ch.toLatin1());
+        };
+
+        // Focus search box via '/', type a query, verify clear button appears and clears + drops focus on click
+        QTest::keyClick(window, '/');
+        QTRY_VERIFY(window->activeFocusItem() == searchField);
+        typeText("design");
+        QTRY_COMPARE(backend.searchQuery(), QString("design"));
+        QTRY_VERIFY(clearBtn->isVisible());
+
+        clickItem(clearBtn);
+        QTRY_COMPARE(backend.searchQuery(), QString());
+        QCOMPARE(searchField->property("text").toString(), QString());
+        QTRY_VERIFY(!clearBtn->isVisible());
+        QTRY_VERIFY(!searchField->hasActiveFocus());
+
+        // Clicking a thread in threadList while searchField has focus releases focus so shortcuts work immediately
+        QQuickItem *threadList = findItem("threadList");
+        QVERIFY(threadList);
+        QTest::keyClick(window, '/');
+        QTRY_VERIFY(searchField->hasActiveFocus());
+        const QPointF firstRowPt = threadList->mapToScene(QPointF(threadList->width() / 2.0, 24.0));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, firstRowPt.toPoint());
+        QTRY_VERIFY(!searchField->hasActiveFocus());
+        const QString clickedThread = backend.selectedThreadId();
+        QVERIFY(!clickedThread.isEmpty());
+        QTest::keyClick(window, 'j');
+        QTRY_VERIFY(backend.selectedThreadId() != clickedThread);
+
+        // Pressing Enter in searchField drops focus so shortcuts work immediately
+        QTest::keyClick(window, '/');
+        QTRY_VERIFY(searchField->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!searchField->hasActiveFocus());
+
+        // Empty-state "Clear search" button clears both backend.searchQuery AND searchField.text
+        QTest::keyClick(window, '/');
+        QTRY_VERIFY(searchField->hasActiveFocus());
+        typeText("zzzznomatchxyz");
+        QTRY_COMPARE(backend.searchQuery(), QString("zzzznomatchxyz"));
+        QQuickItem *emptyClearBtn = findItem("emptyStateClearSearchButton");
+        QVERIFY(emptyClearBtn);
+        QTRY_VERIFY(emptyClearBtn->isVisible());
+        clickItem(emptyClearBtn);
+        QTRY_COMPARE(backend.searchQuery(), QString());
+        QTRY_COMPARE(searchField->property("text").toString(), QString());
+
+        // Escape clears an active search even when searchField is NOT focused
+        searchField->setProperty("text", QString("budget"));
+        QTRY_COMPARE(backend.searchQuery(), QString("budget"));
+        searchField->setFocus(false);
+        QTRY_VERIFY(!searchField->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(backend.searchQuery(), QString());
+        QTRY_COMPARE(searchField->property("text").toString(), QString());
+
+        // Contacts search field also has a working clear button
+        backend.setActiveModule(2);
+        QQuickItem *contactsSearch = findItem("contactsSearchField");
+        QQuickItem *contactsClearBtn = findItem("contactsSearchFieldClearButton");
+        QVERIFY(contactsSearch && contactsClearBtn);
+        QVERIFY(!contactsClearBtn->isVisible());
+        contactsSearch->setProperty("text", QString("Alice"));
+        QTRY_COMPARE(backend.contactsSearchQuery(), QString("Alice"));
+        QTRY_VERIFY(contactsClearBtn->isVisible());
+        clickItem(contactsClearBtn);
+        QTRY_COMPARE(backend.contactsSearchQuery(), QString());
+        QTRY_COMPARE(contactsSearch->property("text").toString(), QString());
+        QTRY_VERIFY(!contactsClearBtn->isVisible());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void overnightSyncResilienceAndPushRecovery() {
+        // 1. SyncEngine: background continuity, periodic fallback, stuck-sync watchdog, resume recovery, auth skip
+        class FakeResilientProvider : public MailProvider {
+        public:
+            explicit FakeResilientProvider(QString id, QString type, QObject *parent = nullptr)
+                : MailProvider(parent), m_id(std::move(id)), m_type(std::move(type)) {}
+            QString accountId() const override { return m_id; }
+            QString providerType() const override { return m_type; }
+            void testConnection(std::function<void(bool, const QString &, bool)> cb) override { cb(true, {}, false); }
+            void syncInitial(std::function<void(const SyncSummary &)> cb) override { handleSync(std::move(cb)); }
+            void syncChanges(std::function<void(const SyncSummary &)> cb) override { handleSync(std::move(cb)); }
+            void syncMailbox(const QString &, std::function<void(const SyncSummary &)> cb) override { cb({true, false, 0, {}, {}, {}}); }
+            void fetchMessageBody(const QString &, std::function<void(bool, const QString &)> cb) override { cb(true, {}); }
+            void downloadAttachment(const QString &, const QString &, std::function<void(bool, const QString &)> cb) override { cb(true, {}); }
+            void executeMutation(const OutboxOpRecord &, std::function<void(const MutationOutcome &)> cb) override { cb({MutationOutcome::Succeeded, {}}); }
+            void sendMessage(const DraftRecord &, const IdentityRecord &,
+                             std::function<void(const MutationOutcome &, const QString &)> cb) override { cb({MutationOutcome::Succeeded, {}}, {}); }
+            void startPush() override { ++startPushCount; pushRunning = true; }
+            void stopPush() override { ++stopPushCount; pushRunning = false; }
+            void setActiveMode(bool active) override { lastActiveMode = active; ++activeModeCount; }
+            void resetConnections() override { ++resetCount; }
+
+            void handleSync(std::function<void(const SyncSummary &)> cb) {
+                ++syncCalls;
+                if (hangNextSync) {
+                    hangNextSync = false;
+                    hungCb = std::move(cb);
+                    return;
+                }
+                if (failAuthNextSync) {
+                    failAuthNextSync = false;
+                    cb({false, true, 0, {}, {}, "Token revoked"});
+                    return;
+                }
+                cb({true, false, 0, {}, {}, {}});
+            }
+
+            QString m_id;
+            QString m_type;
+            int syncCalls = 0;
+            int startPushCount = 0;
+            int stopPushCount = 0;
+            int activeModeCount = 0;
+            int resetCount = 0;
+            bool pushRunning = false;
+            bool lastActiveMode = true;
+            bool hangNextSync = false;
+            bool failAuthNextSync = false;
+            std::function<void(const SyncSummary &)> hungCb;
+        };
+
+        {
+            DbStore db(":memory:");
+            QVERIFY(db.open());
+            InMemorySecretStore secrets;
+            SyncEngine engine(&db, &secrets);
+            auto *fake = new FakeResilientProvider("test_gm_res", "gmail_oauth");
+            engine.registerProviderForTest("test_gm_res", fake);
+            fake->startPush();
+
+            // Window blur does NOT stop push on gmail_oauth; it switches active mode instead.
+            engine.setResilienceTimersForTest(0, 80, 30, 25, 0);
+            engine.setWindowActive(false);
+            QCOMPARE(fake->stopPushCount, 0);
+            QVERIFY(fake->pushRunning);
+            QCOMPARE(fake->lastActiveMode, false);
+
+            // Window focus restores active mode and triggers catch-up sync.
+            engine.setWindowActive(true);
+            QCOMPARE(fake->lastActiveMode, true);
+            QTRY_COMPARE(fake->syncCalls, 1);
+
+            // Stuck-sync watchdog unsticks a hung sync, resets connections, ignores stale callback, and retries.
+            fake->hangNextSync = true;
+            engine.syncAccount("test_gm_res");
+            QVERIFY(engine.isSyncing());
+            QCOMPARE(fake->syncCalls, 2);
+            QTRY_VERIFY_WITH_TIMEOUT(fake->resetCount >= 1 && fake->syncCalls >= 3 && !engine.isSyncing(), 1500);
+            // Invoking the stale hung callback must not corrupt state or emit spurious errors.
+            if (fake->hungCb)
+                fake->hungCb({false, true, 0, {}, {}, "stale"});
+            QVERIFY(!engine.isSyncing());
+
+            // System resume resets connections and runs catch-up sync.
+            const int resetsBefore = fake->resetCount;
+            const int syncsBefore = fake->syncCalls;
+            engine.handleSystemResume();
+            QTRY_VERIFY_WITH_TIMEOUT(fake->resetCount > resetsBefore && fake->syncCalls > syncsBefore, 1000);
+
+            // Periodic fallback sync runs automatically without push events, and skips auth-failed accounts until manual syncAll().
+            engine.setResilienceTimersForTest(40, 1000, 1000, 25, 60000);
+            const int beforePeriodic = fake->syncCalls;
+            QTRY_VERIFY_WITH_TIMEOUT(fake->syncCalls >= beforePeriodic + 2, 1000);
+
+            fake->failAuthNextSync = true;
+            engine.syncAccount("test_gm_res");
+            const int afterAuthFail = fake->syncCalls;
+            QTest::qWait(140);
+            QCOMPARE(fake->syncCalls, afterAuthFail);
+            engine.syncAll();
+            QTRY_VERIFY(fake->syncCalls > afterAuthFail);
+        }
+
+        // 2. JmapProvider: recovers from failed session discovery AND zombie half-open SSE stream, emitting catch-up sync
+        {
+            QTcpServer sseServer;
+            int sessionAttempts = 0;
+            int sseConnections = 0;
+            QList<QPointer<QTcpSocket>> openSseSockets;
+            connect(&sseServer, &QTcpServer::newConnection, this, [&] {
+                QTcpSocket *sock = sseServer.nextPendingConnection();
+                auto buf = std::make_shared<QByteArray>();
+                auto handled = std::make_shared<bool>(false);
+                connect(sock, &QTcpSocket::readyRead, this, [&, sock, buf, handled] {
+                    if (*handled)
+                        return;
+                    *buf += sock->readAll();
+                    if (!buf->contains("\r\n\r\n"))
+                        return;
+                    *handled = true;
+                    const QByteArray first = buf->split('\n').value(0).trimmed();
+                    const QString path = QString::fromLatin1(first.split(' ').value(1));
+                    if (path == "/jmap/session") {
+                        ++sessionAttempts;
+                        if (sessionAttempts == 1) {
+                            sock->write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                            sock->flush();
+                            sock->disconnectFromHost();
+                            return;
+                        }
+                        const QString base = QString("http://127.0.0.1:%1").arg(sseServer.serverPort());
+                        const QByteArray body = QJsonDocument(QJsonObject{
+                            {"apiUrl", base + "/jmap/api"},
+                            {"uploadUrl", base + "/jmap/up/{accountId}"},
+                            {"downloadUrl", base + "/jmap/dl/{accountId}/{blobId}"},
+                            {"eventSourceUrl", base + "/jmap/events?types={types}&closeafter={closeafter}&ping={ping}"},
+                            {"primaryAccounts", QJsonObject{{"urn:ietf:params:jmap:mail", "u1"}}},
+                            {"capabilities", QJsonObject{{"urn:ietf:params:jmap:core", QJsonObject{}}, {"urn:ietf:params:jmap:mail", QJsonObject{}}}},
+                        }).toJson(QJsonDocument::Compact);
+                        sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                    + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                        sock->flush();
+                        sock->disconnectFromHost();
+                    } else if (path.startsWith("/jmap/events")) {
+                        ++sseConnections;
+                        openSseSockets << sock;
+                        // Keep socket open without sending data -> triggers zombie watchdog on #1, then sends ping on #2
+                        sock->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n");
+                        if (sseConnections >= 2)
+                            sock->write("event: ping\ndata: {\"interval\":60}\n\n");
+                        sock->flush();
+                    }
+                });
+                connect(sock, &QTcpSocket::disconnected, sock, &QTcpSocket::deleteLater);
+            });
+            QVERIFY(sseServer.listen(QHostAddress::LocalHost, 0));
+
+            DbStore db(":memory:");
+            QVERIFY(db.open());
+            InMemorySecretStore secrets;
+            AccountRecord acc;
+            acc.id = "test_fm_sse";
+            acc.provider = "fastmail_jmap";
+            acc.email = "maya@fastmail.example";
+            acc.serverUrl = QString("http://127.0.0.1:%1/jmap/session").arg(sseServer.serverPort());
+            secrets.storeSecret(acc.id, "jmap_token", "fmu1-test");
+
+            JmapProvider jmap(acc, &db, &secrets);
+            jmap.setSseTimersForTest(120, 30);
+            QSignalSpy pushSpy(&jmap, &MailProvider::pushChangesDetected);
+            jmap.startPush();
+
+            // Must recover from 503 session failure, detect zombie silent SSE #1 via watchdog, and reconnect #2 with catch-up pushChangesDetected!
+            QTRY_VERIFY_WITH_TIMEOUT(sessionAttempts >= 2 && sseConnections >= 2 && pushSpy.count() >= 1, 2500);
+            jmap.stopPush();
+            for (const QPointer<QTcpSocket> &s : openSseSockets) {
+                if (s)
+                    s->abort();
+            }
+        }
+
+        // 3. GmailApiProvider: transparent 401 refresh retry + history pagination + background polling
+        {
+            MiniHttpServer server;
+            int tokenRefreshes = 0;
+            bool force401Once = true;
+            server.handler = [&](const MiniHttpServer::Req &req) -> QPair<int, QByteArray> {
+                if (req.path == "/oauth/token") {
+                    ++tokenRefreshes;
+                    const QString tok = QString("fresh-tok-%1").arg(tokenRefreshes);
+                    return {200, QJsonDocument(QJsonObject{{"access_token", tok}, {"expires_in", 3600}}).toJson()};
+                }
+                if (req.path == "/labels") {
+                    if (force401Once) {
+                        force401Once = false;
+                        return {401, R"({"error":{"code":401,"message":"Invalid Credentials"}})"};
+                    }
+                    return {200, R"({"labels":[{"id":"INBOX","name":"INBOX"}]})"};
+                }
+                if (req.path == "/labels/INBOX")
+                    return {200, R"({"id":"INBOX","name":"INBOX","messagesUnread":2,"messagesTotal":2})"};
+                if (req.path == "/history?startHistoryId=100") {
+                    return {200, R"({"historyId":"150","nextPageToken":"pg2","history":[{"messagesAdded":[{"message":{"id":"m1"}}]}]})"};
+                }
+                if (req.path == "/history?startHistoryId=100&pageToken=pg2") {
+                    return {200, R"({"historyId":"200","history":[{"messagesAdded":[{"message":{"id":"m2"}}]}]})"};
+                }
+                if (req.path.startsWith("/messages/m1?format=full") || req.path.startsWith("/messages/m2?format=full")) {
+                    const QString id = req.path.contains("/m1") ? "m1" : "m2";
+                    const QJsonObject msg{
+                        {"id", id}, {"threadId", "t_" + id},
+                        {"labelIds", QJsonArray{"INBOX", "UNREAD"}},
+                        {"internalDate", "1700000001000"},
+                        {"snippet", "Overnight " + id},
+                        {"payload", QJsonObject{
+                            {"mimeType", "text/plain"},
+                            {"headers", QJsonArray{
+                                QJsonObject{{"name", "From"}, {"value", "Sender <s@test.example>"}},
+                                QJsonObject{{"name", "Subject"}, {"value", "Overnight " + id}},
+                            }},
+                        }},
+                    };
+                    return {200, QJsonDocument(msg).toJson()};
+                }
+                return {200, "{}"};
+            };
+            QVERIFY(server.start());
+
+            DbStore db(":memory:");
+            QVERIFY(db.open());
+            InMemorySecretStore secrets;
+            AccountRecord acc;
+            acc.id = "test_gm_overnight";
+            acc.provider = "gmail_oauth";
+            acc.email = "maya@gmail.example";
+            acc.oauthClientId = "cid";
+            acc.serverUrl = QString("http://127.0.0.1:%1").arg(server.serverPort());
+            QVERIFY(db.upsertAccount(acc));
+            db.setSyncCursor(acc.id, "gmail_history_id", "100");
+            secrets.storeSecret(acc.id, "gmail_refresh_token", "ref-tok");
+
+            GmailApiProvider gm(acc, &db, &secrets);
+            gm.setTokenEndpoint(QString("http://127.0.0.1:%1/oauth/token").arg(server.serverPort()));
+
+            bool done = false;
+            SyncSummary summary;
+            gm.syncChanges([&](const SyncSummary &s) { summary = s; done = true; });
+            QTRY_VERIFY_WITH_TIMEOUT(done, 2000);
+            QVERIFY(summary.ok);
+            QVERIFY(!summary.authError);
+            QCOMPARE(tokenRefreshes, 2); // initial refresh + transparent 401 refresh retry
+            QCOMPARE(summary.newInboxCount, 2);
+            QCOMPARE(db.syncCursor(acc.id, "gmail_history_id"), QString("200"));
+            QVERIFY(!db.message("test_gm_overnight::m::m1").id.isEmpty());
+            QVERIFY(!db.message("test_gm_overnight::m::m2").id.isEmpty());
+
+            // Background mode keeps polling timer running
+            gm.setPollIntervalsForTest(30, 50);
+            QSignalSpy pollSpy(&gm, &MailProvider::pushChangesDetected);
+            gm.startPush();
+            gm.setActiveMode(false);
+            QTRY_VERIFY_WITH_TIMEOUT(pollSpy.count() >= 2, 1000);
+            gm.stopPush();
+        }
+
+        // 4. GmailImapProvider: recovers from failed connect error AND unresponsive IDLE DONE refresh
+        {
+            // Reserve a port, close it so first connect fails with ConnectionRefusedError, then listen on it
+            QTcpServer probe;
+            QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+            const quint16 port = probe.serverPort();
+            probe.close();
+
+            DbStore db(":memory:");
+            QVERIFY(db.open());
+            InMemorySecretStore secrets;
+            AccountRecord acc;
+            acc.id = "test_imap_idle";
+            acc.provider = "gmail_imap";
+            acc.email = "maya@gmail.example";
+            secrets.storeSecret(acc.id, "gmail_app_password", "app-pw");
+
+            GmailImapProvider imap(acc, &db, &secrets);
+            imap.setEndpointsForTest("127.0.0.1", port, false, "127.0.0.1", 0, 2);
+            imap.setIdleTimersForTest(80, 60, 30);
+            QSignalSpy idlePushSpy(&imap, &MailProvider::pushChangesDetected);
+
+            // Start push while server is down -> errorOccurred must schedule reconnect instead of wedging m_idleSock
+            imap.startPush();
+            QTest::qWait(50);
+
+            int idleLogins = 0;
+            QTcpServer imapServer;
+            connect(&imapServer, &QTcpServer::newConnection, this, [&] {
+                QTcpSocket *sock = imapServer.nextPendingConnection();
+                const int connNum = ++idleLogins;
+                sock->write("* OK Mock IDLE ready\r\n");
+                auto buf = std::make_shared<QByteArray>();
+                connect(sock, &QTcpSocket::readyRead, this, [sock, buf, connNum] {
+                    *buf += sock->readAll();
+                    while (true) {
+                        const int nl = buf->indexOf('\n');
+                        if (nl < 0)
+                            break;
+                        const QString line = QString::fromUtf8(buf->left(nl)).trimmed();
+                        buf->remove(0, nl + 1);
+                        if (line == "DONE") {
+                            // Connection #1 ignores DONE to simulate a half-open dead socket -> watchdog must reconnect!
+                            if (connNum >= 2)
+                                sock->write("I3 OK IDLE terminated\r\n");
+                            continue;
+                        }
+                        const QString tag = line.section(' ', 0, 0);
+                        const QString rest = line.section(' ', 1);
+                        if (rest.startsWith("LOGIN") || rest.startsWith("SELECT"))
+                            sock->write((tag + " OK\r\n").toUtf8());
+                        else if (rest.startsWith("IDLE"))
+                            sock->write("+ idling\r\n");
+                    }
+                });
+                connect(sock, &QTcpSocket::disconnected, sock, &QTcpSocket::deleteLater);
+            });
+            QVERIFY(imapServer.listen(QHostAddress::LocalHost, port));
+
+            // Must connect after initial refusal (#1), time out on ignored DONE, reconnect (#2), and emit catch-up pushChangesDetected!
+            QTRY_VERIFY_WITH_TIMEOUT(idleLogins >= 2 && idlePushSpy.count() >= 1, 2500);
+            imap.stopPush();
+        }
+    }
+
+    void emailLinksAndHtmlButtons() {
+        // 1. Amazon-style target="_blank" CTA links and safe GET <form> buttons are preserved,
+        //    while POST forms, password forms, and javascript: actions are stripped.
+        const QString ctaHtml = QStringLiteral(
+            "<a href=\"https://www.amazon.com/gp/r.html?C=1\" target=\"_blank\">Review your subscriptions</a>"
+            "<form action=\"https://www.amazon.com/auto-deliveries\" method=\"get\" target=\"_blank\">"
+            "<button type=\"submit\">Manage</button></form>"
+            "<form action=\"//www.amazon.com/subscriptions\"><input type=\"submit\" value=\"Open\"></form>");
+        const auto ctaSan = HtmlSanitizer::sanitize(ctaHtml);
+        QVERIFY(!ctaSan.hasRemoteImages);
+        QVERIFY(ctaSan.sanitizedHtml.contains(QStringLiteral("target=\"_blank\"")));
+        QVERIFY(ctaSan.sanitizedHtml.contains(QStringLiteral("<form action=\"https://www.amazon.com/auto-deliveries\"")));
+        QVERIFY(ctaSan.sanitizedHtml.contains(QStringLiteral("<form action=\"https://www.amazon.com/subscriptions\"")));
+
+        const QString unsafeForms = QStringLiteral(
+            "<form action=\"https://evil.test/steal\" method=\"post\"><button type=\"submit\">Post</button></form>"
+            "<form action=\"https://evil.test/phish\" method=\"get\"><input type=\"password\" name=\"pw\"><button type=\"submit\">Login</button></form>"
+            "<form action=\"javascript:alert(1)\"><button type=\"submit\" formmethod=\"post\">Bad</button></form>");
+        const auto unsafeSan = HtmlSanitizer::sanitize(unsafeForms);
+        QVERIFY(!unsafeSan.sanitizedHtml.contains(QStringLiteral("<form"), Qt::CaseInsensitive));
+        QVERIFY(!unsafeSan.sanitizedHtml.contains(QStringLiteral("javascript:"), Qt::CaseInsensitive));
+        QVERIFY(!unsafeSan.sanitizedHtml.contains(QStringLiteral("formmethod"), Qt::CaseInsensitive));
+
+        // 2. wrapForViewer normalizes protocol-relative hrefs even for already-cached DB HTML
+        //    and sets pointer cursor on HTML buttons.
+        const QString wrapped = HtmlSanitizer::wrapForViewer(
+            QStringLiteral("<a href=\"//www.amazon.com/auto-deliveries\">Review</a>"),
+            "#ffffff", "#111111", "#3399ff", "#888888", 14);
+        QVERIFY(wrapped.contains(QStringLiteral("href=\"https://www.amazon.com/auto-deliveries\"")));
+        QVERIFY(wrapped.contains(QStringLiteral("cursor: pointer;")));
+
+        // 3. plainTextToHtml auto-links http/https/mailto URLs cleanly and escapes HTML.
+        const QString linkedPlain = HtmlSanitizer::plainTextToHtml(
+            QStringLiteral("Review at https://www.amazon.com/auto-deliveries?a=1&b=2. "
+                           "Also see (https://en.wikipedia.org/wiki/Email_(client)) or mailto:help@example.com! <script>"));
+        QVERIFY(linkedPlain.contains(QStringLiteral("<a href=\"https://www.amazon.com/auto-deliveries?a=1&amp;b=2\">https://www.amazon.com/auto-deliveries?a=1&amp;b=2</a>.")));
+        QVERIFY(linkedPlain.contains(QStringLiteral("(<a href=\"https://en.wikipedia.org/wiki/Email_(client)\">https://en.wikipedia.org/wiki/Email_(client)</a>)")));
+        QVERIFY(linkedPlain.contains(QStringLiteral("<a href=\"mailto:help@example.com\">mailto:help@example.com</a>!")));
+        QVERIFY(linkedPlain.contains(QStringLiteral("&lt;script&gt;")));
+        QVERIFY(!linkedPlain.contains(QStringLiteral("<script>")));
+
+        // 4. Backend::openExternalLink opens http/https/protocol-relative links via QDesktopServices,
+        //    opens mailto: in the composer, and ignores unsafe schemes.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Theme theme(dir.path());
+        DbStore db(":memory:");
+        QVERIFY(db.open());
+        InMemorySecretStore secrets;
+        Backend backend(&theme, &db, &secrets, nullptr, true, false);
+
+        TestUrlCapture cap;
+        QDesktopServices::setUrlHandler(QStringLiteral("https"), &cap, "handle");
+        QDesktopServices::setUrlHandler(QStringLiteral("http"), &cap, "handle");
+
+        backend.openExternalLink(QStringLiteral("https://www.amazon.com/auto-deliveries"));
+        backend.openExternalLink(QStringLiteral("  //example.com/sub  "));
+        backend.openExternalLink(QStringLiteral("http://example.com/plain"));
+        backend.openExternalLink(QStringLiteral("javascript:alert(1)"));
+        backend.openExternalLink(QStringLiteral("file:///etc/passwd"));
+
+        QDesktopServices::unsetUrlHandler(QStringLiteral("https"));
+        QDesktopServices::unsetUrlHandler(QStringLiteral("http"));
+
+        QCOMPARE(cap.opened, QStringList({
+            QStringLiteral("https://www.amazon.com/auto-deliveries"),
+            QStringLiteral("https://example.com/sub"),
+            QStringLiteral("http://example.com/plain"),
+        }));
+
+        QVERIFY(!backend.composeOpen());
+        backend.openExternalLink(QStringLiteral("mailto:support@amazon.com?subject=Help"));
+        QVERIFY(backend.composeOpen());
+        QCOMPARE(backend.composeTo(), QStringLiteral("support@amazon.com"));
+        QCOMPARE(backend.composeSubject(), QStringLiteral("Help"));
+
+        // 5. Verify HtmlWebView.qml handles both newWindowRequested (target="_blank")
+        //    and navigationRequested (links + GET form submissions).
+        QFile webQml(":/HtmlWebView.qml");
+        QVERIFY(webQml.open(QIODevice::ReadOnly));
+        const QByteArray webSrc = webQml.readAll();
+        QVERIFY(webSrc.contains("onNewWindowRequested:"));
+        QVERIFY(webSrc.contains("request.requestedUrl"));
+        QVERIFY(webSrc.contains("WebEngineNavigationRequest.LinkClickedNavigation"));
+        QVERIFY(webSrc.contains("WebEngineNavigationRequest.FormSubmittedNavigation"));
+    }
+
+    void syncButtonLeftOfComposeAndStablePosition() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        DbStore db(":memory:");
+        QVERIFY(db.open());
+        InMemorySecretStore secrets;
+        Backend backend(&theme, &db, &secrets, nullptr, true, false);
+
+        QQmlApplicationEngine engine;
+        QStringList qmlWarnings;
+        connect(&engine, &QQmlApplicationEngine::warnings, this, [&](const QList<QQmlError> &errs) {
+            for (const auto &e : errs)
+                qmlWarnings << e.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(window);
+        QCoreApplication::processEvents();
+        QTest::qWait(40);
+
+        auto *syncBtn = window->findChild<QQuickItem *>(QStringLiteral("syncButton"));
+        auto *composeBtn = window->findChild<QQuickItem *>(QStringLiteral("composeButton"));
+        auto *settingsBtn = window->findChild<QQuickItem *>(QStringLiteral("settingsButton"));
+        auto *searchField = window->findChild<QQuickItem *>(QStringLiteral("searchField"));
+        QVERIFY(syncBtn);
+        QVERIFY(composeBtn);
+        QVERIFY(settingsBtn);
+        QVERIFY(searchField);
+
+        // Sync button must sit to the left of Compose, and Compose to the left of Settings.
+        QVERIFY2(syncBtn->x() + syncBtn->width() <= composeBtn->x(),
+                 qPrintable(QString("Expected syncButton (%1+%2) left of composeButton (%3)")
+                                .arg(syncBtn->x()).arg(syncBtn->width()).arg(composeBtn->x())));
+        QVERIFY(composeBtn->x() + composeBtn->width() <= settingsBtn->x());
+
+        const qreal initialComposeX = composeBtn->x();
+        const qreal initialSettingsX = settingsBtn->x();
+        const qreal initialSyncWidth = syncBtn->width();
+        const qreal initialSearchWidth = searchField->width();
+
+        // Toggling between "Sync" and "Syncing..." must not shift Compose, Settings, or Search.
+        syncBtn->setProperty("text", QStringLiteral("Syncing..."));
+        QCoreApplication::processEvents();
+        QTest::qWait(20);
+        QCOMPARE(composeBtn->x(), initialComposeX);
+        QCOMPARE(settingsBtn->x(), initialSettingsX);
+        QCOMPARE(syncBtn->width(), initialSyncWidth);
+        QCOMPARE(searchField->width(), initialSearchWidth);
+
+        syncBtn->setProperty("text", QStringLiteral("Sync"));
+        QCoreApplication::processEvents();
+        QTest::qWait(20);
+        QCOMPARE(composeBtn->x(), initialComposeX);
+        QCOMPARE(settingsBtn->x(), initialSettingsX);
+        QCOMPARE(syncBtn->width(), initialSyncWidth);
+        QCOMPARE(searchField->width(), initialSearchWidth);
+
+        QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.join('\n')));
     }
 };
 

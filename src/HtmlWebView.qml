@@ -117,9 +117,33 @@ Rectangle {
             }
         }
         onNavigationRequested: function(request) {
-            if (request.navigationType === WebEngineNavigationRequest.LinkClickedNavigation) {
-                request.reject()
-                backend.openExternalLink(request.url.toString())
+            let urlStr = request.url.toString()
+            let lower = urlStr.toLowerCase()
+            // Allow internal HTML document loads (loadHtml uses data:/about:)
+            // and same-document anchor jumps (#section -> about:blank#section).
+            if (lower.startsWith("data:") || lower.startsWith("about:") || lower.startsWith("qrc:")) {
+                request.accept()
+                return
+            }
+
+            // Never navigate the embedded email viewer away to external URLs.
+            request.reject()
+
+            let isUserAction = (request.navigationType === WebEngineNavigationRequest.LinkClickedNavigation)
+                               || (request.navigationType === WebEngineNavigationRequest.FormSubmittedNavigation)
+            if (isUserAction
+                && (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("mailto:"))) {
+                backend.openExternalLink(urlStr)
+            }
+        }
+        onNewWindowRequested: function(request) {
+            // Links and HTML CTA buttons with target="_blank" (or Ctrl/middle-click)
+            // emit newWindowRequested instead of navigationRequested in QtWebEngine.
+            let urlStr = request.requestedUrl.toString()
+            let lower = urlStr.toLowerCase()
+            if (request.userInitiated
+                && (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("mailto:"))) {
+                backend.openExternalLink(urlStr)
             }
         }
 

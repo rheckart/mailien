@@ -36,6 +36,9 @@ public:
                      std::function<void(const MutationOutcome &outcome)> cb) override;
     void startPush() override;
     void stopPush() override;
+    void resetConnections() override;
+
+    void setIdleTimersForTest(int refreshMs, int responseTimeoutMs, int reconnectMs);
 
     static QStringList mapGmLabelsToMailboxIds(const QStringList &gmLabels, const QStringList &flags,
                                                const QString &extraSystemRole = {});
@@ -50,6 +53,7 @@ private:
 
     void openIdleSocket();
     void closeIdleSocket();
+    void scheduleIdleReconnect();
 
     AccountRecord m_account;
     DbStore *m_db = nullptr;
@@ -70,7 +74,16 @@ private:
     QSslSocket *m_idleSock = nullptr;
     QTimer m_idleRefreshTimer;
     QTimer m_idleReconnectTimer;
+    QTimer m_idleResponseTimer;
     int m_idleState = 0; // 0=closed, 1=greeting, 2=login, 3=select, 4=idling
+    int m_idleResponseTimeoutMs = 20000;
+    int m_idleReconnectInitialMs = 5000;
+    int m_idleReconnectBackoffMs = 5000;
+    int m_idleTagSeq = 0;
+    QByteArray m_idleActiveTag;
+    bool m_idleAwaitingDone = false;
+    bool m_idleEverConnected = false;
+    bool m_idleNeedsCatchupSync = false;
     bool m_pushEnabled = false;
     QByteArray m_idleBuf;
 };

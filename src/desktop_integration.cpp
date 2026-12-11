@@ -9,6 +9,7 @@
 #include <QGuiApplication>
 #include <QLocalSocket>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QUrl>
 #include <QUrlQuery>
@@ -254,4 +255,21 @@ bool DesktopIntegration::setDefaultMailClient(bool enabled, const QString &bindi
         return false;
     }
     return true;
+}
+
+QString DesktopIntegration::webEngineChromiumFlags(const QString &existingFlags) {
+    static const QRegularExpression wsRe(QStringLiteral("\\s+"));
+    QStringList tokens = existingFlags.split(wsRe, Qt::SkipEmptyParts);
+    bool hasCompositingOverride = false;
+    for (const QString &tok : tokens) {
+        if (tok == QLatin1String("--disable-gpu-compositing")
+            || tok == QLatin1String("--enable-gpu-compositing")
+            || tok == QLatin1String("--disable-gpu")) {
+            hasCompositingOverride = true;
+            break;
+        }
+    }
+    if (!hasCompositingOverride)
+        tokens.append(QStringLiteral("--disable-gpu-compositing"));
+    return tokens.join(QLatin1Char(' '));
 }

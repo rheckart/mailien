@@ -54,6 +54,8 @@ public:
     }
     virtual void startPush() = 0;
     virtual void stopPush() = 0;
+    virtual void setActiveMode(bool active) { Q_UNUSED(active); }
+    virtual void resetConnections() {}
 
 signals:
     void pushChangesDetected();

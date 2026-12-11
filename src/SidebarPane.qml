@@ -148,6 +148,7 @@ Rectangle {
                     hoverEnabled: true
                     enabled: !rowRoot.isSectionHeader
                     onClicked: {
+                        sidebarList.forceActiveFocus()
                         if (rowRoot.isAccountHeader)
                             backend.toggleAccountExpanded(rowRoot.accountId)
                         else if (rowRoot.scope.length > 0)

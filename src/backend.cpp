@@ -713,12 +713,15 @@ void Backend::openAttachment(const QString &attachmentId, const QString &filenam
 }
 
 void Backend::openExternalLink(const QString &url) {
-    const QUrl u(url);
+    QString trimmed = url.trimmed();
+    if (trimmed.startsWith(QLatin1String("//")))
+        trimmed.prepend(QLatin1String("https:"));
+    const QUrl u(trimmed);
     const QString scheme = u.scheme().toLower();
-    if (scheme == "http" || scheme == "https")
+    if (scheme == QLatin1String("http") || scheme == QLatin1String("https"))
         QDesktopServices::openUrl(u);
-    else if (scheme == "mailto")
-        openMailto(url);
+    else if (scheme == QLatin1String("mailto"))
+        openMailto(trimmed);
 }
 
 // Composer

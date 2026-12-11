@@ -98,7 +98,8 @@ ApplicationWindow {
     Shortcut { sequence: "PgUp"; enabled: !win.typing && backend.activeModule === 0 && backend.selectedThreadId.length > 0; onActivated: readerPane.scrollByPage(-1) }
     Shortcut {
         sequence: "Escape"
-        enabled: !help.opened && !labelPicker.opened && !backend.composeOpen && !backend.settingsOpen && !Boolean(backend.eventEditorOpen) && searchField.activeFocus
+        enabled: !help.opened && !labelPicker.opened && !backend.composeOpen && !backend.settingsOpen && !Boolean(backend.eventEditorOpen)
+                 && (searchField.activeFocus || (!win.typing && backend.activeModule === 0 && backend.searchQuery.length > 0))
         onActivated: {
             searchField.text = ""
             backend.setSearchQuery("")
@@ -169,14 +170,59 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.maximumWidth: 420
                         implicitHeight: 28
+                        clearable: true
+                        clearToolTip: qsTr("Clear search")
                         placeholderText: qsTr("Search mail (/)")
                         text: backend.searchQuery
-                        onTextChanged: backend.setSearchQuery(text)
+                        onTextChanged: {
+                            if (text !== backend.searchQuery)
+                                backend.setSearchQuery(text)
+                        }
+                        onAccepted: mainRoot.forceActiveFocus()
+                        onCleared: mainRoot.forceActiveFocus()
+                        Keys.onDownPressed: {
+                            mainRoot.forceActiveFocus()
+                            moveThreadSelection(1)
+                        }
+                        Connections {
+                            target: backend
+                            function onSelectionChanged() {
+                                if (searchField.text !== backend.searchQuery)
+                                    searchField.text = backend.searchQuery
+                            }
+                        }
                     }
 
                     Item { Layout.fillWidth: true }
 
                     AccentButton {
+                        id: syncButton
+                        objectName: "syncButton"
+                        text: backend.isSyncing ? qsTr("Syncing...") : qsTr("Sync")
+                        flat: true
+                        implicitHeight: 28
+                        Layout.minimumWidth: Math.ceil(Math.max(syncMetrics.width, syncMetrics.advanceWidth,
+                                                                syncingMetrics.width, syncingMetrics.advanceWidth))
+                                             + leftPadding + rightPadding + 2
+                        Layout.preferredWidth: Layout.minimumWidth
+                        onClicked: backend.syncNow()
+
+                        TextMetrics {
+                            id: syncMetrics
+                            font: syncButton.font
+                            text: qsTr("Sync")
+                        }
+
+                        TextMetrics {
+                            id: syncingMetrics
+                            font: syncButton.font
+                            text: qsTr("Syncing...")
+                        }
+                    }
+
+                    AccentButton {
+                        id: composeButton
+                        objectName: "composeButton"
                         text: qsTr("Compose")
                         highlighted: true
                         implicitHeight: 28
@@ -184,14 +230,11 @@ ApplicationWindow {
                     }
 
                     AccentButton {
-                        text: backend.isSyncing ? qsTr("Syncing...") : qsTr("Sync")
-                        flat: true
-                        onClicked: backend.syncNow()
-                    }
-
-                    AccentButton {
+                        id: settingsButton
+                        objectName: "settingsButton"
                         text: qsTr("Settings")
                         flat: true
+                        implicitHeight: 28
                         onClicked: backend.setSettingsOpen(true)
                     }
                 }
@@ -262,6 +305,11 @@ ApplicationWindow {
                     id: mailPanes
                     property int sidebarWidth: 225
                     property int listWidth: 350
+
+                    TapHandler {
+                        grabPermissions: PointerHandler.TakeOverForbidden
+                        onPressedChanged: if (pressed) mainRoot.forceActiveFocus()
+                    }
 
                     RowLayout {
                         anchors.fill: parent

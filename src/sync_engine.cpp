@@ -5,23 +5,166 @@
 #include "jmap_provider.h"
 #include "mime_codec.h"
 
+#include <QDBusConnection>
 #include <QDateTime>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QUuid>
+#include <algorithm>
+
+namespace {
+
+bool isOffscreenRun() {
+    return qEnvironmentVariable("QT_QPA_PLATFORM") == QLatin1String("offscreen")
+           || !qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT")
+           || QGuiApplication::platformName() == QLatin1String("offscreen");
+}
+
+} // namespace
 
 SyncEngine::SyncEngine(DbStore *db, SecretStore *secrets, QObject *parent)
     : QObject(parent), m_db(db), m_secrets(secrets) {
     m_retryTimer.setSingleShot(true);
     m_retryTimer.setInterval(15000);
     connect(&m_retryTimer, &QTimer::timeout, this, [this] { flushOutbox(); });
+
+    m_periodicSyncTimer.setInterval(5 * 60 * 1000);
+    connect(&m_periodicSyncTimer, &QTimer::timeout, this, [this] {
+        checkStuckSyncs();
+        syncAllInternal(false);
+        flushOutbox();
+    });
+    m_periodicSyncTimer.start();
+
+    m_monoClock.start();
+    m_lastHealthWallMs = QDateTime::currentMSecsSinceEpoch();
+    m_lastHealthMonoMs = m_monoClock.elapsed();
+
+    m_healthTimer.setInterval(30000);
+    connect(&m_healthTimer, &QTimer::timeout, this, &SyncEngine::checkHealth);
+    m_healthTimer.start();
+
+    m_resumeTimer.setSingleShot(true);
+    m_resumeTimer.setInterval(2500);
+    connect(&m_resumeTimer, &QTimer::timeout, this, &SyncEngine::performResumeRecovery);
+
+    if (!isOffscreenRun()) {
+        QDBusConnection::systemBus().connect(
+            QStringLiteral("org.freedesktop.login1"),
+            QStringLiteral("/org/freedesktop/login1"),
+            QStringLiteral("org.freedesktop.login1.Manager"),
+            QStringLiteral("PrepareForSleep"),
+            this, SLOT(onPrepareForSleep(bool)));
+
+        if (QNetworkInformation::loadDefaultBackend()) {
+            if (auto *netInfo = QNetworkInformation::instance()) {
+                m_lastReachability = netInfo->reachability();
+                connect(netInfo, &QNetworkInformation::reachabilityChanged, this,
+                        [this](QNetworkInformation::Reachability reachability) {
+                            const bool wasOffline = m_lastReachability != QNetworkInformation::Reachability::Online;
+                            m_lastReachability = reachability;
+                            if (reachability == QNetworkInformation::Reachability::Online && wasOffline)
+                                handleSystemResume();
+                        });
+            }
+        }
+    }
 }
 
 SyncEngine::~SyncEngine() {
+    m_periodicSyncTimer.stop();
+    m_healthTimer.stop();
+    m_resumeTimer.stop();
     for (auto *p : m_providers)
         p->stopPush();
+}
+
+void SyncEngine::setResilienceTimersForTest(int periodicSyncMs, int syncTimeoutMs, int healthCheckMs,
+                                            int resumeDebounceMs, int windowSyncThresholdMs) {
+    m_syncTimeoutMs = std::max(10, syncTimeoutMs);
+    m_windowSyncThresholdMs = std::max(0, windowSyncThresholdMs);
+    if (periodicSyncMs > 0)
+        m_periodicSyncTimer.start(periodicSyncMs);
+    else
+        m_periodicSyncTimer.stop();
+    if (healthCheckMs > 0)
+        m_healthTimer.start(healthCheckMs);
+    else
+        m_healthTimer.stop();
+    m_resumeTimer.setInterval(std::max(10, resumeDebounceMs));
+}
+
+void SyncEngine::onPrepareForSleep(bool goingToSleep) {
+    if (!goingToSleep)
+        handleSystemResume();
+}
+
+void SyncEngine::handleSystemResume() {
+    if (m_providers.isEmpty())
+        return;
+    m_resumeTimer.start();
+}
+
+void SyncEngine::checkHealth() {
+    const qint64 nowWall = QDateTime::currentMSecsSinceEpoch();
+    const qint64 nowMono = m_monoClock.elapsed();
+    const qint64 wallDelta = nowWall - m_lastHealthWallMs;
+    const qint64 monoDelta = nowMono - m_lastHealthMonoMs;
+    m_lastHealthWallMs = nowWall;
+    m_lastHealthMonoMs = nowMono;
+
+    if (wallDelta - monoDelta > 60000 || wallDelta > m_healthTimer.interval() + 90000) {
+        handleSystemResume();
+        return;
+    }
+    checkStuckSyncs();
+}
+
+void SyncEngine::checkStuckSyncs() {
+    if (m_syncingAccounts.isEmpty())
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QStringList stuckIds;
+    for (const QString &accId : std::as_const(m_syncingAccounts)) {
+        const qint64 started = m_syncStartedAtMs.value(accId, 0);
+        if (started > 0 && now - started >= m_syncTimeoutMs)
+            stuckIds << accId;
+    }
+    if (stuckIds.isEmpty())
+        return;
+    for (const QString &accId : stuckIds) {
+        m_syncingAccounts.remove(accId);
+        m_syncStartedAtMs.remove(accId);
+        ++m_syncGeneration[accId];
+        if (auto *p = m_providers.value(accId))
+            p->resetConnections();
+    }
+    emit syncStateChanged();
+    for (const QString &accId : stuckIds)
+        syncAccount(accId);
+}
+
+void SyncEngine::performResumeRecovery() {
+    if (m_providers.isEmpty())
+        return;
+    const bool hadStuck = !m_syncingAccounts.isEmpty();
+    for (const QString &accId : m_syncingAccounts.values()) {
+        ++m_syncGeneration[accId];
+        m_syncStartedAtMs.remove(accId);
+    }
+    m_syncingAccounts.clear();
+    if (hadStuck)
+        emit syncStateChanged();
+
+    for (auto *p : m_providers) {
+        p->resetConnections();
+        p->setActiveMode(m_windowActive);
+    }
+    syncAllInternal(false);
+    flushOutbox();
 }
 
 MailProvider *SyncEngine::createProvider(const AccountRecord &acc) {
@@ -53,6 +196,8 @@ void SyncEngine::reloadAccounts() {
         if (acc.id.startsWith("demo_"))
             continue;
         validIds.insert(acc.id);
+        if (acc.status != "needs_reauth")
+            m_authFailedAccounts.remove(acc.id);
         if (!m_providers.contains(acc.id)) {
             if (auto *p = createProvider(acc)) {
                 connect(p, &MailProvider::pushChangesDetected, this, [this, id = acc.id] { syncAccount(id); });
@@ -63,8 +208,8 @@ void SyncEngine::reloadAccounts() {
                             });
                 }
                 m_providers.insert(acc.id, p);
-                if (m_windowActive)
-                    p->startPush();
+                p->setActiveMode(m_windowActive);
+                p->startPush();
             }
         }
     }
@@ -73,32 +218,61 @@ void SyncEngine::reloadAccounts() {
             auto *p = m_providers.take(existingId);
             p->stopPush();
             p->deleteLater();
+            m_syncingAccounts.remove(existingId);
+            m_syncStartedAtMs.remove(existingId);
+            m_authFailedAccounts.remove(existingId);
+            ++m_syncGeneration[existingId];
         }
     }
 }
 
 void SyncEngine::setWindowActive(bool active) {
+    const bool becameActive = active && !m_windowActive;
     m_windowActive = active;
-    for (auto *p : m_providers) {
-        if (active)
-            p->startPush();
-        else if (p->providerType() == "gmail_oauth")
-            p->stopPush();
+    for (auto *p : m_providers)
+        p->setActiveMode(active);
+    if (becameActive && !m_providers.isEmpty()) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (m_lastSyncAllMs == 0 || now - m_lastSyncAllMs >= m_windowSyncThresholdMs)
+            syncAllInternal(false);
     }
 }
 
 void SyncEngine::syncAll() {
     reloadAccounts();
-    for (const QString &id : m_providers.keys())
+    m_authFailedAccounts.clear();
+    syncAllInternal(true);
+}
+
+void SyncEngine::syncAllInternal(bool includeAuthFailed) {
+    if (m_providers.isEmpty())
+        return;
+    m_lastSyncAllMs = QDateTime::currentMSecsSinceEpoch();
+    for (const QString &id : m_providers.keys()) {
+        if (!includeAuthFailed && m_authFailedAccounts.contains(id))
+            continue;
         syncAccount(id);
+    }
 }
 
 void SyncEngine::syncAccount(const QString &accountId) {
     auto *p = m_providers.value(accountId);
-    if (!p || m_syncingAccounts.contains(accountId))
+    if (!p)
         return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (m_syncingAccounts.contains(accountId)) {
+        const qint64 started = m_syncStartedAtMs.value(accountId, 0);
+        if (started == 0 || now - started < m_syncTimeoutMs)
+            return;
+        m_syncingAccounts.remove(accountId);
+        m_syncStartedAtMs.remove(accountId);
+        ++m_syncGeneration[accountId];
+        p->resetConnections();
+    }
 
+    const quint64 gen = ++m_syncGeneration[accountId];
     m_syncingAccounts.insert(accountId);
+    m_syncStartedAtMs.insert(accountId, now);
     if (m_db)
         m_db->updateAccountStatus(accountId, "syncing");
     emit syncStateChanged();
@@ -108,8 +282,17 @@ void SyncEngine::syncAccount(const QString &accountId) {
                                     || !m_db->syncCursor(accountId, "gmail_history_id").isEmpty()
                                     || !m_db->syncCursor(accountId, "imap_last_uid").isEmpty());
 
-    auto finish = [this, accountId, hadCursor](const SyncSummary &sum) {
+    auto finish = [this, accountId, hadCursor, gen](const SyncSummary &sum) {
+        if (m_syncGeneration.value(accountId) != gen)
+            return;
         m_syncingAccounts.remove(accountId);
+        m_syncStartedAtMs.remove(accountId);
+        if (sum.ok) {
+            m_authFailedAccounts.remove(accountId);
+            m_lastSyncAllMs = QDateTime::currentMSecsSinceEpoch();
+        } else if (sum.authError) {
+            m_authFailedAccounts.insert(accountId);
+        }
         if (m_db) {
             if (sum.ok) {
                 m_db->updateAccountStatus(accountId, "ok", {}, QDateTime::currentMSecsSinceEpoch());

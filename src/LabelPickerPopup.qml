@@ -48,6 +48,7 @@ Popup {
             id: filterField
             objectName: "labelFilterField"
             Layout.fillWidth: true
+            clearable: true
             placeholderText: qsTr("Filter labels...")
             onTextChanged: backend.setLabelPickerFilter(text)
         }

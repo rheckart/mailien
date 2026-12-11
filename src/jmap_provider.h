@@ -36,6 +36,9 @@ public:
                      std::function<void(const MutationOutcome &outcome)> cb) override;
     void startPush() override;
     void stopPush() override;
+    void resetConnections() override;
+
+    void setSseTimersForTest(int watchdogMs, int initialBackoffMs);
 
 signals:
     void sessionUsernameDiscovered(const QString &accountId, const QString &username);
@@ -86,6 +89,12 @@ private:
     QNetworkReply *m_sseReply = nullptr;
     QByteArray m_sseBuffer;
     QTimer m_pushReconnectTimer;
+    QTimer m_sseWatchdogTimer;
+    int m_sseWatchdogTimeoutMs = 150000;
+    int m_pushBackoffInitialMs = 2000;
     int m_pushBackoffMs = 2000;
     bool m_pushEnabled = false;
+    bool m_sseOpening = false;
+    bool m_sseEverConnected = false;
+    bool m_sseNeedsCatchupSync = false;
 };

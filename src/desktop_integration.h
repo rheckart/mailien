@@ -35,6 +35,9 @@ public:
     static bool setDefaultMailClient(bool enabled, const QString &bindingsPath = {},
                                      bool runXdgMime = true, QString *errorOut = nullptr);
 
+    // QtWebEngine Chromium flags with software compositing default (preserves user overrides)
+    static QString webEngineChromiumFlags(const QString &existingFlags);
+
 signals:
     void launchRequested(const QString &argument);
 

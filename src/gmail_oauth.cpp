@@ -253,7 +253,7 @@ void GmailOAuth::refreshAccessToken(const QString &clientId, const QString &clie
     req.setTransferTimeout(15000);
 
     QNetworkReply *reply = m_nam.post(req, body.toString(QUrl::FullyEncoded).toUtf8());
-    connect(reply, &QNetworkReply::finished, this, [reply, cb = std::move(cb)]() mutable {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, cb = std::move(cb)]() mutable {
         reply->deleteLater();
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray raw = reply->readAll();
@@ -265,6 +265,7 @@ void GmailOAuth::refreshAccessToken(const QString &clientId, const QString &clie
             return;
         }
         if (reply->error() != QNetworkReply::NoError) {
+            m_nam.clearConnectionCache();
             cb({false, false, {}, {}, {}, {}, 0, reply->errorString()});
             return;
         }

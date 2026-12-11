@@ -77,6 +77,25 @@ JmapProvider::JmapProvider(const AccountRecord &account, DbStore *db, SecretStor
         if (m_pushEnabled)
             openEventSource();
     });
+    m_sseWatchdogTimer.setSingleShot(true);
+    connect(&m_sseWatchdogTimer, &QTimer::timeout, this, [this] {
+        if (!m_sseReply)
+            return;
+        m_sseReply->disconnect(this);
+        m_sseReply->abort();
+        m_sseReply->deleteLater();
+        m_sseReply = nullptr;
+        m_nam.clearConnectionCache();
+        m_sseNeedsCatchupSync = true;
+        m_pushBackoffMs = m_pushBackoffInitialMs;
+        schedulePushReconnect();
+    });
+}
+
+void JmapProvider::setSseTimersForTest(int watchdogMs, int initialBackoffMs) {
+    m_sseWatchdogTimeoutMs = std::max(10, watchdogMs);
+    m_pushBackoffInitialMs = std::max(10, initialBackoffMs);
+    m_pushBackoffMs = m_pushBackoffInitialMs;
 }
 
 JmapProvider::~JmapProvider() {
@@ -223,6 +242,7 @@ void JmapProvider::fetchSessionUrl(const QUrl &url, int redirectsLeft,
             return;
         }
         if (reply->error() != QNetworkReply::NoError) {
+            m_nam.clearConnectionCache();
             cb(false, reply->errorString(), false);
             return;
         }
@@ -317,6 +337,8 @@ void JmapProvider::callJmap(
             if (reply->error() != QNetworkReply::NoError) {
                 const bool netErr = reply->error() != QNetworkReply::ContentAccessDenied
                                     && reply->error() != QNetworkReply::AuthenticationRequiredError;
+                if (netErr)
+                    m_nam.clearConnectionCache();
                 cb(false, {}, reply->errorString(), false, netErr);
                 return;
             }
@@ -1788,12 +1810,32 @@ void JmapProvider::startPush() {
 
 void JmapProvider::stopPush() {
     m_pushEnabled = false;
+    m_sseOpening = false;
     m_pushReconnectTimer.stop();
+    m_sseWatchdogTimer.stop();
     if (m_sseReply) {
         m_sseReply->disconnect(this);
         m_sseReply->abort();
         m_sseReply->deleteLater();
         m_sseReply = nullptr;
+    }
+}
+
+void JmapProvider::resetConnections() {
+    m_nam.clearConnectionCache();
+    m_pushBackoffMs = m_pushBackoffInitialMs;
+    m_pushReconnectTimer.stop();
+    m_sseWatchdogTimer.stop();
+    m_sseOpening = false;
+    if (m_sseReply) {
+        m_sseReply->disconnect(this);
+        m_sseReply->abort();
+        m_sseReply->deleteLater();
+        m_sseReply = nullptr;
+    }
+    if (m_pushEnabled) {
+        m_sseNeedsCatchupSync = true;
+        openEventSource();
     }
 }
 
@@ -1805,10 +1847,20 @@ void JmapProvider::schedulePushReconnect() {
 }
 
 void JmapProvider::openEventSource() {
-    if (!m_pushEnabled || m_sseReply)
+    if (!m_pushEnabled || m_sseReply || m_sseOpening)
         return;
-    ensureSession([this](bool ok, const QString &, bool) {
-        if (!ok || !m_pushEnabled || m_session.eventSourceUrl.isEmpty())
+    m_sseOpening = true;
+    ensureSession([this](bool ok, const QString &, bool authError) {
+        m_sseOpening = false;
+        if (!m_pushEnabled)
+            return;
+        if (!ok) {
+            m_sseNeedsCatchupSync = true;
+            if (!authError)
+                schedulePushReconnect();
+            return;
+        }
+        if (m_session.eventSourceUrl.isEmpty() || m_sseReply)
             return;
 
         QString sseUrl = m_session.eventSourceUrl;
@@ -1823,10 +1875,31 @@ void JmapProvider::openEventSource() {
 
         m_sseBuffer.clear();
         m_sseReply = m_nam.get(req);
-        connect(m_sseReply, &QNetworkReply::readyRead, this, [this] {
+        m_sseWatchdogTimer.start(m_sseWatchdogTimeoutMs);
+
+        auto markAlive = [this]() {
             if (!m_sseReply)
                 return;
-            m_pushBackoffMs = 2000;
+            m_sseWatchdogTimer.start(m_sseWatchdogTimeoutMs);
+            m_pushBackoffMs = m_pushBackoffInitialMs;
+            m_sseEverConnected = true;
+            if (m_sseNeedsCatchupSync) {
+                m_sseNeedsCatchupSync = false;
+                emit pushChangesDetected();
+            }
+        };
+
+        connect(m_sseReply, &QNetworkReply::metaDataChanged, this, [this, markAlive] {
+            if (!m_sseReply)
+                return;
+            const int status = m_sseReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (status >= 200 && status < 300)
+                markAlive();
+        });
+        connect(m_sseReply, &QNetworkReply::readyRead, this, [this, markAlive] {
+            if (!m_sseReply)
+                return;
+            markAlive();
             m_sseBuffer += m_sseReply->readAll();
             while (true) {
                 int idx = m_sseBuffer.indexOf("\n\n");
@@ -1860,11 +1933,23 @@ void JmapProvider::openEventSource() {
             }
         });
         connect(m_sseReply, &QNetworkReply::finished, this, [this] {
+            m_sseWatchdogTimer.stop();
+            bool authErr = false;
             if (m_sseReply) {
+                const int status = m_sseReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                if (status == 401 || status == 403) {
+                    m_session.valid = false;
+                    authErr = true;
+                }
+                if (m_sseReply->error() != QNetworkReply::NoError)
+                    m_nam.clearConnectionCache();
                 m_sseReply->deleteLater();
                 m_sseReply = nullptr;
             }
-            schedulePushReconnect();
+            if (m_sseEverConnected)
+                m_sseNeedsCatchupSync = true;
+            if (!authErr)
+                schedulePushReconnect();
         });
     });
 }

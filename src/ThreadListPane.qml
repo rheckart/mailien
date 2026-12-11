@@ -59,7 +59,10 @@ Rectangle {
                             }
                             MouseArea {
                                 anchors.fill: parent
-                                onClicked: backend.setFilter(seg.modelData.id)
+                                onClicked: {
+                                    root.forceActiveFocus()
+                                    backend.setFilter(seg.modelData.id)
+                                }
                             }
                         }
                     }
@@ -302,8 +305,14 @@ Rectangle {
                         id: rowMouse
                         anchors.fill: parent
                         hoverEnabled: true
-                        onClicked: backend.selectThread(row.threadId)
+                        onClicked: {
+                            threadList.currentIndex = row.index
+                            threadList.forceActiveFocus()
+                            backend.selectThread(row.threadId)
+                        }
                         onDoubleClicked: {
+                            threadList.currentIndex = row.index
+                            threadList.forceActiveFocus()
                             if (row.hasDraft)
                                 backend.openDraftForThread(row.threadId)
                         }
@@ -339,6 +348,17 @@ Rectangle {
                     onClicked: {
                         backend.setSettingsTab(0)
                         backend.setSettingsOpen(true)
+                    }
+                }
+
+                AccentButton {
+                    objectName: "emptyStateClearSearchButton"
+                    visible: backend.hasAccounts && backend.searchQuery.length > 0
+                    Layout.alignment: Qt.AlignHCenter
+                    text: qsTr("Clear search")
+                    onClicked: {
+                        root.forceActiveFocus()
+                        backend.setSearchQuery("")
                     }
                 }
             }

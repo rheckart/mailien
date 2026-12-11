@@ -36,6 +36,7 @@ public:
                        bool openBrowser = true);
 
     void cancelAuthFlow();
+    void resetConnections() { m_nam.clearConnectionCache(); }
 
     void refreshAccessToken(const QString &clientId, const QString &clientSecret,
                             const QString &refreshToken,

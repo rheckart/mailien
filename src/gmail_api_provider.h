@@ -38,6 +38,10 @@ public:
                      std::function<void(const MutationOutcome &outcome)> cb) override;
     void startPush() override;
     void stopPush() override;
+    void setActiveMode(bool active) override;
+    void resetConnections() override;
+
+    void setPollIntervalsForTest(int activeMs, int backgroundMs);
 
     static QString mapSystemLabelRole(const QString &gmailLabelId);
 
@@ -77,4 +81,8 @@ private:
     bool m_refreshingToken = false;
     QList<TokenCallback> m_pendingTokenCbs;
     QTimer m_syncTimer;
+    int m_activePollMs = 90000;
+    int m_backgroundPollMs = 180000;
+    bool m_activeMode = true;
+    bool m_pushEnabled = false;
 };

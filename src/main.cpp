@@ -35,17 +35,27 @@ int main(int argc, char *argv[]) {
     const bool offscreen = qEnvironmentVariable("QT_QPA_PLATFORM") == "offscreen"
                            || !qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT");
     if (!offscreen) {
-        // Mailien is a fully opaque desktop window. Request zero alpha buffer
-        // bits and, on Hyprland (which never uses Qt CSD), avoid QtWayland's
-        // automatic ARGB8888 CSD surface promotion so WebEngine/Chromium GPU
-        // textures can never punch transparent holes through to the wallpaper.
+        // Mailien is a fully opaque desktop window. Request an explicit 8-8-8-0
+        // RGB format (avoiding both ARGB8888 alpha punch-through and RGB565
+        // fallback) and, on Hyprland (which never uses Qt CSD), avoid QtWayland's
+        // automatic ARGB8888 CSD surface promotion.
         QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
+        fmt.setRedBufferSize(8);
+        fmt.setGreenBufferSize(8);
+        fmt.setBlueBufferSize(8);
         fmt.setAlphaBufferSize(0);
         QSurfaceFormat::setDefaultFormat(fmt);
         if (!qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE")
             && !qEnvironmentVariableIsSet("QT_WAYLAND_DISABLE_WINDOWDECORATION")) {
             qputenv("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1");
         }
+        // Use Chromium's software compositor for static HTML emails so Wayland
+        // workspace-switch suspend/unexpose and tray hide/show cycles cannot
+        // invalidate imported DMABuf/EGLImage textures and turn the email body
+        // black. Qt Quick's UI and scrolling remain GPU-accelerated.
+        const QString mergedFlags = DesktopIntegration::webEngineChromiumFlags(
+            qEnvironmentVariable("QTWEBENGINE_CHROMIUM_FLAGS"));
+        qputenv("QTWEBENGINE_CHROMIUM_FLAGS", mergedFlags.toUtf8());
         QtWebEngineQuick::initialize();
     }
 

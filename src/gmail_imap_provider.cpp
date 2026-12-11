@@ -41,21 +41,30 @@ GmailImapProvider::GmailImapProvider(const AccountRecord &account, DbStore *db, 
 
     m_idleRefreshTimer.setInterval(14 * 60 * 1000);
     connect(&m_idleRefreshTimer, &QTimer::timeout, this, [this] {
-        if (m_idleSock && m_idleState == 4) {
+        if (m_idleSock && m_idleState == 4 && !m_idleAwaitingDone) {
+            m_idleAwaitingDone = true;
             m_idleSock->write("DONE\r\n");
-            QTimer::singleShot(300, this, [this] {
-                if (m_idleSock && m_pushEnabled) {
-                    m_idleSock->write("I4 IDLE\r\n");
-                }
-            });
+            m_idleResponseTimer.start(m_idleResponseTimeoutMs);
         }
     });
+    m_idleResponseTimer.setSingleShot(true);
+    connect(&m_idleResponseTimer, &QTimer::timeout, this, [this] {
+        if (m_pushEnabled && m_idleSock)
+            scheduleIdleReconnect();
+    });
     m_idleReconnectTimer.setSingleShot(true);
-    m_idleReconnectTimer.setInterval(5000);
+    m_idleReconnectTimer.setInterval(m_idleReconnectInitialMs);
     connect(&m_idleReconnectTimer, &QTimer::timeout, this, [this] {
         if (m_pushEnabled)
             openIdleSocket();
     });
+}
+
+void GmailImapProvider::setIdleTimersForTest(int refreshMs, int responseTimeoutMs, int reconnectMs) {
+    m_idleRefreshTimer.setInterval(std::max(10, refreshMs));
+    m_idleResponseTimeoutMs = std::max(10, responseTimeoutMs);
+    m_idleReconnectInitialMs = std::max(10, reconnectMs);
+    m_idleReconnectBackoffMs = m_idleReconnectInitialMs;
 }
 
 GmailImapProvider::~GmailImapProvider() {
@@ -777,11 +786,26 @@ void GmailImapProvider::startPush() {
 void GmailImapProvider::stopPush() {
     m_pushEnabled = false;
     m_idleRefreshTimer.stop();
+    m_idleResponseTimer.stop();
     m_idleReconnectTimer.stop();
     closeIdleSocket();
 }
 
+void GmailImapProvider::resetConnections() {
+    m_idleReconnectBackoffMs = m_idleReconnectInitialMs;
+    m_idleRefreshTimer.stop();
+    m_idleResponseTimer.stop();
+    m_idleReconnectTimer.stop();
+    closeIdleSocket();
+    if (m_pushEnabled) {
+        m_idleNeedsCatchupSync = true;
+        openIdleSocket();
+    }
+}
+
 void GmailImapProvider::closeIdleSocket() {
+    m_idleRefreshTimer.stop();
+    m_idleResponseTimer.stop();
     if (m_idleSock) {
         m_idleSock->disconnect(this);
         if (m_idleSock->state() == QAbstractSocket::ConnectedState)
@@ -791,7 +815,19 @@ void GmailImapProvider::closeIdleSocket() {
         m_idleSock = nullptr;
     }
     m_idleState = 0;
+    m_idleAwaitingDone = false;
+    m_idleActiveTag.clear();
     m_idleBuf.clear();
+}
+
+void GmailImapProvider::scheduleIdleReconnect() {
+    closeIdleSocket();
+    if (!m_pushEnabled)
+        return;
+    if (m_idleEverConnected)
+        m_idleNeedsCatchupSync = true;
+    m_idleReconnectTimer.start(m_idleReconnectBackoffMs);
+    m_idleReconnectBackoffMs = std::min(m_idleReconnectBackoffMs * 2, 60000);
 }
 
 void GmailImapProvider::openIdleSocket() {
@@ -803,38 +839,81 @@ void GmailImapProvider::openIdleSocket() {
 
     m_idleSock = new QSslSocket(this);
     m_idleState = 1;
+    m_idleAwaitingDone = false;
+    m_idleTagSeq = 2;
+    m_idleActiveTag.clear();
+    m_idleResponseTimer.start(m_idleResponseTimeoutMs);
+
     connect(m_idleSock, &QSslSocket::readyRead, this, [this, pw] {
         if (!m_idleSock)
             return;
         m_idleBuf += m_idleSock->readAll();
-        while (true) {
+        while (m_idleSock) {
             const int nl = m_idleBuf.indexOf('\n');
             if (nl < 0)
                 break;
             const QByteArray line = m_idleBuf.left(nl + 1).trimmed();
             m_idleBuf.remove(0, nl + 1);
+            if (line.startsWith("* BYE")) {
+                scheduleIdleReconnect();
+                return;
+            }
             if (m_idleState == 1 && line.startsWith("* OK")) {
                 m_idleState = 2;
                 const QString cmd = QString("I1 LOGIN %1 %2\r\n")
                                         .arg(ImapClient::quoteImapString(m_account.email),
                                              ImapClient::quoteImapString(pw));
                 m_idleSock->write(cmd.toUtf8());
+                m_idleResponseTimer.start(m_idleResponseTimeoutMs);
             } else if (m_idleState == 2 && line.startsWith("I1 OK")) {
                 m_idleState = 3;
                 m_idleSock->write("I2 SELECT INBOX\r\n");
+                m_idleResponseTimer.start(m_idleResponseTimeoutMs);
+            } else if (m_idleState == 2 && (line.startsWith("I1 NO") || line.startsWith("I1 BAD"))) {
+                scheduleIdleReconnect();
+                return;
             } else if (m_idleState == 3 && line.startsWith("I2 OK")) {
                 m_idleState = 4;
-                m_idleSock->write("I3 IDLE\r\n");
+                m_idleReconnectBackoffMs = m_idleReconnectInitialMs;
+                m_idleEverConnected = true;
+                m_idleActiveTag = "I" + QByteArray::number(++m_idleTagSeq);
+                m_idleSock->write(m_idleActiveTag + " IDLE\r\n");
+                m_idleResponseTimer.start(m_idleResponseTimeoutMs);
                 m_idleRefreshTimer.start();
-            } else if (m_idleState == 4 && (line.contains(" EXISTS") || line.contains(" EXPUNGE"))) {
-                emit pushChangesDetected();
+                if (m_idleNeedsCatchupSync) {
+                    m_idleNeedsCatchupSync = false;
+                    emit pushChangesDetected();
+                }
+            } else if (m_idleState == 3 && (line.startsWith("I2 NO") || line.startsWith("I2 BAD"))) {
+                scheduleIdleReconnect();
+                return;
+            } else if (m_idleState == 4) {
+                if (line.startsWith('+')) {
+                    m_idleResponseTimer.stop();
+                } else if (m_idleAwaitingDone && !m_idleActiveTag.isEmpty() && line.startsWith(m_idleActiveTag + " OK")) {
+                    m_idleAwaitingDone = false;
+                    m_idleResponseTimer.stop();
+                    m_idleActiveTag = "I" + QByteArray::number(++m_idleTagSeq);
+                    m_idleSock->write(m_idleActiveTag + " IDLE\r\n");
+                    m_idleResponseTimer.start(m_idleResponseTimeoutMs);
+                } else if (!m_idleActiveTag.isEmpty()
+                           && (line.startsWith(m_idleActiveTag + " NO") || line.startsWith(m_idleActiveTag + " BAD"))) {
+                    scheduleIdleReconnect();
+                    return;
+                } else if (line.contains(" EXISTS") || line.contains(" EXPUNGE")) {
+                    emit pushChangesDetected();
+                }
             }
         }
     });
     connect(m_idleSock, &QSslSocket::disconnected, this, [this] {
-        closeIdleSocket();
-        if (m_pushEnabled)
-            m_idleReconnectTimer.start();
+        scheduleIdleReconnect();
+    });
+    connect(m_idleSock, &QAbstractSocket::errorOccurred, this, [this](QAbstractSocket::SocketError) {
+        scheduleIdleReconnect();
+    });
+    connect(m_idleSock, &QSslSocket::sslErrors, this, [this](const QList<QSslError> &) {
+        scheduleIdleReconnect();
     });
 
     if (m_imapTls)

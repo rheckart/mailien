@@ -259,8 +259,21 @@ void GmailApiProvider::apiRequestAttempt(const QString &method, const QString &p
                 cb(false, status, obj, msg, false, true);
                 return;
             }
-            if (status == 401 || status == 403) {
+            if (status == 401) {
                 m_accessToken.clear();
+                m_tokenExpiresAtMs = 0;
+                const bool hasRefresh = m_secrets && !m_secrets->loadSecret(m_account.id, "gmail_refresh_token").trimmed().isEmpty();
+                if (attempt == 0 && hasRefresh) {
+                    apiRequestAttempt(method, path, body, attempt + 1, std::move(cb));
+                    return;
+                }
+                const QString msg = apiMsg.isEmpty() ? tr("Gmail authorization rejected (HTTP %1).").arg(status) : apiMsg;
+                cb(false, status, obj, msg, true, false);
+                return;
+            }
+            if (status == 403) {
+                m_accessToken.clear();
+                m_tokenExpiresAtMs = 0;
                 const QString msg = apiMsg.isEmpty() ? tr("Gmail authorization rejected (HTTP %1).").arg(status) : apiMsg;
                 cb(false, status, obj, msg, true, false);
                 return;
@@ -271,6 +284,7 @@ void GmailApiProvider::apiRequestAttempt(const QString &method, const QString &p
                 return;
             }
             if (reply->error() != QNetworkReply::NoError) {
+                m_nam.clearConnectionCache();
                 cb(false, status, obj, reply->errorString(), false, true);
                 return;
             }
@@ -625,94 +639,118 @@ void GmailApiProvider::syncChanges(std::function<void(const SyncSummary &summary
         if (okL)
             processLabelsJson(lblJson.value("labels").toArray());
 
-        apiRequest("GET", QString("/history?startHistoryId=%1").arg(cursor), {},
-                   [this, cb = std::move(cb)](bool ok, int status, const QJsonObject &hist,
-                                              const QString &err, bool authErr, bool) mutable {
-                       if (status == 404) {
-                           syncInitial(std::move(cb));
-                           return;
-                       }
-                       if (!ok) {
-                           cb({false, authErr, 0, {}, {}, err});
-                           return;
-                       }
-                       const QString newHistoryId = hist.value("historyId").toString();
-                       QSet<QString> fetchMsgIds;
-                       QSet<QString> addedMsgIds;
-                       QStringList deletedMsgIds;
+        struct HistoryAccum {
+            QString latestHistoryId;
+            QSet<QString> fetchMsgIds;
+            QSet<QString> addedMsgIds;
+            QStringList deletedMsgIds;
+            int pagesFetched = 0;
+        };
+        auto acc = std::make_shared<HistoryAccum>();
+        auto fetchPage = std::make_shared<std::function<void(const QString &)>>();
+        auto sharedCb = std::make_shared<std::function<void(const SyncSummary &)>>(std::move(cb));
 
-                       for (const auto &hv : hist.value("history").toArray()) {
-                           const auto h = hv.toObject();
-                           for (const auto &av : h.value("messagesAdded").toArray()) {
-                               const QString id = av.toObject().value("message").toObject().value("id").toString();
-                               if (!id.isEmpty()) {
-                                   fetchMsgIds.insert(id);
-                                   addedMsgIds.insert(id);
-                               }
-                           }
-                           for (const auto &lv : h.value("labelsAdded").toArray()) {
-                               const QString id = lv.toObject().value("message").toObject().value("id").toString();
-                               if (!id.isEmpty())
-                                   fetchMsgIds.insert(id);
-                           }
-                           for (const auto &lv : h.value("labelsRemoved").toArray()) {
-                               const QString id = lv.toObject().value("message").toObject().value("id").toString();
-                               if (!id.isEmpty())
-                                   fetchMsgIds.insert(id);
-                           }
-                           for (const auto &dv : h.value("messagesDeleted").toArray()) {
-                               const QString id = dv.toObject().value("message").toObject().value("id").toString();
-                               if (!id.isEmpty())
-                                   deletedMsgIds << id;
-                           }
-                       }
+        *fetchPage = [this, cursor, acc, fetchPage, sharedCb](const QString &pageToken) mutable {
+            QString path = QString("/history?startHistoryId=%1").arg(cursor);
+            if (!pageToken.isEmpty())
+                path += QString("&pageToken=%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(pageToken)));
 
-                       if (m_db && !deletedMsgIds.isEmpty())
-                           m_db->deleteMessagesByRemoteIds(m_account.id, deletedMsgIds);
-
-                       if (fetchMsgIds.isEmpty()) {
-                           refreshInboxLabelCount([this, newHistoryId, cb = std::move(cb)]() mutable {
-                               if (m_db) {
-                                   if (!newHistoryId.isEmpty())
-                                       m_db->setSyncCursor(m_account.id, "gmail_history_id", newHistoryId);
-                                   m_db->updateAccountStatus(m_account.id, "ok", {}, QDateTime::currentMSecsSinceEpoch());
-                               }
-                               cb({true, false, 0, {}, {}, {}});
-                           });
-                           return;
-                       }
-
-                       const QStringList msgIdList(fetchMsgIds.begin(), fetchMsgIds.end());
-                       fetchMessagesPaced(msgIdList, [this, addedMsgIds, newHistoryId, cb = std::move(cb)](
-                                                         bool okBatch, const QList<MessageRecord> &msgs,
-                                                         const QString &batchErr, bool batchAuthErr) mutable {
-                           int newInbox = 0;
-                           QString latestSender;
-                           QString latestSubj;
-                           for (const auto &m : msgs) {
-                               if (addedMsgIds.contains(m.remoteId) && !m.isRead
-                                   && m.remoteMailboxIds.contains("INBOX")) {
-                                   ++newInbox;
-                                   latestSender = m.fromName.isEmpty() ? m.fromEmail : m.fromName;
-                                   latestSubj = m.subject;
-                               }
-                           }
-                           if (!msgs.isEmpty() && m_db)
-                               m_db->upsertMessagesBatch(m_account.id, msgs, true);
-                           if (!okBatch) {
-                               cb({false, batchAuthErr, 0, {}, {}, batchErr});
+            apiRequest("GET", path, {},
+                       [this, acc, fetchPage, sharedCb](bool ok, int status, const QJsonObject &hist,
+                                                        const QString &err, bool authErr, bool) mutable {
+                           if (status == 404) {
+                               syncInitial(std::move(*sharedCb));
                                return;
                            }
-                           refreshInboxLabelCount([this, newHistoryId, newInbox, latestSender, latestSubj, cb = std::move(cb)]() mutable {
-                               if (m_db) {
-                                   if (!newHistoryId.isEmpty())
-                                       m_db->setSyncCursor(m_account.id, "gmail_history_id", newHistoryId);
-                                   m_db->updateAccountStatus(m_account.id, "ok", {}, QDateTime::currentMSecsSinceEpoch());
+                           if (!ok) {
+                               (*sharedCb)({false, authErr, 0, {}, {}, err});
+                               return;
+                           }
+                           const QString pageHistoryId = hist.value("historyId").toString();
+                           if (!pageHistoryId.isEmpty())
+                               acc->latestHistoryId = pageHistoryId;
+
+                           for (const auto &hv : hist.value("history").toArray()) {
+                               const auto h = hv.toObject();
+                               for (const auto &av : h.value("messagesAdded").toArray()) {
+                                   const QString id = av.toObject().value("message").toObject().value("id").toString();
+                                   if (!id.isEmpty()) {
+                                       acc->fetchMsgIds.insert(id);
+                                       acc->addedMsgIds.insert(id);
+                                   }
                                }
-                               cb({true, false, newInbox, latestSender, latestSubj, {}});
+                               for (const auto &lv : h.value("labelsAdded").toArray()) {
+                                   const QString id = lv.toObject().value("message").toObject().value("id").toString();
+                                   if (!id.isEmpty())
+                                       acc->fetchMsgIds.insert(id);
+                               }
+                               for (const auto &lv : h.value("labelsRemoved").toArray()) {
+                                   const QString id = lv.toObject().value("message").toObject().value("id").toString();
+                                   if (!id.isEmpty())
+                                       acc->fetchMsgIds.insert(id);
+                               }
+                               for (const auto &dv : h.value("messagesDeleted").toArray()) {
+                                   const QString id = dv.toObject().value("message").toObject().value("id").toString();
+                                   if (!id.isEmpty())
+                                       acc->deletedMsgIds << id;
+                               }
+                           }
+
+                           const QString nextToken = hist.value("nextPageToken").toString();
+                           if (!nextToken.isEmpty() && ++acc->pagesFetched < 10) {
+                               (*fetchPage)(nextToken);
+                               return;
+                           }
+
+                           if (m_db && !acc->deletedMsgIds.isEmpty())
+                               m_db->deleteMessagesByRemoteIds(m_account.id, acc->deletedMsgIds);
+
+                           if (acc->fetchMsgIds.isEmpty()) {
+                               refreshInboxLabelCount([this, newHistoryId = acc->latestHistoryId, sharedCb]() mutable {
+                                   if (m_db) {
+                                       if (!newHistoryId.isEmpty())
+                                           m_db->setSyncCursor(m_account.id, "gmail_history_id", newHistoryId);
+                                       m_db->updateAccountStatus(m_account.id, "ok", {}, QDateTime::currentMSecsSinceEpoch());
+                                   }
+                                   (*sharedCb)({true, false, 0, {}, {}, {}});
+                               });
+                               return;
+                           }
+
+                           const QStringList msgIdList(acc->fetchMsgIds.begin(), acc->fetchMsgIds.end());
+                           fetchMessagesPaced(msgIdList, [this, addedMsgIds = acc->addedMsgIds,
+                                                          newHistoryId = acc->latestHistoryId, sharedCb](
+                                                             bool okBatch, const QList<MessageRecord> &msgs,
+                                                             const QString &batchErr, bool batchAuthErr) mutable {
+                               int newInbox = 0;
+                               QString latestSender;
+                               QString latestSubj;
+                               for (const auto &m : msgs) {
+                                   if (addedMsgIds.contains(m.remoteId) && !m.isRead
+                                       && m.remoteMailboxIds.contains("INBOX")) {
+                                       ++newInbox;
+                                       latestSender = m.fromName.isEmpty() ? m.fromEmail : m.fromName;
+                                       latestSubj = m.subject;
+                                   }
+                               }
+                               if (!msgs.isEmpty() && m_db)
+                                   m_db->upsertMessagesBatch(m_account.id, msgs, true);
+                               if (!okBatch) {
+                                   (*sharedCb)({false, batchAuthErr, 0, {}, {}, batchErr});
+                                   return;
+                               }
+                               refreshInboxLabelCount([this, newHistoryId, newInbox, latestSender, latestSubj, sharedCb]() mutable {
+                                   if (m_db) {
+                                       if (!newHistoryId.isEmpty())
+                                           m_db->setSyncCursor(m_account.id, "gmail_history_id", newHistoryId);
+                                       m_db->updateAccountStatus(m_account.id, "ok", {}, QDateTime::currentMSecsSinceEpoch());
+                                   }
+                                   (*sharedCb)({true, false, newInbox, latestSender, latestSubj, {}});
+                               });
                            });
                        });
-                   });
+        };
+        (*fetchPage)({});
     });
 }
 
@@ -997,10 +1035,36 @@ void GmailApiProvider::deleteDraft(const QString &remoteDraftId,
                });
 }
 
+void GmailApiProvider::setPollIntervalsForTest(int activeMs, int backgroundMs) {
+    m_activePollMs = std::max(10, activeMs);
+    m_backgroundPollMs = std::max(10, backgroundMs);
+    m_syncTimer.setInterval(m_activeMode ? m_activePollMs : m_backgroundPollMs);
+}
+
 void GmailApiProvider::startPush() {
-    m_syncTimer.start();
+    m_pushEnabled = true;
+    m_syncTimer.setInterval(m_activeMode ? m_activePollMs : m_backgroundPollMs);
+    if (!m_syncTimer.isActive())
+        m_syncTimer.start();
 }
 
 void GmailApiProvider::stopPush() {
+    m_pushEnabled = false;
     m_syncTimer.stop();
+}
+
+void GmailApiProvider::setActiveMode(bool active) {
+    m_activeMode = active;
+    const int targetInterval = m_activeMode ? m_activePollMs : m_backgroundPollMs;
+    if (m_syncTimer.interval() != targetInterval)
+        m_syncTimer.setInterval(targetInterval);
+    if (m_pushEnabled && !m_syncTimer.isActive())
+        m_syncTimer.start();
+}
+
+void GmailApiProvider::resetConnections() {
+    m_nam.clearConnectionCache();
+    m_oauth.resetConnections();
+    if (m_pushEnabled && !m_syncTimer.isActive())
+        m_syncTimer.start();
 }

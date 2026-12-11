@@ -397,11 +397,27 @@ Rectangle {
                             objectName: "contactsSearchField"
                             Layout.fillWidth: true
                             implicitHeight: 28
+                            clearable: true
+                            clearToolTip: qsTr("Clear search")
                             placeholderText: qsTr("Search contacts...")
                             text: backend.contactsSearchQuery
                             onTextChanged: {
                                 if (text !== backend.contactsSearchQuery)
                                     backend.setContactsSearchQuery(text)
+                            }
+                            onAccepted: root.forceActiveFocus()
+                            onCleared: root.forceActiveFocus()
+                            Keys.onEscapePressed: {
+                                text = ""
+                                backend.setContactsSearchQuery("")
+                                root.forceActiveFocus()
+                            }
+                            Connections {
+                                target: backend
+                                function onContactsChanged() {
+                                    if (contactsSearchField.text !== backend.contactsSearchQuery)
+                                        contactsSearchField.text = backend.contactsSearchQuery
+                                }
                             }
                         }
 
@@ -541,7 +557,10 @@ Rectangle {
                                 id: cMouse
                                 anchors.fill: parent
                                 hoverEnabled: true
-                                onClicked: backend.selectContact(cRow.contactId)
+                                onClicked: {
+                                    contactsList.forceActiveFocus()
+                                    backend.selectContact(cRow.contactId)
+                                }
                             }
                         }
                     }
@@ -565,6 +584,14 @@ Rectangle {
                         }
 
                         AccentButton {
+                            visible: backend.contactsSearchQuery.length > 0
+                            Layout.alignment: Qt.AlignHCenter
+                            text: qsTr("Clear search")
+                            onClicked: backend.setContactsSearchQuery("")
+                        }
+
+                        AccentButton {
+                            visible: backend.contactsSearchQuery.length === 0
                             Layout.alignment: Qt.AlignHCenter
                             text: qsTr("+ New Contact")
                             highlighted: true
