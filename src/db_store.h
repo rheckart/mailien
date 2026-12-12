@@ -5,6 +5,7 @@
 #include "mail_types.h"
 
 #include <QRecursiveMutex>
+#include <QSet>
 #include <QString>
 #include <sqlite3.h>
 
@@ -88,6 +89,11 @@ public:
     // Settings
     QString setting(const QString &key, const QString &defaultValue = {}) const;
     bool setSetting(const QString &key, const QString &value);
+
+    // Remote image allowlist ("thread" or "sender")
+    bool allowRemoteImages(const QString &kind, const QString &value);
+    bool disallowRemoteImages(const QString &kind, const QString &value);
+    QSet<QString> allowedRemoteImages(const QString &kind) const;
 
     // Contacts / Correspondents autocomplete (Phase 1 past correspondents + identities + synced contacts)
     QList<CorrespondentRecord> searchCorrespondents(const QString &query, int limit = 15) const;

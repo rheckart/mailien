@@ -70,6 +70,24 @@ sudo pacman -U "$(curl -fsSL https://api.github.com/repos/rheckart/mailien/relea
 - **System Tray & Reminders:** D-Bus `StatusNotifierItem` (`com.canonical.dbusmenu`) tray icon with unread count, `--background` launch mode, close-to-tray option, and desktop notifications for upcoming event reminders.
 - **Live Omarchy integration:** Follows `~/.local/state/omarchy/current/theme/colors.toml`, `shell.toml` font settings, Hyprland window rounding, Omarchy language selection, desktop notifications, and `mailto:` links.
 
+### Built-in MCP Server (Antigravity & LLM Integration)
+Mailien ships with a full-service Model Context Protocol (MCP) server (26 tools, plus resources and prompts) for reading, searching, organizing, deleting, drafting, replying, forwarding, syncing mail, and managing calendars and contacts across all configured Fastmail and Gmail accounts.
+
+- **Stdio transport (Recommended):** Add Mailien to Antigravity, Claude Desktop, Claude Code, Cursor, or T3 Code:
+  ```json
+  {
+    "mcpServers": {
+      "mailien": {
+        "command": "mailien",
+        "args": ["--mcp"]
+      }
+    }
+  }
+  ```
+  When the Mailien desktop app is open, `mailien --mcp` automatically bridges over a user-only local UNIX socket so changes update the UI live and share existing provider connections. When Mailien is closed, it runs seamlessly in headless mode.
+- **Optional Localhost HTTP transport (Streamable HTTP):** Enable in **Settings → MCP** (`http://127.0.0.1:41937/mcp`, protected by a Bearer token stored in Secret Service) and copy the ready-to-paste client JSON config, or adjust safety toggles (**Allow sending emails**, **Allow permanent deletion**).
+- **Try with demo data:** `mailien --mcp --demo`
+
 ## Keyboard Shortcuts
 
 | Key | Action |

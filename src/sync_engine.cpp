@@ -18,7 +18,8 @@
 namespace {
 
 bool isOffscreenRun() {
-    return qEnvironmentVariable("QT_QPA_PLATFORM") == QLatin1String("offscreen")
+    return !qobject_cast<QGuiApplication *>(QCoreApplication::instance())
+           || qEnvironmentVariable("QT_QPA_PLATFORM") == QLatin1String("offscreen")
            || !qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT")
            || QGuiApplication::platformName() == QLatin1String("offscreen");
 }
@@ -321,35 +322,65 @@ void SyncEngine::syncAccount(const QString &accountId) {
 }
 
 void SyncEngine::syncMailbox(const QString &accountId, const QString &remoteMailboxId) {
+    syncMailboxAsync(accountId, remoteMailboxId, nullptr);
+}
+
+void SyncEngine::syncMailboxAsync(const QString &accountId, const QString &remoteMailboxId,
+                                  std::function<void(bool ok, const QString &error)> cb) {
     auto *p = m_providers.value(accountId);
     const QString key = accountId + ":" + remoteMailboxId;
-    if (!p || remoteMailboxId.isEmpty() || m_syncingMailboxes.contains(key))
+    if (!p || remoteMailboxId.isEmpty()) {
+        if (cb)
+            cb(false, QStringLiteral("Account provider or mailbox unavailable."));
         return;
+    }
+    if (m_syncingMailboxes.contains(key)) {
+        if (cb)
+            cb(true, QStringLiteral("Mailbox sync already in progress."));
+        return;
+    }
 
     m_syncingMailboxes.insert(key);
-    p->syncMailbox(remoteMailboxId, [this, accountId, key](const SyncSummary &sum) {
+    p->syncMailbox(remoteMailboxId, [this, accountId, key, cb = std::move(cb)](const SyncSummary &sum) mutable {
         m_syncingMailboxes.remove(key);
         if (!sum.ok && sum.authError)
             emit accountAuthRequired(accountId, sum.errorText);
         emit mailboxesChanged();
         emit threadsChanged();
         emit syncStateChanged();
+        if (cb)
+            cb(sum.ok, sum.errorText);
     });
 }
 
 void SyncEngine::queueAndExecuteMutation(const QString &threadId, const QString &opType,
                                          const QString &labelRemoteId) {
+    executeMutationAsync(threadId, opType, labelRemoteId, nullptr);
+}
+
+void SyncEngine::executeMutationAsync(const QString &threadId, const QString &opType,
+                                      const QString &labelRemoteId,
+                                      std::function<void(bool ok, const QString &status, const QString &error)> cb) {
     const QString tid = threadId;
     const QString opName = opType;
     const QString labelId = labelRemoteId;
-    if (!m_db)
+    if (!m_db) {
+        if (cb)
+            cb(false, QStringLiteral("error"), QStringLiteral("Database unavailable."));
         return;
+    }
     const ThreadRecord tr = m_db->thread(tid);
-    if (tr.id.isEmpty())
+    if (tr.id.isEmpty()) {
+        if (cb)
+            cb(false, QStringLiteral("not_found"), QStringLiteral("Thread not found."));
         return;
+    }
     const QStringList remoteIds = m_db->threadMessageRemoteIds(tid);
-    if (remoteIds.isEmpty())
+    if (remoteIds.isEmpty()) {
+        if (cb)
+            cb(false, QStringLiteral("not_found"), QStringLiteral("Thread has no messages."));
         return;
+    }
 
     QJsonObject preMailboxIds;
     for (const auto &msg : m_db->threadMessages(tid)) {
@@ -364,8 +395,11 @@ void SyncEngine::queueAndExecuteMutation(const QString &threadId, const QString 
     emit mailboxesChanged();
     emit threadsChanged();
 
-    if (tr.accountId.startsWith("demo_"))
+    if (tr.accountId.startsWith("demo_")) {
+        if (cb)
+            cb(true, QStringLiteral("demo_succeeded"), {});
         return;
+    }
 
     OutboxOpRecord op;
     op.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -383,6 +417,14 @@ void SyncEngine::queueAndExecuteMutation(const QString &threadId, const QString 
     op.createdAt = QDateTime::currentMSecsSinceEpoch();
     op.updatedAt = op.createdAt;
     m_db->enqueueOutboxOp(op);
+    if (cb) {
+        if (!m_providers.contains(tr.accountId)) {
+            emit outboxChanged();
+            cb(true, QStringLiteral("queued"), QStringLiteral("Account provider not connected; queued in outbox."));
+            return;
+        }
+        m_opCallbacks.insert(op.id, std::move(cb));
+    }
     emit outboxChanged();
 
     flushOutbox(tr.accountId);
@@ -423,14 +465,19 @@ void SyncEngine::processNextOutboxOp(const QString &accountId) {
     auto locker = std::make_shared<QEventLoopLocker>();
     p->executeMutation(op, [this, accountId, op, locker](const MutationOutcome &outcome) {
         Q_UNUSED(locker);
+        auto cb = m_opCallbacks.take(op.id);
         if (outcome.status == MutationOutcome::Succeeded) {
             m_db->markOutboxOpDone(op.id);
             emit outboxChanged();
+            if (cb)
+                cb(true, QStringLiteral("verified"), {});
             processNextOutboxOp(accountId);
         } else if (outcome.status == MutationOutcome::RetryableError) {
             m_db->markOutboxOpQueued(op.id, outcome.errorText);
             m_flushingAccounts.remove(accountId);
             emit outboxChanged();
+            if (cb)
+                cb(true, QStringLiteral("queued"), outcome.errorText);
             if (!m_retryTimer.isActive())
                 m_retryTimer.start();
         } else if (outcome.status == MutationOutcome::AuthError) {
@@ -440,12 +487,16 @@ void SyncEngine::processNextOutboxOp(const QString &accountId) {
             emit outboxChanged();
             emit accountsChanged();
             emit accountAuthRequired(accountId, outcome.errorText);
+            if (cb)
+                cb(false, QStringLiteral("needs_reauth"), outcome.errorText);
         } else {
             // Rejected by server: mark failed, trigger rollback sync from server, and surface error!
             m_db->markOutboxOpFailed(op.id, outcome.errorText);
             m_flushingAccounts.remove(accountId);
             emit outboxChanged();
             emit mutationRejected(accountId, outcome.errorText);
+            if (cb)
+                cb(false, QStringLiteral("rejected"), outcome.errorText);
             syncAccount(accountId);
         }
     });

@@ -70,6 +70,7 @@ private:
     void processLabelsJson(const QJsonArray &labels);
     void processSendAsJson(const QJsonArray &sendAs);
     MessageRecord messageJsonToRecord(const QJsonObject &msgObj) const;
+    void resolveInlineCids(const MessageRecord &msg, std::function<void(bool ok, const QString &error)> cb);
 
     AccountRecord m_account;
     DbStore *m_db = nullptr;

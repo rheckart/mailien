@@ -36,7 +36,8 @@ QString fencedBlock() {
 }
 
 bool shouldSuppressNotifications() {
-    return qEnvironmentVariable("QT_QPA_PLATFORM") == QLatin1String("offscreen")
+    return !qobject_cast<QGuiApplication *>(QCoreApplication::instance())
+           || qEnvironmentVariable("QT_QPA_PLATFORM") == QLatin1String("offscreen")
            || !qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT")
            || QGuiApplication::platformName() == QLatin1String("offscreen")
            || !qEnvironmentVariableIsEmpty("MAILIEN_DISABLE_NOTIFICATIONS");

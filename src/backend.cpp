@@ -8,6 +8,7 @@
 #include "portalfilepicker.h"
 #include "web_interceptor.h"
 
+#include <QClipboard>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
@@ -127,6 +128,15 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
         }
         m_remoteImagesDefault = m_db->setting("remote_images_default", "block");
         m_notificationsEnabled = m_db->setting("notifications_enabled", "1") == "1";
+        m_allowedRemoteThreads = m_db->allowedRemoteImages(QStringLiteral("thread"));
+        m_allowedRemoteSenders = m_db->allowedRemoteImages(QStringLiteral("sender"));
+        m_mcpEnabled = m_db->setting("mcp_enabled", "1") == "1";
+        m_mcpAllowSend = m_db->setting("mcp_allow_send", "1") == "1";
+        m_mcpAllowPermanentDelete = m_db->setting("mcp_allow_permanent_delete", "1") == "1";
+        m_mcpHttpEnabled = m_db->setting("mcp_http_enabled", "0") == "1";
+        bool portOk = false;
+        const int savedPort = m_db->setting("mcp_http_port", "41937").toInt(&portOk);
+        m_mcpHttpPort = (portOk && savedPort >= 1024 && savedPort <= 65535) ? savedPort : 41937;
     }
     updateInterceptorRemotePolicy();
     m_defaultMailClient = DesktopIntegration::isDefaultMailClient({}, false);
@@ -135,6 +145,12 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
     m_syncEngine->setNotificationsEnabled(m_notificationsEnabled);
 
     m_phase2 = new Phase2Manager(m_db, m_secrets, m_syncEngine, m_demoMode, this);
+    m_mcpServer = new McpServer(m_db, m_syncEngine, m_phase2, m_demoMode, this);
+    m_mcpServer->setPolicy(McpPolicy{m_mcpEnabled, m_mcpAllowSend, m_mcpAllowPermanentDelete});
+    m_mcpSocketServer = new McpLocalSocketServer(m_mcpServer, this);
+    m_mcpHttpServer = new McpHttpServer(m_mcpServer, this);
+    m_mcpHttpToken = loadOrCreateMcpToken();
+    m_mcpHttpServer->setBearerToken(m_mcpHttpToken);
     connect(m_phase2, &Phase2Manager::calendarViewChanged, this, &Backend::calendarViewChanged);
     connect(m_phase2, &Phase2Manager::calendarSyncChanged, this, &Backend::calendarSyncChanged);
     connect(m_phase2, &Phase2Manager::eventEditorChanged, this, &Backend::eventEditorChanged);
@@ -403,6 +419,7 @@ void Backend::selectThread(const QString &threadId) {
         return;
     }
     m_selectedThreadId = tid;
+    updateSelectedThreadRemoteMeta((m_db && !tid.isEmpty()) ? m_db->threadMessages(tid) : QList<MessageRecord>{});
     updateInterceptorRemotePolicy();
     emit remoteImagesChanged();
     refreshSelectedThread();
@@ -426,9 +443,12 @@ void Backend::selectThread(const QString &threadId) {
                     }
                 }
                 if (emptyBody || needsCidFetch) {
+                    const QString msgId = msg.id;
                     if (needsCidFetch)
-                        m_inlineFetchAttempted.insert(msg.id);
-                    m_syncEngine->fetchMessageBody(msg.id, [this, tid](bool ok, const QString &) {
+                        m_inlineFetchAttempted.insert(msgId);
+                    m_syncEngine->fetchMessageBody(msgId, [this, tid, msgId, needsCidFetch](bool ok, const QString &) {
+                        if (!ok && needsCidFetch)
+                            m_inlineFetchAttempted.remove(msgId);
                         if (ok && m_selectedThreadId == tid)
                             refreshSelectedThread();
                     });
@@ -476,8 +496,12 @@ void Backend::refreshSelectedThread() {
         m_selectedThreadHasDraft = false;
         m_selectedThreadIsDraftOnly = false;
         m_selectedThreadDraftMessageId.clear();
+        const bool remoteMetaChanged = updateSelectedThreadRemoteMeta({});
+        updateInterceptorRemotePolicy();
         m_threadMessagesModel.setMessages({}, "#e6e6e9", "#0e0e10", "#FFD60A", "#8b93a6", 14);
         m_labelPickerModel.setItems({});
+        if (remoteMetaChanged)
+            emit remoteImagesChanged();
         if (wasSelected)
             emit selectedThreadChanged();
         return;
@@ -489,6 +513,12 @@ void Backend::refreshSelectedThread() {
 
     m_selectedThread = m_db->thread(m_selectedThreadId);
     const auto msgs = m_db->threadMessages(m_selectedThreadId);
+    const bool prevRemoteShown = remoteImagesShown();
+    const bool remoteMetaChanged = updateSelectedThreadRemoteMeta(msgs);
+    if (remoteMetaChanged || prevRemoteShown != remoteImagesShown()) {
+        updateInterceptorRemotePolicy();
+        emit remoteImagesChanged();
+    }
     m_selectedThreadHasDraft = false;
     m_selectedThreadIsDraftOnly = !msgs.isEmpty();
     m_selectedThreadDraftMessageId.clear();
@@ -665,8 +695,56 @@ void Backend::toggleLabelOnSelected(const QString &remoteLabelId) {
                                           remoteLabelId);
 }
 
+bool Backend::updateSelectedThreadRemoteMeta(const QList<MessageRecord> &msgs) {
+    bool hasRemote = false;
+    QSet<QString> remoteSenders;
+    QString primarySender;
+    QString fallbackSender;
+    for (const auto &m : msgs) {
+        if (isDraftMessageRecord(m))
+            continue;
+        const QString sender = m.fromEmail.trimmed().toLower();
+        if (!sender.isEmpty())
+            fallbackSender = sender;
+        if (m.hasRemoteImages) {
+            hasRemote = true;
+            if (!sender.isEmpty()) {
+                remoteSenders.insert(sender);
+                primarySender = sender;
+            }
+        }
+    }
+    if (primarySender.isEmpty())
+        primarySender = fallbackSender;
+
+    const bool changed = (m_selectedThreadHasRemoteImages != hasRemote
+                          || m_selectedThreadPrimarySender != primarySender
+                          || m_selectedThreadRemoteSenders != remoteSenders);
+    m_selectedThreadHasRemoteImages = hasRemote;
+    m_selectedThreadPrimarySender = primarySender;
+    m_selectedThreadRemoteSenders = remoteSenders;
+    return changed;
+}
+
 bool Backend::remoteImagesShown() const {
-    return m_remoteImagesDefault == "allow" || m_allowedRemoteThreads.contains(m_selectedThreadId);
+    if (m_remoteImagesDefault == "allow")
+        return true;
+    if (m_allowedRemoteThreads.contains(m_selectedThreadId))
+        return true;
+    if (!m_selectedThreadRemoteSenders.isEmpty()) {
+        for (const QString &sender : m_selectedThreadRemoteSenders) {
+            if (!m_allowedRemoteSenders.contains(sender))
+                return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+QStringList Backend::trustedImageSenders() const {
+    QStringList out(m_allowedRemoteSenders.begin(), m_allowedRemoteSenders.end());
+    std::sort(out.begin(), out.end());
+    return out;
 }
 
 void Backend::updateInterceptorRemotePolicy() {
@@ -678,9 +756,44 @@ void Backend::allowRemoteImagesForThread() {
     if (m_selectedThreadId.isEmpty())
         return;
     m_allowedRemoteThreads.insert(m_selectedThreadId);
+    if (m_db)
+        m_db->allowRemoteImages(QStringLiteral("thread"), m_selectedThreadId);
     updateInterceptorRemotePolicy();
     emit remoteImagesChanged();
     refreshSelectedThread();
+}
+
+void Backend::allowRemoteImagesForSender() {
+    if (m_selectedThreadId.isEmpty())
+        return;
+    QSet<QString> toAllow = m_selectedThreadRemoteSenders;
+    if (toAllow.isEmpty() && !m_selectedThreadPrimarySender.isEmpty())
+        toAllow.insert(m_selectedThreadPrimarySender);
+    if (toAllow.isEmpty()) {
+        allowRemoteImagesForThread();
+        return;
+    }
+    for (const QString &sender : toAllow) {
+        m_allowedRemoteSenders.insert(sender);
+        if (m_db)
+            m_db->allowRemoteImages(QStringLiteral("sender"), sender);
+    }
+    updateInterceptorRemotePolicy();
+    emit remoteImagesChanged();
+    refreshSelectedThread();
+    if (!m_selectedThreadPrimarySender.isEmpty())
+        showToast(tr("Always loading remote images from %1").arg(m_selectedThreadPrimarySender));
+}
+
+void Backend::removeTrustedImageSender(const QString &sender) {
+    const QString norm = sender.trimmed().toLower();
+    if (norm.isEmpty())
+        return;
+    m_allowedRemoteSenders.remove(norm);
+    if (m_db)
+        m_db->disallowRemoteImages(QStringLiteral("sender"), norm);
+    updateInterceptorRemotePolicy();
+    emit remoteImagesChanged();
 }
 
 void Backend::saveAttachment(const QString &attachmentId, const QString &filename) {
@@ -2074,4 +2187,145 @@ void Backend::composeToEmail(const QString &email, const QString &name) {
 void Backend::syncContactsNow() {
     if (m_phase2)
         m_phase2->syncContactsNow();
+}
+
+QString Backend::loadOrCreateMcpToken() {
+    QString token;
+    if (m_secrets)
+        token = m_secrets->loadSecret(QStringLiteral("_mailien_mcp"), QStringLiteral("http_bearer_token")).trimmed();
+    if (token.isEmpty() && m_db)
+        token = m_db->setting(QStringLiteral("mcp_http_token")).trimmed();
+    if (token.isEmpty()) {
+        token = McpHttpServer::generateBearerToken();
+        bool storedInKeyring = false;
+        if (m_secrets)
+            storedInKeyring = m_secrets->storeSecret(QStringLiteral("_mailien_mcp"), QStringLiteral("http_bearer_token"), token);
+        if (!storedInKeyring && m_db)
+            m_db->setSetting(QStringLiteral("mcp_http_token"), token);
+    }
+    return token;
+}
+
+void Backend::startMcpTransports(const QString &socketName) {
+    m_mcpTransportsActive = true;
+    m_mcpSocketName = socketName;
+    applyMcpPolicyAndTransports();
+}
+
+void Backend::applyMcpPolicyAndTransports() {
+    if (m_mcpServer)
+        m_mcpServer->setPolicy(McpPolicy{m_mcpEnabled, m_mcpAllowSend, m_mcpAllowPermanentDelete});
+
+    if (m_mcpTransportsActive) {
+        if (m_mcpEnabled) {
+            if (m_mcpSocketServer && !m_mcpSocketServer->isRunning())
+                m_mcpSocketServer->start(m_mcpSocketName);
+            if (m_mcpHttpServer) {
+                m_mcpHttpServer->setBearerToken(m_mcpHttpToken);
+                if (m_mcpHttpEnabled) {
+                    if (!m_mcpHttpServer->isRunning() || m_mcpHttpServer->port() != static_cast<quint16>(m_mcpHttpPort)) {
+                        if (!m_mcpHttpServer->start(static_cast<quint16>(m_mcpHttpPort)))
+                            showToast(tr("Could not start MCP HTTP server on port %1").arg(m_mcpHttpPort));
+                    }
+                } else {
+                    m_mcpHttpServer->stop();
+                }
+            }
+        } else {
+            if (m_mcpSocketServer)
+                m_mcpSocketServer->stop();
+            if (m_mcpHttpServer)
+                m_mcpHttpServer->stop();
+        }
+    }
+    emit mcpChanged();
+}
+
+QString Backend::mcpHttpUrl() const {
+    const int p = (m_mcpHttpServer && m_mcpHttpServer->isRunning()) ? m_mcpHttpServer->port() : m_mcpHttpPort;
+    return QStringLiteral("http://127.0.0.1:%1/mcp").arg(p);
+}
+
+QString Backend::mcpStdioConfigJson() const {
+    QJsonObject server;
+    server["command"] = QStringLiteral("mailien");
+    server["args"] = QJsonArray{QStringLiteral("--mcp")};
+    QJsonObject root;
+    root["mcpServers"] = QJsonObject{{QStringLiteral("mailien"), server}};
+    return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Indented));
+}
+
+QString Backend::mcpHttpConfigJson() const {
+    QJsonObject headers;
+    headers["Authorization"] = QStringLiteral("Bearer ") + m_mcpHttpToken;
+    QJsonObject server;
+    server["url"] = mcpHttpUrl();
+    server["headers"] = headers;
+    QJsonObject root;
+    root["mcpServers"] = QJsonObject{{QStringLiteral("mailien"), server}};
+    return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Indented));
+}
+
+void Backend::setMcpEnabled(bool enabled) {
+    if (m_mcpEnabled == enabled)
+        return;
+    m_mcpEnabled = enabled;
+    if (m_db)
+        m_db->setSetting(QStringLiteral("mcp_enabled"), enabled ? QStringLiteral("1") : QStringLiteral("0"));
+    applyMcpPolicyAndTransports();
+}
+
+void Backend::setMcpAllowSend(bool enabled) {
+    if (m_mcpAllowSend == enabled)
+        return;
+    m_mcpAllowSend = enabled;
+    if (m_db)
+        m_db->setSetting(QStringLiteral("mcp_allow_send"), enabled ? QStringLiteral("1") : QStringLiteral("0"));
+    applyMcpPolicyAndTransports();
+}
+
+void Backend::setMcpAllowPermanentDelete(bool enabled) {
+    if (m_mcpAllowPermanentDelete == enabled)
+        return;
+    m_mcpAllowPermanentDelete = enabled;
+    if (m_db)
+        m_db->setSetting(QStringLiteral("mcp_allow_permanent_delete"), enabled ? QStringLiteral("1") : QStringLiteral("0"));
+    applyMcpPolicyAndTransports();
+}
+
+void Backend::setMcpHttpEnabled(bool enabled) {
+    if (m_mcpHttpEnabled == enabled)
+        return;
+    m_mcpHttpEnabled = enabled;
+    if (m_db)
+        m_db->setSetting(QStringLiteral("mcp_http_enabled"), enabled ? QStringLiteral("1") : QStringLiteral("0"));
+    applyMcpPolicyAndTransports();
+}
+
+void Backend::setMcpHttpPort(int port) {
+    const int clamped = std::clamp(port, 1024, 65535);
+    if (m_mcpHttpPort == clamped)
+        return;
+    m_mcpHttpPort = clamped;
+    if (m_db)
+        m_db->setSetting(QStringLiteral("mcp_http_port"), QString::number(clamped));
+    applyMcpPolicyAndTransports();
+}
+
+void Backend::regenerateMcpHttpToken() {
+    m_mcpHttpToken = McpHttpServer::generateBearerToken();
+    bool storedInKeyring = false;
+    if (m_secrets)
+        storedInKeyring = m_secrets->storeSecret(QStringLiteral("_mailien_mcp"), QStringLiteral("http_bearer_token"), m_mcpHttpToken);
+    if (m_db)
+        m_db->setSetting(QStringLiteral("mcp_http_token"), storedInKeyring ? QString() : m_mcpHttpToken);
+    applyMcpPolicyAndTransports();
+    showToast(tr("MCP HTTP token regenerated"));
+}
+
+void Backend::copyToClipboard(const QString &text, const QString &toastMessage) {
+    if (auto *cb = QGuiApplication::clipboard())
+        cb->setText(text);
+    if (!toastMessage.isEmpty())
+        showToast(toastMessage);
 }

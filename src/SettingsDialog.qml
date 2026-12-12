@@ -36,6 +36,7 @@ Popup {
     }
 
     property int gmailAuthMode: 0 // 0 = OAuth, 1 = App Password IMAP
+    property bool mcpRevealToken: false
 
     ColumnLayout {
         anchors.fill: parent
@@ -64,7 +65,7 @@ Popup {
                 Row {
                     spacing: 4
                     Repeater {
-                        model: [qsTr("Accounts"), qsTr("Signatures"), qsTr("Appearance"), qsTr("Desktop")]
+                        model: [qsTr("Accounts"), qsTr("Signatures"), qsTr("Appearance"), qsTr("Desktop"), qsTr("MCP")]
                         delegate: AccentButton {
                             required property int index
                             required property string modelData
@@ -631,6 +632,56 @@ Popup {
                         }
                     }
 
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: backend.trustedImageSenders.length > 0
+                        spacing: 6
+
+                        Label {
+                            text: qsTr("Trusted senders")
+                            font.pixelSize: Math.max(11, theme.textSize - 1)
+                            color: theme.textMuted
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Repeater {
+                                model: backend.trustedImageSenders
+                                delegate: Rectangle {
+                                    required property string modelData
+                                    implicitWidth: senderChipRow.implicitWidth + 12
+                                    implicitHeight: 26
+                                    radius: Math.min(4, theme.radius)
+                                    color: theme.surfaceRaised
+                                    border.color: theme.borderStrong
+
+                                    RowLayout {
+                                        id: senderChipRow
+                                        anchors.centerIn: parent
+                                        spacing: 6
+
+                                        Label {
+                                            text: modelData
+                                            font.pixelSize: Math.max(11, theme.textSize - 1)
+                                            color: theme.foreground
+                                        }
+                                        AccentButton {
+                                            text: "×"
+                                            flat: true
+                                            implicitWidth: 20
+                                            implicitHeight: 20
+                                            onClicked: backend.removeTrustedImageSender(modelData)
+                                            ToolTip.visible: hovered
+                                            ToolTip.text: qsTr("Remove trusted sender")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Item { Layout.fillHeight: true }
                 }
             }
@@ -721,6 +772,215 @@ Popup {
                     }
 
                     Item { Layout.fillHeight: true }
+                }
+            }
+
+            // Tab 4: MCP Server
+            Item {
+                ScrollView {
+                    anchors.fill: parent
+                    anchors.margins: 20
+                    contentWidth: availableWidth
+
+                    ColumnLayout {
+                        width: parent.width
+                        spacing: 16
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label { text: qsTr("Enable built-in MCP server"); font.bold: true }
+                                Label {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    text: qsTr("Allow Antigravity and other MCP-compatible LLM clients to read, search, organize, draft, reply, and manage mail, calendar, and contacts (%1 tools).").arg(backend.mcpToolCount)
+                                    color: theme.textMuted
+                                    font.pixelSize: Math.max(11, theme.textSize - 1)
+                                }
+                            }
+                            Switch {
+                                checked: Boolean(backend.mcpEnabled)
+                                onToggled: backend.setMcpEnabled(checked)
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            enabled: backend.mcpEnabled
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label { text: qsTr("Allow sending emails"); font.bold: true }
+                                Label {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    text: qsTr("When disabled, LLMs can still create and edit drafts but cannot send emails directly.")
+                                    color: theme.textMuted
+                                    font.pixelSize: Math.max(11, theme.textSize - 1)
+                                }
+                            }
+                            Switch {
+                                checked: Boolean(backend.mcpAllowSend)
+                                onToggled: backend.setMcpAllowSend(checked)
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            enabled: backend.mcpEnabled
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label { text: qsTr("Allow permanent deletion"); font.bold: true }
+                                Label {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    text: qsTr("When disabled, LLMs can move threads to Trash but cannot permanently purge messages.")
+                                    color: theme.textMuted
+                                    font.pixelSize: Math.max(11, theme.textSize - 1)
+                                }
+                            }
+                            Switch {
+                                checked: Boolean(backend.mcpAllowPermanentDelete)
+                                onToggled: backend.setMcpAllowPermanentDelete(checked)
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: stdioCol.implicitHeight + 24
+                            color: theme.surfaceRaised
+                            border.color: theme.borderColor
+                            radius: theme.radius
+
+                            ColumnLayout {
+                                id: stdioCol
+                                anchors.fill: parent
+                                anchors.margins: 12
+                                spacing: 8
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label {
+                                        text: qsTr("Stdio Client Config (Recommended)")
+                                        font.bold: true
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    AccentButton {
+                                        text: qsTr("Copy JSON")
+                                        onClicked: backend.copyToClipboard(backend.mcpStdioConfigJson, qsTr("MCP stdio config copied"))
+                                    }
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    text: qsTr("Runs via 'mailien --mcp'. Automatically bridges to the running Mailien window, or runs headless when Mailien is closed.")
+                                    color: theme.textMuted
+                                    font.pixelSize: Math.max(11, theme.textSize - 1)
+                                }
+
+                                TextArea {
+                                    Layout.fillWidth: true
+                                    readOnly: true
+                                    selectByMouse: true
+                                    text: backend.mcpStdioConfigJson
+                                    font.family: theme.fontMono
+                                    font.pixelSize: Math.max(11, theme.textSize - 2)
+                                    color: theme.foreground
+                                    background: Rectangle {
+                                        color: theme.background
+                                        border.color: theme.borderColor
+                                        radius: Math.min(4, theme.radius)
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: httpCol.implicitHeight + 24
+                            color: theme.surfaceRaised
+                            border.color: theme.borderColor
+                            radius: theme.radius
+                            enabled: backend.mcpEnabled
+
+                            ColumnLayout {
+                                id: httpCol
+                                anchors.fill: parent
+                                anchors.margins: 12
+                                spacing: 10
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+                                        Label { text: qsTr("Localhost HTTP transport (Streamable HTTP)"); font.bold: true }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.Wrap
+                                            text: backend.mcpHttpRunning
+                                                  ? qsTr("Listening on %1 with Bearer token authentication.").arg(backend.mcpHttpUrl)
+                                                  : qsTr("Optional localhost-only JSON-RPC HTTP endpoint (127.0.0.1) protected by a Bearer token.")
+                                            color: theme.textMuted
+                                            font.pixelSize: Math.max(11, theme.textSize - 1)
+                                        }
+                                    }
+                                    Switch {
+                                        checked: Boolean(backend.mcpHttpEnabled)
+                                        onToggled: backend.setMcpHttpEnabled(checked)
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Label { text: qsTr("Port:") }
+                                    FlatTextField {
+                                        id: mcpPortField
+                                        Layout.preferredWidth: 100
+                                        text: String(backend.mcpHttpPort)
+                                        validator: IntValidator { bottom: 1024; top: 65535 }
+                                        onEditingFinished: {
+                                            const p = parseInt(text, 10)
+                                            if (!isNaN(p))
+                                                backend.setMcpHttpPort(p)
+                                        }
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    AccentButton {
+                                        text: root.mcpRevealToken ? qsTr("Hide Token") : qsTr("Show Token")
+                                        flat: true
+                                        onClicked: root.mcpRevealToken = !root.mcpRevealToken
+                                    }
+                                    AccentButton {
+                                        text: qsTr("Regenerate Token")
+                                        flat: true
+                                        onClicked: backend.regenerateMcpHttpToken()
+                                    }
+                                    AccentButton {
+                                        text: qsTr("Copy HTTP JSON")
+                                        onClicked: backend.copyToClipboard(backend.mcpHttpConfigJson, qsTr("MCP HTTP config copied"))
+                                    }
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: root.mcpRevealToken
+                                    text: qsTr("Bearer token: %1").arg(backend.mcpHttpToken)
+                                    font.family: theme.fontMono
+                                    font.pixelSize: Math.max(11, theme.textSize - 2)
+                                    color: theme.textMuted
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                            }
+                        }
+
+                        Item { Layout.fillHeight: true }
+                    }
                 }
             }
         }

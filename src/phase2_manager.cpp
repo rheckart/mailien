@@ -28,7 +28,8 @@
 namespace {
 
 bool isOffscreenRun() {
-    return qEnvironmentVariable("QT_QPA_PLATFORM") == QLatin1String("offscreen")
+    return !qobject_cast<QGuiApplication *>(QCoreApplication::instance())
+           || qEnvironmentVariable("QT_QPA_PLATFORM") == QLatin1String("offscreen")
            || !qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT")
            || QGuiApplication::platformName() == QLatin1String("offscreen");
 }
@@ -531,10 +532,11 @@ void Phase2Manager::refreshCalendars() {
     m_calendarsModel.setItems(items);
 }
 
-QList<EventOccurrence> Phase2Manager::expandRangeOccurrences(qint64 rangeStartMs, qint64 rangeEndMs) const {
+QList<EventOccurrence> Phase2Manager::listOccurrencesInRange(qint64 rangeStartMs, qint64 rangeEndMs,
+                                                             bool onlyVisibleCalendars) const {
     if (!m_db)
         return {};
-    const QList<CalendarEventRecord> events = m_db->calendarEventsInRange(rangeStartMs, rangeEndMs, true);
+    const QList<CalendarEventRecord> events = m_db->calendarEventsInRange(rangeStartMs, rangeEndMs, onlyVisibleCalendars);
     if (events.isEmpty())
         return {};
 
@@ -551,6 +553,10 @@ QList<EventOccurrence> Phase2Manager::expandRangeOccurrences(qint64 rangeStartMs
     if (m_deduplicateEvents)
         occs = deduplicateOccurrences(occs, defaultCals);
     return occs;
+}
+
+QList<EventOccurrence> Phase2Manager::expandRangeOccurrences(qint64 rangeStartMs, qint64 rangeEndMs) const {
+    return listOccurrencesInRange(rangeStartMs, rangeEndMs, true);
 }
 
 void Phase2Manager::refreshOccurrences() {
@@ -1536,16 +1542,30 @@ void Phase2Manager::syncContactsInternal(const QString &onlyAccountId, bool user
 }
 
 void Phase2Manager::rsvpMessageInvite(const QString &messageId, const QString &partStat) {
-    if (!m_db || messageId.isEmpty())
+    rsvpMessageInviteAsync(messageId, partStat, nullptr);
+}
+
+void Phase2Manager::rsvpMessageInviteAsync(const QString &messageId, const QString &partStat,
+                                           std::function<void(bool ok, const QString &error)> cb) {
+    if (!m_db || messageId.isEmpty()) {
+        if (cb)
+            cb(false, QStringLiteral("Invalid message_id."));
         return;
+    }
 
     const MessageRecord msg = m_db->message(messageId);
-    if (msg.id.isEmpty())
+    if (msg.id.isEmpty()) {
+        if (cb)
+            cb(false, QStringLiteral("Message not found."));
         return;
+    }
 
     const ResolvedInvite details = resolveMessageInvite(msg, m_db);
-    if (!details.found)
+    if (!details.found) {
+        if (cb)
+            cb(false, QStringLiteral("Message does not contain a calendar invitation."));
         return;
+    }
 
     QString normStat = partStat.trimmed().toUpper();
     if (normStat != "ACCEPTED" && normStat != "TENTATIVE" && normStat != "DECLINED")
@@ -1558,6 +1578,8 @@ void Phase2Manager::rsvpMessageInvite(const QString &messageId, const QString &p
         const CalendarRecord targetCal = pickWritableCalendar(msg.accountId);
         if (targetCal.id.isEmpty()) {
             emit toastRequested(QStringLiteral("No writable calendar available"));
+            if (cb)
+                cb(false, QStringLiteral("No writable calendar available."));
             return;
         }
         ev = details.parsedEvent;
@@ -1600,8 +1622,11 @@ void Phase2Manager::rsvpMessageInvite(const QString &messageId, const QString &p
                                                                : QStringLiteral("Declined"));
     emit toastRequested(statusLabel + QStringLiteral(": ") + ev.title);
 
-    if (m_demoMode)
+    if (m_demoMode) {
+        if (cb)
+            cb(true, {});
         return;
+    }
 
     const CalendarRecord cal = m_db->calendar(ev.calendarId);
     CalendarProvider *calProv = m_calendarProviders.value(ev.accountId);
@@ -1610,17 +1635,25 @@ void Phase2Manager::rsvpMessageInvite(const QString &messageId, const QString &p
         QPointer<Phase2Manager> self(this);
         calProv->respondToInvite(
             cal, ev, normStat,
-            [this, self, cal, calProv](bool ok, const CalendarEventRecord &updated,
-                                       const QString &err, bool authErr) {
-                if (!self)
+            [this, self, cal, calProv, cb = std::move(cb)](bool ok, const CalendarEventRecord &updated,
+                                                           const QString &err, bool authErr) mutable {
+                if (!self) {
+                    if (cb)
+                        cb(false, QStringLiteral("Manager destroyed."));
                     return;
+                }
                 if (ok) {
                     m_db->upsertCalendarEvents(cal.accountId, cal.id, {updated}, false);
                     refreshOccurrences();
                     emit inviteUpdated();
-                } else if (!err.isEmpty()) {
-                    emit errorBannerRequested(cal.accountId, err,
-                                              authErr && calProv->providerType() == "google_calendar");
+                    if (cb)
+                        cb(true, {});
+                } else {
+                    if (!err.isEmpty())
+                        emit errorBannerRequested(cal.accountId, err,
+                                                  authErr && calProv->providerType() == "google_calendar");
+                    if (cb)
+                        cb(false, err.isEmpty() ? QStringLiteral("Failed to sync RSVP.") : err);
                 }
             });
     } else if (details.invite.valid && !details.invite.organizerEmail.trimmed().isEmpty()
@@ -1656,10 +1689,476 @@ void Phase2Manager::rsvpMessageInvite(const QString &messageId, const QString &p
             draft.bodyText = QString("%1 has %2: %3").arg(identity.email, statusLabel.toLower(), ev.title);
             draft.bodyHtml = QString("<p>%1</p>").arg(draft.bodyText.toHtmlEscaped());
             draft.attachmentPaths = {replyPath};
-            m_syncEngine->sendDraft(draft, identity, [replyPath](bool, const QString &) {
+            m_syncEngine->sendDraft(draft, identity, [replyPath, cb = std::move(cb)](bool ok, const QString &err) mutable {
                 QFile::remove(replyPath);
+                if (cb)
+                    cb(ok, err);
             });
+        } else if (cb) {
+            cb(false, QStringLiteral("Failed to create RSVP reply attachment."));
         }
+    } else if (cb) {
+        cb(true, {});
+    }
+}
+
+void Phase2Manager::upsertEventDirect(const QVariantMap &fields,
+                                      std::function<void(bool ok, const CalendarEventRecord &ev, const QString &error)> cb) {
+    if (!m_db) {
+        if (cb)
+            cb(false, {}, QStringLiteral("Database unavailable."));
+        return;
+    }
+
+    const QString id = fields.value("id").toString().trimmed();
+    const bool isExisting = !id.isEmpty();
+    CalendarEventRecord ev;
+    QString previousCalendarId;
+    QString previousRemoteId;
+    QString previousEtag;
+
+    if (isExisting) {
+        ev = m_db->calendarEvent(id);
+        if (ev.id.isEmpty()) {
+            if (cb)
+                cb(false, {}, QStringLiteral("Calendar event not found."));
+            return;
+        }
+        previousCalendarId = ev.calendarId;
+        previousRemoteId = ev.remoteId;
+        previousEtag = ev.etag;
+    }
+
+    const QString targetCalId = fields.value("calendarId").toString().trimmed();
+    CalendarRecord cal = targetCalId.isEmpty()
+                             ? (isExisting ? m_db->calendar(ev.calendarId) : pickWritableCalendar({}))
+                             : m_db->calendar(targetCalId);
+    if (cal.id.isEmpty())
+        cal = pickWritableCalendar({});
+    if (cal.id.isEmpty()) {
+        if (cb)
+            cb(false, {}, QStringLiteral("No calendar available."));
+        return;
+    }
+    if (cal.readOnly) {
+        if (cb)
+            cb(false, {}, QStringLiteral("Selected calendar is read-only."));
+        return;
+    }
+
+    const QDate sDate = QDate::fromString(fields.value("startDate").toString().trimmed(), Qt::ISODate);
+    QDate eDate = QDate::fromString(fields.value("endDate").toString().trimmed(), Qt::ISODate);
+    if (!sDate.isValid()) {
+        if (cb)
+            cb(false, {}, QStringLiteral("Invalid start_date (expected YYYY-MM-DD)."));
+        return;
+    }
+    if (!eDate.isValid() || eDate < sDate)
+        eDate = sDate;
+
+    const bool allDay = fields.value("allDay").toBool();
+    qint64 startMs = 0;
+    qint64 endMs = 0;
+    if (allDay) {
+        startMs = sDate.startOfDay(QTimeZone::LocalTime).toMSecsSinceEpoch();
+        endMs = eDate.addDays(1).startOfDay(QTimeZone::LocalTime).toMSecsSinceEpoch();
+        ev.timezone.clear();
+    } else {
+        QTime sTime = QTime::fromString(fields.value("startTime").toString().trimmed(), "HH:mm");
+        QTime eTime = QTime::fromString(fields.value("endTime").toString().trimmed(), "HH:mm");
+        if (!sTime.isValid())
+            sTime = QTime(9, 0);
+        if (!eTime.isValid())
+            eTime = sTime.addSecs(3600);
+        startMs = QDateTime(sDate, sTime, QTimeZone::LocalTime).toMSecsSinceEpoch();
+        endMs = QDateTime(eDate, eTime, QTimeZone::LocalTime).toMSecsSinceEpoch();
+        if (endMs < startMs)
+            endMs = startMs + 3600LL * 1000LL;
+        if (ev.timezone.isEmpty())
+            ev.timezone = QString::fromUtf8(QTimeZone::systemTimeZoneId());
+    }
+
+    if (fields.contains("attendees")) {
+        const QList<EventAttendee> prevAttendees = ev.attendees;
+        const QList<EmailAddress> parsedAddrs = MimeCodec::parseAddressList(fields.value("attendees").toString());
+        QList<EventAttendee> nextAttendees;
+        for (const auto &addr : parsedAddrs) {
+            EventAttendee att;
+            att.name = addr.name.trimmed();
+            att.email = addr.email.trimmed();
+            att.partStat = QStringLiteral("NEEDS-ACTION");
+            att.role = QStringLiteral("REQ-PARTICIPANT");
+            for (const auto &old : prevAttendees) {
+                if (old.email.trimmed().compare(att.email, Qt::CaseInsensitive) == 0) {
+                    att.partStat = old.partStat;
+                    att.role = old.role;
+                    if (att.name.isEmpty())
+                        att.name = old.name;
+                    break;
+                }
+            }
+            nextAttendees << att;
+        }
+        ev.attendees = nextAttendees;
+    }
+
+    ev.accountId = cal.accountId;
+    ev.calendarId = cal.id;
+    if (fields.contains("title") || !isExisting)
+        ev.title = fields.value("title").toString().trimmed();
+    if (fields.contains("location") || !isExisting)
+        ev.location = fields.value("location").toString().trimmed();
+    if (fields.contains("description") || !isExisting)
+        ev.description = fields.value("description").toString();
+    ev.startMs = startMs;
+    ev.endMs = endMs;
+    ev.allDay = allDay;
+    if (fields.contains("rrule") || !isExisting)
+        ev.rrule = fields.value("rrule").toString().trimmed();
+    if (fields.contains("reminderMinutes") || !isExisting) {
+        bool remOk = false;
+        const int remVal = fields.value("reminderMinutes").toInt(&remOk);
+        ev.reminderMinutes = remOk ? remVal : -1;
+    }
+
+    const bool movedCalendar = isExisting && !previousCalendarId.isEmpty() && previousCalendarId != cal.id;
+    if (movedCalendar) {
+        ev.remoteId.clear();
+        ev.etag.clear();
+        ev.id.clear();
+        m_db->deleteCalendarEvent(id);
+    }
+
+    if (ev.uid.trimmed().isEmpty())
+        ev.uid = QUuid::createUuid().toString(QUuid::WithoutBraces) + "@mailien";
+    if (ev.id.trimmed().isEmpty())
+        ev.id = QString("%1::ev::%2").arg(cal.id, ev.uid);
+    if (ev.status.isEmpty())
+        ev.status = QStringLiteral("CONFIRMED");
+    ev.rawIcs = QString::fromUtf8(IcalCodec::serializeEvent(ev));
+
+    m_db->upsertCalendarEvents(cal.accountId, cal.id, {ev}, false);
+    refreshOccurrences();
+    emit inviteUpdated();
+    if (!isOffscreenRun())
+        checkRemindersNow();
+
+    if (m_demoMode) {
+        if (cb)
+            cb(true, ev, {});
+        return;
+    }
+
+    if (movedCalendar && !previousRemoteId.isEmpty()) {
+        const CalendarRecord oldCal = m_db->calendar(previousCalendarId);
+        if (auto *oldProv = m_calendarProviders.value(oldCal.accountId)) {
+            CalendarEventRecord oldStub;
+            oldStub.id = id;
+            oldStub.calendarId = previousCalendarId;
+            oldStub.remoteId = previousRemoteId;
+            oldStub.etag = previousEtag;
+            oldProv->deleteEvent(oldCal, oldStub, [](bool, const QString &, bool) {});
+        }
+    }
+    if (auto *prov = m_calendarProviders.value(cal.accountId)) {
+        QPointer<Phase2Manager> self(this);
+        prov->upsertEvent(
+            cal, ev,
+            [this, self, cal, prov, cb = std::move(cb)](bool ok, const CalendarEventRecord &saved,
+                                                        const QString &err, bool authErr) mutable {
+                if (!self) {
+                    if (cb)
+                        cb(false, {}, QStringLiteral("Manager destroyed."));
+                    return;
+                }
+                if (ok) {
+                    m_db->upsertCalendarEvents(cal.accountId, cal.id, {saved}, false);
+                    refreshOccurrences();
+                    emit inviteUpdated();
+                    if (cb)
+                        cb(true, saved, {});
+                } else {
+                    if (!err.isEmpty())
+                        emit errorBannerRequested(cal.accountId, err,
+                                                  authErr && prov->providerType() == "google_calendar");
+                    if (cb)
+                        cb(false, {}, err.isEmpty() ? QStringLiteral("Failed to sync event.") : err);
+                }
+            });
+    } else if (cb) {
+        cb(true, ev, {});
+    }
+}
+
+void Phase2Manager::deleteEventDirect(const QString &eventId,
+                                      std::function<void(bool ok, const QString &error)> cb) {
+    if (!m_db || eventId.trimmed().isEmpty()) {
+        if (cb)
+            cb(false, QStringLiteral("Invalid event_id."));
+        return;
+    }
+    const CalendarEventRecord ev = m_db->calendarEvent(eventId.trimmed());
+    if (ev.id.isEmpty()) {
+        if (cb)
+            cb(false, QStringLiteral("Calendar event not found."));
+        return;
+    }
+    const CalendarRecord cal = m_db->calendar(ev.calendarId);
+    if (cal.readOnly) {
+        if (cb)
+            cb(false, QStringLiteral("Calendar is read-only."));
+        return;
+    }
+
+    m_db->deleteCalendarEvent(ev.id);
+    refreshOccurrences();
+    emit inviteUpdated();
+
+    if (m_demoMode || ev.remoteId.isEmpty()) {
+        if (cb)
+            cb(true, {});
+        return;
+    }
+    if (auto *prov = m_calendarProviders.value(cal.accountId)) {
+        QPointer<Phase2Manager> self(this);
+        prov->deleteEvent(
+            cal, ev,
+            [this, self, cal, prov, cb = std::move(cb)](bool ok, const QString &err, bool authErr) mutable {
+                if (!self) {
+                    if (cb)
+                        cb(false, QStringLiteral("Manager destroyed."));
+                    return;
+                }
+                if (ok) {
+                    if (cb)
+                        cb(true, {});
+                } else {
+                    if (!err.isEmpty())
+                        emit errorBannerRequested(cal.accountId, err,
+                                                  authErr && prov->providerType() == "google_calendar");
+                    syncCalendarsInternal(cal.accountId, false);
+                    if (cb)
+                        cb(false, err.isEmpty() ? QStringLiteral("Failed to delete remote event.") : err);
+                }
+            });
+    } else if (cb) {
+        cb(true, {});
+    }
+}
+
+void Phase2Manager::upsertContactDirect(const QVariantMap &fields,
+                                        std::function<void(bool ok, const ContactRecord &contact, const QString &error)> cb) {
+    if (!m_db) {
+        if (cb)
+            cb(false, {}, QStringLiteral("Database unavailable."));
+        return;
+    }
+    const QString id = fields.value("id").toString().trimmed();
+    ContactRecord c;
+    const bool isExisting = !id.isEmpty();
+    if (isExisting) {
+        c = m_db->contact(id);
+        if (c.id.isEmpty()) {
+            if (cb)
+                cb(false, {}, QStringLiteral("Contact not found."));
+            return;
+        }
+    }
+
+    const QString targetBookId = fields.value("addressBookId").toString().trimmed();
+    AddressBookRecord book = targetBookId.isEmpty()
+                                 ? (isExisting ? m_db->addressBook(c.addressBookId) : pickWritableAddressBook({}))
+                                 : m_db->addressBook(targetBookId);
+    if (book.id.isEmpty())
+        book = pickWritableAddressBook({});
+    if (book.id.isEmpty()) {
+        if (cb)
+            cb(false, {}, QStringLiteral("No address book available."));
+        return;
+    }
+    if (book.readOnly) {
+        if (cb)
+            cb(false, {}, QStringLiteral("Address book is read-only."));
+        return;
+    }
+
+    const QString oldPrimaryEmail = c.primaryEmail();
+    QString oldSecondaryEmail;
+    for (const auto &f : c.emails) {
+        const QString val = f.value.trimmed();
+        if (!val.isEmpty() && val.compare(oldPrimaryEmail, Qt::CaseInsensitive) != 0) {
+            oldSecondaryEmail = val;
+            break;
+        }
+    }
+    const QString oldPrimaryPhone = c.primaryPhone();
+
+    c.accountId = book.accountId;
+    c.addressBookId = book.id;
+    if (fields.contains("displayName") || !isExisting)
+        c.displayName = fields.value("displayName").toString().trimmed();
+    if (fields.contains("givenName") || !isExisting)
+        c.givenName = fields.value("givenName").toString().trimmed();
+    if (fields.contains("familyName") || !isExisting)
+        c.familyName = fields.value("familyName").toString().trimmed();
+    if (fields.contains("organization") || !isExisting)
+        c.organization = fields.value("organization").toString().trimmed();
+    if (fields.contains("title") || !isExisting)
+        c.title = fields.value("title").toString().trimmed();
+    if (fields.contains("birthday") || !isExisting)
+        c.birthday = fields.value("birthday").toString().trimmed();
+    if (fields.contains("notes") || !isExisting)
+        c.notes = fields.value("notes").toString();
+
+    if (fields.contains("email") || fields.contains("secondaryEmail")) {
+        const QString newEmail = fields.contains("email") ? fields.value("email").toString().trimmed() : oldPrimaryEmail;
+        const QString newSecEmail = fields.contains("secondaryEmail") ? fields.value("secondaryEmail").toString().trimmed() : oldSecondaryEmail;
+        QList<ContactField> nextEmails;
+        if (!newEmail.isEmpty())
+            nextEmails << ContactField{QStringLiteral("work"), newEmail, true};
+        if (!newSecEmail.isEmpty() && newSecEmail.compare(newEmail, Qt::CaseInsensitive) != 0)
+            nextEmails << ContactField{QStringLiteral("home"), newSecEmail, nextEmails.isEmpty()};
+        for (const auto &f : c.emails) {
+            const QString val = f.value.trimmed();
+            if (val.isEmpty())
+                continue;
+            if (val.compare(oldPrimaryEmail, Qt::CaseInsensitive) == 0
+                || val.compare(oldSecondaryEmail, Qt::CaseInsensitive) == 0
+                || val.compare(newEmail, Qt::CaseInsensitive) == 0
+                || val.compare(newSecEmail, Qt::CaseInsensitive) == 0) {
+                continue;
+            }
+            ContactField extra = f;
+            extra.isPrimary = false;
+            nextEmails << extra;
+        }
+        c.emails = nextEmails;
+    }
+
+    if (fields.contains("phone")) {
+        const QString newPhone = fields.value("phone").toString().trimmed();
+        QList<ContactField> nextPhones;
+        if (!newPhone.isEmpty())
+            nextPhones << ContactField{QStringLiteral("mobile"), newPhone, true};
+        for (const auto &f : c.phones) {
+            const QString val = f.value.trimmed();
+            if (val.isEmpty())
+                continue;
+            if (val.compare(oldPrimaryPhone, Qt::CaseInsensitive) == 0
+                || val.compare(newPhone, Qt::CaseInsensitive) == 0) {
+                continue;
+            }
+            ContactField extra = f;
+            extra.isPrimary = false;
+            nextPhones << extra;
+        }
+        c.phones = nextPhones;
+    }
+
+    if (c.uid.trimmed().isEmpty())
+        c.uid = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (c.id.trimmed().isEmpty())
+        c.id = QString("%1::c::%2").arg(book.id, c.uid);
+    c.updatedAt = QDateTime::currentMSecsSinceEpoch();
+    c.rawVcard = QString::fromUtf8(VCardCodec::serializeVcard(c));
+
+    m_db->upsertContacts(book.accountId, book.id, {c}, false);
+    refreshAddressBooks();
+    refreshContacts();
+    emit contactsChanged();
+
+    if (m_demoMode) {
+        if (cb)
+            cb(true, c, {});
+        return;
+    }
+    if (auto *prov = m_contactsProviders.value(book.accountId)) {
+        QPointer<Phase2Manager> self(this);
+        prov->upsertContact(
+            book, c,
+            [this, self, book, prov, cb = std::move(cb)](bool ok, const ContactRecord &saved,
+                                                         const QString &err, bool authErr) mutable {
+                if (!self) {
+                    if (cb)
+                        cb(false, {}, QStringLiteral("Manager destroyed."));
+                    return;
+                }
+                if (ok) {
+                    m_db->upsertContacts(book.accountId, book.id, {saved}, false);
+                    refreshAddressBooks();
+                    refreshContacts();
+                    emit contactsChanged();
+                    if (cb)
+                        cb(true, saved, {});
+                } else {
+                    if (!err.isEmpty())
+                        emit errorBannerRequested(book.accountId, err,
+                                                  authErr && prov->providerType() == "google_contacts");
+                    if (cb)
+                        cb(false, {}, err.isEmpty() ? QStringLiteral("Failed to sync contact.") : err);
+                }
+            });
+    } else if (cb) {
+        cb(true, c, {});
+    }
+}
+
+void Phase2Manager::deleteContactDirect(const QString &contactId,
+                                        std::function<void(bool ok, const QString &error)> cb) {
+    if (!m_db || contactId.trimmed().isEmpty()) {
+        if (cb)
+            cb(false, QStringLiteral("Invalid contact_id."));
+        return;
+    }
+    const ContactRecord c = m_db->contact(contactId.trimmed());
+    if (c.id.isEmpty()) {
+        if (cb)
+            cb(false, QStringLiteral("Contact not found."));
+        return;
+    }
+    const AddressBookRecord book = m_db->addressBook(c.addressBookId);
+    if (book.readOnly) {
+        if (cb)
+            cb(false, QStringLiteral("Address book is read-only."));
+        return;
+    }
+
+    m_db->deleteContact(c.id);
+    if (m_selectedContactId == c.id)
+        m_selectedContactId.clear();
+    refreshAddressBooks();
+    refreshContacts();
+    emit contactsChanged();
+
+    if (m_demoMode || c.remoteId.isEmpty()) {
+        if (cb)
+            cb(true, {});
+        return;
+    }
+    if (auto *prov = m_contactsProviders.value(book.accountId)) {
+        QPointer<Phase2Manager> self(this);
+        prov->deleteContact(
+            book, c,
+            [this, self, book, prov, cb = std::move(cb)](bool ok, const QString &err, bool authErr) mutable {
+                if (!self) {
+                    if (cb)
+                        cb(false, QStringLiteral("Manager destroyed."));
+                    return;
+                }
+                if (ok) {
+                    if (cb)
+                        cb(true, {});
+                } else {
+                    if (!err.isEmpty())
+                        emit errorBannerRequested(book.accountId, err,
+                                                  authErr && prov->providerType() == "google_contacts");
+                    syncContactsInternal(book.accountId, false);
+                    if (cb)
+                        cb(false, err.isEmpty() ? QStringLiteral("Failed to delete remote contact.") : err);
+                }
+            });
+    } else if (cb) {
+        cb(true, {});
     }
 }
 

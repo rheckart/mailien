@@ -33,6 +33,26 @@ bool isSafeEndpointUrl(const QUrl &url) {
     return scheme == "https" || (scheme == "http" && isLoopbackHost(url));
 }
 
+QString resolveUriTemplate(const QUrl &base, const QString &rawTemplate) {
+    const QString trimmed = rawTemplate.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    // QUrl percent-encodes '{' and '}' into %7B / %7D, which breaks RFC 6570
+    // JMAP URI templates such as ".../download/{accountId}/{blobId}/{name}?type={type}".
+    static constexpr const char *kOpenBraceSentinel = "__JMAP_TPL_OPEN__";
+    static constexpr const char *kCloseBraceSentinel = "__JMAP_TPL_CLOSE__";
+    QString protectedTpl = trimmed;
+    protectedTpl.replace('{', QLatin1String(kOpenBraceSentinel));
+    protectedTpl.replace('}', QLatin1String(kCloseBraceSentinel));
+    const QUrl resolvedUrl = base.resolved(QUrl(protectedTpl));
+    if (!isSafeEndpointUrl(resolvedUrl))
+        return {};
+    QString resolved = resolvedUrl.toString();
+    resolved.replace(QLatin1String(kOpenBraceSentinel), QStringLiteral("{"));
+    resolved.replace(QLatin1String(kCloseBraceSentinel), QStringLiteral("}"));
+    return resolved;
+}
+
 QList<EmailAddress> parseJmapAddresses(const QJsonArray &arr) {
     QList<EmailAddress> out;
     for (const auto &v : arr) {
@@ -270,11 +290,9 @@ void JmapProvider::fetchSessionUrl(const QUrl &url, int redirectsLeft,
         m_session.valid = true;
         m_session.sessionUrl = url.toString();
         m_session.apiUrl = resolvedApi.toString();
-        m_session.uploadUrl = url.resolved(QUrl(obj.value("uploadUrl").toString())).toString();
-        m_session.downloadUrl = url.resolved(QUrl(obj.value("downloadUrl").toString())).toString();
-        m_session.eventSourceUrl = obj.value("eventSourceUrl").toString().isEmpty()
-                                       ? QString()
-                                       : url.resolved(QUrl(obj.value("eventSourceUrl").toString())).toString();
+        m_session.uploadUrl = resolveUriTemplate(url, obj.value("uploadUrl").toString());
+        m_session.downloadUrl = resolveUriTemplate(url, obj.value("downloadUrl").toString());
+        m_session.eventSourceUrl = resolveUriTemplate(url, obj.value("eventSourceUrl").toString());
         m_session.mailAccountId = mailAccId;
         m_session.username = obj.value("username").toString().trimmed();
         m_session.supportsSubmission = obj.value("capabilities").toObject().contains(kSubmissionCap);
@@ -1147,7 +1165,13 @@ void JmapProvider::resolveInlineCids(const MessageRecord &msg, std::function<voi
 
             const QString cid = toFetch.at(idx).first;
             const AttachmentRecord att = toFetch.at(idx).second;
-            QNetworkRequest req{QUrl(downloadUrlForAttachment(att))};
+            const QString dlUrl = downloadUrlForAttachment(att);
+            if (dlUrl.isEmpty()) {
+                *lastErr = tr("Missing JMAP download URL.");
+                (*fetchNext)(idx + 1);
+                return;
+            }
+            QNetworkRequest req{QUrl(dlUrl)};
             req.setRawHeader("Authorization", authHeaderValue());
             req.setTransferTimeout(20000);
             QNetworkReply *reply = m_nam.get(req);
@@ -1253,7 +1277,12 @@ void JmapProvider::downloadAttachment(const QString &attachmentId, const QString
             cb(false, err);
             return;
         }
-        QNetworkRequest req{QUrl(downloadUrlForAttachment(target))};
+        const QString dlUrl = downloadUrlForAttachment(target);
+        if (dlUrl.isEmpty()) {
+            cb(false, tr("Missing JMAP download URL."));
+            return;
+        }
+        QNetworkRequest req{QUrl(dlUrl)};
         req.setRawHeader("Authorization", authHeaderValue());
         req.setTransferTimeout(60000);
         QNetworkReply *reply = m_nam.get(req);

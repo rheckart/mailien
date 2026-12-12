@@ -3,6 +3,7 @@
 #include <QColor>
 #include <QRegularExpression>
 #include <QTextDocument>
+#include <QUrl>
 
 namespace {
 
@@ -134,8 +135,17 @@ HtmlSanitizeResult HtmlSanitizer::sanitize(const QString &rawHtml,
 
     // Inline cid: images from MIME parts.
     if (!inlineParts.isEmpty()) {
-        static const QRegularExpression cidRe(R"re((src\s*=\s*)(["'])cid:([^"']+)\2)re",
+        static const QRegularExpression cidRe(R"re((src\s*=\s*)(["'])\s*cid:([^"']+)\2)re",
                                               QRegularExpression::CaseInsensitiveOption);
+        QHash<QString, const MimeInlinePart *> lowerLookup;
+        lowerLookup.reserve(inlineParts.size());
+        for (auto pit = inlineParts.constBegin(); pit != inlineParts.constEnd(); ++pit) {
+            QString key = pit.key().trimmed();
+            if (key.startsWith('<') && key.endsWith('>') && key.size() >= 2)
+                key = key.mid(1, key.size() - 2).trimmed();
+            if (!key.isEmpty())
+                lowerLookup.insert(key.toLower(), &pit.value());
+        }
         QString rewritten;
         int last = 0;
         auto it = cidRe.globalMatch(out);
@@ -144,11 +154,21 @@ HtmlSanitizeResult HtmlSanitizer::sanitize(const QString &rawHtml,
             rewritten += out.mid(last, m.capturedStart() - last);
             QString cid = m.captured(3).trimmed();
             if (cid.startsWith('<') && cid.endsWith('>') && cid.size() >= 2)
-                cid = cid.mid(1, cid.size() - 2);
-            auto found = inlineParts.constFind(cid);
-            if (found != inlineParts.constEnd() && !found->data.isEmpty()) {
-                const QString mime = found->mimeType.isEmpty() ? QString("image/png") : found->mimeType;
-                const QString b64 = QString::fromLatin1(found->data.toBase64());
+                cid = cid.mid(1, cid.size() - 2).trimmed();
+            const MimeInlinePart *foundPart = nullptr;
+            auto exact = inlineParts.constFind(cid);
+            if (exact != inlineParts.constEnd()) {
+                foundPart = &exact.value();
+            } else {
+                foundPart = lowerLookup.value(cid.toLower(), nullptr);
+                if (!foundPart && cid.contains('%')) {
+                    const QString decoded = QUrl::fromPercentEncoding(cid.toUtf8()).trimmed();
+                    foundPart = lowerLookup.value(decoded.toLower(), nullptr);
+                }
+            }
+            if (foundPart && !foundPart->data.isEmpty()) {
+                const QString mime = foundPart->mimeType.isEmpty() ? QString("image/png") : foundPart->mimeType;
+                const QString b64 = QString::fromLatin1(foundPart->data.toBase64());
                 rewritten += m.captured(1) + m.captured(2) + "data:" + mime + ";base64," + b64 + m.captured(2);
             } else {
                 rewritten += m.captured(0);
@@ -203,6 +223,7 @@ QString HtmlSanitizer::wrapForViewer(const QString &sanitizedFragmentOrHtml,
         a { color: %4; }
         button, input[type="submit"], input[type="button"] { cursor: pointer; }
         img { max-width: 100%; height: auto; }
+        td img[width], th img[width] { max-width: 100vw; }
         pre, code { font-family: monospace; white-space: pre-wrap; }
         blockquote { margin: 8px 0; padding-left: 12px; border-left: 2px solid %5; color: %5; }
         table { max-width: 100%; }

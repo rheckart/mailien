@@ -5,6 +5,8 @@
 #include "filepicker.h"
 #include "gmail_oauth.h"
 #include "mail_models.h"
+#include "mcp_server.h"
+#include "mcp_transport.h"
 #include "phase2_manager.h"
 #include "rich_text_editor.h"
 #include "secret_store.h"
@@ -68,6 +70,9 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *urlInterceptor READ urlInterceptor CONSTANT)
     Q_PROPERTY(QQuickWebEngineProfile *webProfile READ webProfile CONSTANT)
     Q_PROPERTY(bool remoteImagesShown READ remoteImagesShown NOTIFY remoteImagesChanged)
+    Q_PROPERTY(bool selectedThreadHasRemoteImages READ selectedThreadHasRemoteImages NOTIFY remoteImagesChanged)
+    Q_PROPERTY(QString selectedThreadPrimarySender READ selectedThreadPrimarySender NOTIFY remoteImagesChanged)
+    Q_PROPERTY(QStringList trustedImageSenders READ trustedImageSenders NOTIFY remoteImagesChanged)
 
     // Composer
     Q_PROPERTY(bool composeOpen READ composeOpen NOTIFY composeChanged)
@@ -100,6 +105,20 @@ class Backend : public QObject {
     Q_PROPERTY(bool accountTestBusy READ accountTestBusy NOTIFY accountTestChanged)
     Q_PROPERTY(QString accountTestResult READ accountTestResult NOTIFY accountTestChanged)
     Q_PROPERTY(bool accountTestOk READ accountTestOk NOTIFY accountTestChanged)
+
+    // MCP Server
+    Q_PROPERTY(bool mcpEnabled READ mcpEnabled NOTIFY mcpChanged)
+    Q_PROPERTY(bool mcpAllowSend READ mcpAllowSend NOTIFY mcpChanged)
+    Q_PROPERTY(bool mcpAllowPermanentDelete READ mcpAllowPermanentDelete NOTIFY mcpChanged)
+    Q_PROPERTY(bool mcpHttpEnabled READ mcpHttpEnabled NOTIFY mcpChanged)
+    Q_PROPERTY(int mcpHttpPort READ mcpHttpPort NOTIFY mcpChanged)
+    Q_PROPERTY(QString mcpHttpToken READ mcpHttpToken NOTIFY mcpChanged)
+    Q_PROPERTY(QString mcpHttpUrl READ mcpHttpUrl NOTIFY mcpChanged)
+    Q_PROPERTY(bool mcpHttpRunning READ mcpHttpRunning NOTIFY mcpChanged)
+    Q_PROPERTY(bool mcpLocalSocketRunning READ mcpLocalSocketRunning NOTIFY mcpChanged)
+    Q_PROPERTY(int mcpToolCount READ mcpToolCount CONSTANT)
+    Q_PROPERTY(QString mcpStdioConfigJson READ mcpStdioConfigJson NOTIFY mcpChanged)
+    Q_PROPERTY(QString mcpHttpConfigJson READ mcpHttpConfigJson NOTIFY mcpChanged)
 
     // Calendar & Contacts
     Q_PROPERTY(QString calendarViewMode READ calendarViewMode WRITE setCalendarViewMode NOTIFY calendarViewChanged)
@@ -169,6 +188,9 @@ public:
     QObject *urlInterceptor() const;
     QQuickWebEngineProfile *webProfile() const;
     bool remoteImagesShown() const;
+    bool selectedThreadHasRemoteImages() const { return m_selectedThreadHasRemoteImages; }
+    QString selectedThreadPrimarySender() const { return m_selectedThreadPrimarySender; }
+    QStringList trustedImageSenders() const;
 
     bool composeOpen() const { return m_composeOpen; }
     bool composeEditingDraft() const { return m_composeEditingDraft; }
@@ -208,6 +230,19 @@ public:
     QString accountTestResult() const { return m_accountTestResult; }
     bool accountTestOk() const { return m_accountTestOk; }
 
+    bool mcpEnabled() const { return m_mcpEnabled; }
+    bool mcpAllowSend() const { return m_mcpAllowSend; }
+    bool mcpAllowPermanentDelete() const { return m_mcpAllowPermanentDelete; }
+    bool mcpHttpEnabled() const { return m_mcpHttpEnabled; }
+    int mcpHttpPort() const { return m_mcpHttpPort; }
+    QString mcpHttpToken() const { return m_mcpHttpToken; }
+    QString mcpHttpUrl() const;
+    bool mcpHttpRunning() const { return m_mcpHttpServer && m_mcpHttpServer->isRunning(); }
+    bool mcpLocalSocketRunning() const { return m_mcpSocketServer && m_mcpSocketServer->isRunning(); }
+    int mcpToolCount() const { return m_mcpServer ? m_mcpServer->listToolsJson().size() : 0; }
+    QString mcpStdioConfigJson() const;
+    QString mcpHttpConfigJson() const;
+
     QString calendarViewMode() const { return m_phase2->calendarViewMode(); }
     QString calendarAnchorDate() const { return m_phase2->calendarAnchorDate(); }
     QString calendarHeaderTitle() const { return m_phase2->calendarHeaderTitle(); }
@@ -241,6 +276,8 @@ public:
     Q_INVOKABLE void toggleLabelOnSelected(const QString &remoteLabelId);
 
     Q_INVOKABLE void allowRemoteImagesForThread();
+    Q_INVOKABLE void allowRemoteImagesForSender();
+    Q_INVOKABLE void removeTrustedImageSender(const QString &sender);
     Q_INVOKABLE void saveAttachment(const QString &attachmentId, const QString &filename);
     Q_INVOKABLE void openAttachment(const QString &attachmentId, const QString &filename);
     Q_INVOKABLE void openExternalLink(const QString &url);
@@ -284,6 +321,13 @@ public:
     Q_INVOKABLE void setKeepInTray(bool enabled);
     Q_INVOKABLE void setEventRemindersEnabled(bool enabled);
     Q_INVOKABLE void setDefaultMailClient(bool enabled);
+    Q_INVOKABLE void setMcpEnabled(bool enabled);
+    Q_INVOKABLE void setMcpAllowSend(bool enabled);
+    Q_INVOKABLE void setMcpAllowPermanentDelete(bool enabled);
+    Q_INVOKABLE void setMcpHttpEnabled(bool enabled);
+    Q_INVOKABLE void setMcpHttpPort(int port);
+    Q_INVOKABLE void regenerateMcpHttpToken();
+    Q_INVOKABLE void copyToClipboard(const QString &text, const QString &toastMessage = {});
     Q_INVOKABLE void syncNow();
     Q_INVOKABLE void retryFailedMutations();
     Q_INVOKABLE void dismissBanner();
@@ -318,6 +362,8 @@ public:
 
     SyncEngine *syncEngine() const { return m_syncEngine; }
     DbStore *db() const { return m_db; }
+    McpServer *mcpServer() const { return m_mcpServer; }
+    void startMcpTransports(const QString &socketName = {});
 
 signals:
     void activeModuleChanged();
@@ -340,6 +386,7 @@ signals:
     void contactsSyncChanged();
     void oauthChanged();
     void accountTestChanged();
+    void mcpChanged();
 
 private:
     void refreshSidebar();
@@ -348,6 +395,7 @@ private:
     void refreshLabelPicker();
     void refreshAccountsAndIdentities();
     void updateInterceptorRemotePolicy();
+    bool updateSelectedThreadRemoteMeta(const QList<MessageRecord> &msgs);
     void mutateAndAdvance(const QString &opType);
     void advanceSelectionIfMissing(int oldIdx);
     void showToast(const QString &text);
@@ -356,6 +404,8 @@ private:
     QString activeComposeHtmlBodyWithSignature(const IdentityRecord &id) const;
     QString resolvedComposeHtml() const;
     QString resolvedComposePlainText() const;
+    void applyMcpPolicyAndTransports();
+    QString loadOrCreateMcpToken();
 
     Theme *m_theme = nullptr;
     DbStore *m_db = nullptr;
@@ -366,6 +416,17 @@ private:
     bool m_ownsPicker = false;
     SyncEngine *m_syncEngine = nullptr;
     Phase2Manager *m_phase2 = nullptr;
+    McpServer *m_mcpServer = nullptr;
+    McpLocalSocketServer *m_mcpSocketServer = nullptr;
+    McpHttpServer *m_mcpHttpServer = nullptr;
+    bool m_mcpTransportsActive = false;
+    QString m_mcpSocketName;
+    bool m_mcpEnabled = true;
+    bool m_mcpAllowSend = true;
+    bool m_mcpAllowPermanentDelete = true;
+    bool m_mcpHttpEnabled = false;
+    int m_mcpHttpPort = 41937;
+    QString m_mcpHttpToken;
     GmailOAuth m_oauth;
     MailUrlInterceptor *m_interceptor = nullptr;
     QQuickWebEngineProfile *m_webProfile = nullptr;
@@ -393,7 +454,11 @@ private:
     bool m_selectedThreadHasDraft = false;
     bool m_selectedThreadIsDraftOnly = false;
     QString m_selectedThreadDraftMessageId;
+    bool m_selectedThreadHasRemoteImages = false;
+    QString m_selectedThreadPrimarySender;
+    QSet<QString> m_selectedThreadRemoteSenders;
     QSet<QString> m_allowedRemoteThreads;
+    QSet<QString> m_allowedRemoteSenders;
     QSet<QString> m_inlineFetchAttempted;
     QSet<QString> m_inviteFetchAttempted;
 

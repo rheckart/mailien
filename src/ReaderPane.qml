@@ -189,6 +189,58 @@ Rectangle {
             }
         }
 
+        // Sticky remote images notice bar (stays visible while scrolling long emails)
+        Rectangle {
+            id: remoteImagesBar
+            objectName: "remoteImagesBar"
+            Layout.fillWidth: true
+            Layout.preferredHeight: visible ? Math.max(38, remoteNoticeRow.implicitHeight + 12) : 0
+            visible: backend.selectedThreadHasRemoteImages && !backend.remoteImagesShown
+            color: theme.surfaceRaised
+
+            RowLayout {
+                id: remoteNoticeRow
+                anchors.fill: parent
+                anchors.leftMargin: 20
+                anchors.rightMargin: 20
+                anchors.topMargin: 6
+                anchors.bottomMargin: 6
+                spacing: 8
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Remote images are blocked to protect your privacy.")
+                    font.pixelSize: Math.max(11, theme.textSize - 1)
+                    color: theme.textMuted
+                    elide: Text.ElideRight
+                }
+                AccentButton {
+                    objectName: "trustSenderImagesBtn"
+                    visible: backend.selectedThreadPrimarySender.length > 0
+                    text: qsTr("Always allow sender")
+                    implicitHeight: 24
+                    onClicked: backend.allowRemoteImagesForSender()
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Always load remote images from %1").arg(backend.selectedThreadPrimarySender)
+                }
+                AccentButton {
+                    objectName: "loadImagesBtn"
+                    text: qsTr("Load Images")
+                    highlighted: true
+                    implicitHeight: 24
+                    onClicked: backend.allowRemoteImagesForThread()
+                }
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 1
+                color: theme.borderColor
+            }
+        }
+
         // Conversation Messages
         Flickable {
             id: msgList
@@ -432,37 +484,6 @@ Rectangle {
                                     flat: true
                                     implicitHeight: 24
                                     onClicked: backend.discardDraftMessage(msgDelegate.messageId)
-                                }
-                            }
-                        }
-
-                        // Remote images notice bar
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 34
-                            visible: msgDelegate.expanded && msgDelegate.hasRemoteImages && !backend.remoteImagesShown
-                            color: theme.surfaceRaised
-                            border.color: theme.borderStrong
-                            radius: Math.min(4, theme.radius)
-
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 10
-                                anchors.rightMargin: 10
-                                spacing: 8
-
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: qsTr("Remote images are blocked to protect your privacy.")
-                                    font.pixelSize: Math.max(11, theme.textSize - 1)
-                                    color: theme.textMuted
-                                    elide: Text.ElideRight
-                                }
-                                AccentButton {
-                                    objectName: "loadImagesBtn"
-                                    text: qsTr("Load Images")
-                                    implicitHeight: 24
-                                    onClicked: backend.allowRemoteImagesForThread()
                                 }
                             }
                         }

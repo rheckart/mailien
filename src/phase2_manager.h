@@ -70,7 +70,21 @@ public:
 
     // Invites
     void rsvpMessageInvite(const QString &messageId, const QString &partStat);
+    void rsvpMessageInviteAsync(const QString &messageId, const QString &partStat,
+                                std::function<void(bool ok, const QString &error)> cb);
     void openInviteInCalendar(const QString &messageId);
+
+    // Programmatic Calendar & Contacts helpers (used by MCP without disturbing UI editor state)
+    QList<EventOccurrence> listOccurrencesInRange(qint64 rangeStartMs, qint64 rangeEndMs,
+                                                  bool onlyVisibleCalendars = false) const;
+    void upsertEventDirect(const QVariantMap &fields,
+                           std::function<void(bool ok, const CalendarEventRecord &ev, const QString &error)> cb);
+    void deleteEventDirect(const QString &eventId,
+                           std::function<void(bool ok, const QString &error)> cb);
+    void upsertContactDirect(const QVariantMap &fields,
+                             std::function<void(bool ok, const ContactRecord &contact, const QString &error)> cb);
+    void deleteContactDirect(const QString &contactId,
+                             std::function<void(bool ok, const QString &error)> cb);
 
     // Tray & settings
     bool keepInTray() const { return m_keepInTray; }

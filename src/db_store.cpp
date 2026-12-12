@@ -517,6 +517,13 @@ bool DbStore::initSchema(QString *errorOut) {
         CREATE INDEX IF NOT EXISTS idx_contacts_book ON contacts(address_book_id, display_name);
         CREATE INDEX IF NOT EXISTS idx_contacts_email ON contacts(primary_email);
 
+        CREATE TABLE IF NOT EXISTS remote_image_allowlist (
+            kind TEXT NOT NULL,
+            value TEXT NOT NULL,
+            created_at INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (kind, value)
+        );
+
         CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
             subject,
             from_name,
@@ -2541,6 +2548,73 @@ bool DbStore::setSetting(const QString &key, const QString &value) {
     const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
     sqlite3_finalize(stmt);
     return ok;
+}
+
+bool DbStore::allowRemoteImages(const QString &kind, const QString &value) {
+    QMutexLocker lock(&m_mutex);
+    if (!m_db)
+        return false;
+    const QString k = kind.trimmed();
+    const QString v = (k == QLatin1String("sender")) ? value.trimmed().toLower() : value.trimmed();
+    if (k.isEmpty() || v.isEmpty())
+        return false;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db,
+                           "INSERT INTO remote_image_allowlist(kind, value, created_at) VALUES (?, ?, ?) "
+                           "ON CONFLICT(kind, value) DO UPDATE SET created_at = excluded.created_at;",
+                           -1, &stmt, nullptr)
+        != SQLITE_OK) {
+        return false;
+    }
+    bindStr(stmt, 1, k);
+    bindStr(stmt, 2, v);
+    sqlite3_bind_int64(stmt, 3, QDateTime::currentMSecsSinceEpoch());
+    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+bool DbStore::disallowRemoteImages(const QString &kind, const QString &value) {
+    QMutexLocker lock(&m_mutex);
+    if (!m_db)
+        return false;
+    const QString k = kind.trimmed();
+    const QString v = (k == QLatin1String("sender")) ? value.trimmed().toLower() : value.trimmed();
+    if (k.isEmpty() || v.isEmpty())
+        return false;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "DELETE FROM remote_image_allowlist WHERE kind = ? AND value = ?;", -1, &stmt, nullptr)
+        != SQLITE_OK) {
+        return false;
+    }
+    bindStr(stmt, 1, k);
+    bindStr(stmt, 2, v);
+    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+QSet<QString> DbStore::allowedRemoteImages(const QString &kind) const {
+    QMutexLocker lock(&m_mutex);
+    QSet<QString> out;
+    if (!m_db)
+        return out;
+    const QString k = kind.trimmed();
+    if (k.isEmpty())
+        return out;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "SELECT value FROM remote_image_allowlist WHERE kind = ?;", -1, &stmt, nullptr)
+        != SQLITE_OK) {
+        return out;
+    }
+    bindStr(stmt, 1, k);
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const QString val = textCol(stmt, 0);
+        if (!val.isEmpty())
+            out.insert(val);
+    }
+    sqlite3_finalize(stmt);
+    return out;
 }
 
 QList<CorrespondentRecord> DbStore::searchCorrespondents(const QString &query, int limit) const {

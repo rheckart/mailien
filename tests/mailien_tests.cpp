@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -37,6 +38,8 @@
 #include "ical_codec.h"
 #include "imap_client.h"
 #include "jmap_provider.h"
+#include "mcp_server.h"
+#include "mcp_transport.h"
 #include "mime_codec.h"
 #include "phase2_manager.h"
 #include "phase2_models.h"
@@ -590,14 +593,16 @@ private slots:
         bool rejectNextSet = false;
 
         server.handler = [&](const MiniHttpServer::Req &req) -> QPair<int, QByteArray> {
-            if (req.path == "/jmap/api/dl/u1/blob_logo")
+            if (req.path == "/jmap/api/dl/u1/blob_logo/logo.png?type=image%2Fpng")
                 return {200, QByteArray("\x89PNG\r\n\x1a\nMOCK", 12)};
+            if (req.path.startsWith("/jmap/api/dl/"))
+                return {404, QByteArray("Not Found: ") + req.path.toUtf8()};
             if (req.path == "/jmap/session") {
                 const QString apiUrl = QString("http://127.0.0.1:%1/jmap/api").arg(server.serverPort());
                 const QJsonObject sess{
                     {"apiUrl", apiUrl},
                     {"uploadUrl", apiUrl + "/upload/{accountId}"},
-                    {"downloadUrl", apiUrl + "/dl/{accountId}/{blobId}"},
+                    {"downloadUrl", apiUrl + "/dl/{accountId}/{blobId}/{name}?type={type}"},
                     {"primaryAccounts", QJsonObject{{"urn:ietf:params:jmap:mail", "u1"}}},
                     {"capabilities", QJsonObject{
                         {"urn:ietf:params:jmap:core", QJsonObject{}},
@@ -768,7 +773,9 @@ private slots:
         engine.fetchMessageBody("test_fm::m::e_plain", [&](bool ok, const QString &) { cidResolved = ok; });
         QTRY_VERIFY(cidResolved);
         const MessageRecord updatedPlain = db.message("test_fm::m::e_plain");
-        QVERIFY(updatedPlain.bodyHtml.contains("data:image/png;base64,"));
+        const QString expectedPngDataUri = QStringLiteral("data:image/png;base64,")
+                                           + QString::fromLatin1(QByteArray("\x89PNG\r\n\x1a\nMOCK", 12).toBase64());
+        QVERIFY(updatedPlain.bodyHtml.contains(expectedPngDataUri));
         QVERIFY(!updatedPlain.bodyHtml.contains("cid:logo.png"));
         QCOMPARE(updatedPlain.attachments.size(), 1);
 
@@ -1036,14 +1043,16 @@ private slots:
         MiniHttpServer server;
         QStringList methodsSeen;
         server.handler = [&](const MiniHttpServer::Req &req) -> QPair<int, QByteArray> {
-            if (req.path == "/jmap/api/dl/u1/blob_logo")
+            if (req.path == "/jmap/api/dl/u1/blob_logo/logo.png?type=image%2Fpng")
                 return {200, QByteArray("\x89PNG\r\n\x1a\nMOCK", 12)};
+            if (req.path.startsWith("/jmap/api/dl/"))
+                return {404, QByteArray("Not Found: ") + req.path.toUtf8()};
             if (req.path == "/jmap/session") {
                 const QString apiUrl = QString("http://127.0.0.1:%1/jmap/api").arg(server.serverPort());
                 const QJsonObject sess{
                     {"apiUrl", apiUrl},
                     {"uploadUrl", apiUrl + "/upload/{accountId}"},
-                    {"downloadUrl", apiUrl + "/dl/{accountId}/{blobId}"},
+                    {"downloadUrl", apiUrl + "/dl/{accountId}/{blobId}/{name}?type={type}"},
                     {"primaryAccounts", QJsonObject{{"urn:ietf:params:jmap:mail", "u1"}}},
                     {"capabilities", QJsonObject{
                         {"urn:ietf:params:jmap:core", QJsonObject{}},
@@ -4422,7 +4431,7 @@ private slots:
                                     + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
                         sock->flush();
                         sock->disconnectFromHost();
-                    } else if (path.startsWith("/jmap/events")) {
+                    } else if (path == "/jmap/events?types=Email,Mailbox&closeafter=no&ping=60") {
                         ++sseConnections;
                         openSseSockets << sock;
                         // Keep socket open without sending data -> triggers zombie watchdog on #1, then sends ping on #2
@@ -4761,6 +4770,801 @@ private slots:
         QCOMPARE(syncBtn->width(), initialSyncWidth);
         QCOMPARE(searchField->width(), initialSearchWidth);
 
+        QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.join('\n')));
+    }
+
+    void inlineCidAndTableImageFixes() {
+        // 1. HtmlSanitizer matches cid: case-insensitively and preserves table cell images with explicit width.
+        QHash<QString, MimeInlinePart> cids;
+        const QByteArray fakeJpg("\xFF\xD8\xFF\xE0JFIF_USPS", 13);
+        cids.insert("<mailer-64367.jpg>", MimeInlinePart{"mailer-64367.jpg", "image/jpeg", fakeJpg});
+        const auto san = HtmlSanitizer::sanitize(
+            "<p><img src=\"cid:MAILER-64367.JPG\" alt=\"campaign\"></p>", cids);
+        QVERIFY(san.sanitizedHtml.contains(QStringLiteral("data:image/jpeg;base64,")
+                                           + QString::fromLatin1(fakeJpg.toBase64())));
+        QVERIFY(!san.sanitizedHtml.contains("cid:", Qt::CaseInsensitive));
+
+        const QString wrapped = HtmlSanitizer::wrapForViewer(
+            "<html><head></head><body><table><tr><td><img src=\"https://www.usps.com/email/id/email-light.png\" width=\"40\" height=\"40\"></td></tr></table></body></html>",
+            "#dfede5", "#142620", "#8bcbb1", "#91ad9f", 14);
+        QVERIFY(wrapped.contains("td img[width], th img[width] { max-width: 100vw; }"));
+
+        // 2. JmapProvider resolves relative RFC 6570 downloadUrl templates without percent-encoding braces.
+        {
+            MiniHttpServer server;
+            QStringList dlPathsSeen;
+            server.handler = [&](const MiniHttpServer::Req &req) -> QPair<int, QByteArray> {
+                if (req.path == "/jmap/session") {
+                    const QJsonObject sess{
+                        {"apiUrl", "/jmap/api"},
+                        {"uploadUrl", "/jmap/upload/{accountId}/"},
+                        {"downloadUrl", "/jmap/download/{accountId}/{blobId}/{name}?type={type}"},
+                        {"primaryAccounts", QJsonObject{{"urn:ietf:params:jmap:mail", "u42"}}},
+                        {"capabilities", QJsonObject{
+                            {"urn:ietf:params:jmap:core", QJsonObject{}},
+                            {"urn:ietf:params:jmap:mail", QJsonObject{}},
+                        }},
+                    };
+                    return {200, QJsonDocument(sess).toJson()};
+                }
+                if (req.path.startsWith("/jmap/download/")) {
+                    dlPathsSeen << req.path;
+                    if (req.path == "/jmap/download/u42/G_usps_1/mailer-64367.jpg?type=image%2Fjpeg")
+                        return {200, fakeJpg};
+                    return {404, "bad template"};
+                }
+                return {404, "not found"};
+            };
+            QVERIFY(server.start());
+
+            DbStore db(":memory:");
+            QVERIFY(db.open());
+            InMemorySecretStore secrets;
+            AccountRecord acc;
+            acc.id = "fm_rel";
+            acc.provider = "fastmail_jmap";
+            acc.email = "rob@fastmail.example";
+            acc.serverUrl = QString("http://127.0.0.1:%1/jmap/session").arg(server.serverPort());
+            QVERIFY(db.upsertAccount(acc));
+            secrets.storeSecret(acc.id, "jmap_token", "fmu1-rel");
+
+            MessageRecord m;
+            m.id = "fm_rel::m::usps1";
+            m.accountId = acc.id;
+            m.remoteId = "usps1";
+            m.threadId = "fm_rel::t::usps1";
+            m.remoteThreadId = "usps1";
+            m.subject = "USPS Informed Delivery";
+            m.bodyHtml = "<p><img src=\"cid:mailer-64367.jpg\" alt=\"campaign\"></p>";
+            m.hasAttachments = true;
+            AttachmentRecord att;
+            att.id = "fm_rel::m::usps1::a::0";
+            att.messageId = m.id;
+            att.blobId = "G_usps_1";
+            att.filename = "mailer-64367.jpg";
+            att.mimeType = "image/jpeg";
+            att.sizeBytes = fakeJpg.size();
+            att.contentId = "mailer-64367.jpg";
+            att.isInline = true;
+            m.attachments << att;
+            QVERIFY(db.upsertMessagesBatch(acc.id, {m}, false));
+
+            JmapProvider provider(acc, &db, &secrets);
+            bool ok = false;
+            provider.fetchMessageBody(m.id, [&](bool success, const QString &) { ok = success; });
+            QTRY_VERIFY(ok);
+            QCOMPARE(dlPathsSeen, QStringList{"/jmap/download/u42/G_usps_1/mailer-64367.jpg?type=image%2Fjpeg"});
+            const MessageRecord resolved = db.message(m.id);
+            QVERIFY(resolved.bodyHtml.contains(QStringLiteral("data:image/jpeg;base64,")
+                                               + QString::fromLatin1(fakeJpg.toBase64())));
+            QVERIFY(!resolved.bodyHtml.contains("cid:mailer-64367.jpg"));
+            QCOMPARE(resolved.attachments.size(), 1);
+        }
+
+        // 3. GmailApiProvider::fetchMessageBody resolves cid: inline images backed by Gmail attachmentIds.
+        {
+            MiniHttpServer server;
+            int attFetches = 0;
+            server.handler = [&](const MiniHttpServer::Req &req) -> QPair<int, QByteArray> {
+                if (req.path == "/messages/gm_usps/attachments/ATT_CID_1") {
+                    ++attFetches;
+                    const QString b64url = QString::fromLatin1(fakeJpg.toBase64(QByteArray::Base64UrlEncoding));
+                    return {200, QJsonDocument(QJsonObject{{"size", fakeJpg.size()}, {"data", b64url}}).toJson()};
+                }
+                return {404, "not found"};
+            };
+            QVERIFY(server.start());
+
+            DbStore db(":memory:");
+            QVERIFY(db.open());
+            InMemorySecretStore secrets;
+            AccountRecord acc;
+            acc.id = "gm_cid";
+            acc.provider = "gmail_oauth";
+            acc.email = "rob@gmail.example";
+            acc.serverUrl = QString("http://127.0.0.1:%1").arg(server.serverPort());
+            QVERIFY(db.upsertAccount(acc));
+            secrets.storeSecret(acc.id, "gmail_access_token", "ya29.test");
+
+            MessageRecord m;
+            m.id = "gm_cid::m::gm_usps";
+            m.accountId = acc.id;
+            m.remoteId = "gm_usps";
+            m.threadId = "gm_cid::t::gm_usps";
+            m.remoteThreadId = "gm_usps";
+            m.subject = "USPS Informed Delivery";
+            m.bodyHtml = "<p><img src=\"cid:mailer-64367.jpg\" alt=\"campaign\"></p>";
+            m.hasAttachments = true;
+            AttachmentRecord att;
+            att.id = "gm_cid::m::gm_usps::a::0";
+            att.messageId = m.id;
+            att.blobId = "ATT_CID_1";
+            att.filename = "mailer-64367.jpg";
+            att.mimeType = "image/jpeg";
+            att.sizeBytes = fakeJpg.size();
+            att.contentId = "mailer-64367.jpg";
+            att.isInline = true;
+            m.attachments << att;
+            QVERIFY(db.upsertMessagesBatch(acc.id, {m}, false));
+
+            GmailApiProvider provider(acc, &db, &secrets);
+            bool ok = false;
+            provider.fetchMessageBody(m.id, [&](bool success, const QString &) { ok = success; });
+            QTRY_VERIFY(ok);
+            QCOMPARE(attFetches, 1);
+            const MessageRecord resolved = db.message(m.id);
+            QVERIFY(resolved.bodyHtml.contains(QStringLiteral("data:image/jpeg;base64,")
+                                               + QString::fromLatin1(fakeJpg.toBase64())));
+            QVERIFY(!resolved.bodyHtml.contains("cid:mailer-64367.jpg"));
+            QCOMPARE(resolved.attachments.size(), 1);
+        }
+    }
+
+    void stickyRemoteImagesBarAndPersistedAllowlist() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        DbStore db(":memory:");
+        QVERIFY(db.open());
+        InMemorySecretStore secrets;
+
+        AccountRecord acc;
+        acc.id = "acc_rem";
+        acc.provider = "fastmail_jmap";
+        acc.email = "rob@fastmail.example";
+        QVERIFY(db.upsertAccount(acc));
+        MailboxRecord mb;
+        mb.id = "acc_rem::mb::in";
+        mb.accountId = acc.id;
+        mb.remoteId = "in";
+        mb.name = "Inbox";
+        mb.role = "inbox";
+        QVERIFY(db.upsertMailboxes(acc.id, {mb}));
+
+        auto makeMsg = [&](const QString &rid, const QString &tid, const QString &from, bool hasRemote) {
+            MessageRecord m;
+            m.id = acc.id + "::m::" + rid;
+            m.accountId = acc.id;
+            m.remoteId = rid;
+            m.threadId = acc.id + "::t::" + tid;
+            m.remoteThreadId = tid;
+            m.remoteMailboxIds = {"in"};
+            m.fromEmail = from;
+            m.subject = "Digest " + rid;
+            m.bodyHtml = hasRemote ? "<p><img src=\"https://www.usps.com/email/id/email-light.png\" width=\"40\"></p>"
+                                   : "<p>Plain body</p>";
+            m.hasRemoteImages = hasRemote;
+            m.dateMs = 1700000000000;
+            return m;
+        };
+
+        QVERIFY(db.upsertMessagesBatch(acc.id, {
+            makeMsg("m1", "t1", "usps@informeddelivery.usps.com", true),
+            makeMsg("m2", "t2", "usps@informeddelivery.usps.com", true),
+            makeMsg("m3", "t3", "other@sender.example", true),
+            makeMsg("m4", "t4", "plain@sender.example", false),
+        }, false));
+
+        // 1. Persisted per-thread approval survives a fresh Backend instance.
+        {
+            Backend b1(&theme, &db, &secrets, nullptr, false, false);
+            b1.selectThread("acc_rem::t::t3");
+            QCOMPARE(b1.selectedThreadHasRemoteImages(), true);
+            QCOMPARE(b1.selectedThreadPrimarySender(), QString("other@sender.example"));
+            QCOMPARE(b1.remoteImagesShown(), false);
+            b1.allowRemoteImagesForThread();
+            QCOMPARE(b1.remoteImagesShown(), true);
+        }
+        {
+            Backend b2(&theme, &db, &secrets, nullptr, false, false);
+            b2.selectThread("acc_rem::t::t3");
+            QCOMPARE(b2.remoteImagesShown(), true);
+            b2.selectThread("acc_rem::t::t1");
+            QCOMPARE(b2.remoteImagesShown(), false);
+
+            // 2. Persisted per-sender approval unlocks other threads from that sender and survives restart.
+            b2.allowRemoteImagesForSender();
+            QCOMPARE(b2.remoteImagesShown(), true);
+            QCOMPARE(b2.trustedImageSenders(), QStringList{"usps@informeddelivery.usps.com"});
+            b2.selectThread("acc_rem::t::t2");
+            QCOMPARE(b2.remoteImagesShown(), true);
+        }
+        {
+            Backend b3(&theme, &db, &secrets, nullptr, false, false);
+            b3.selectThread("acc_rem::t::t2");
+            QCOMPARE(b3.remoteImagesShown(), true);
+            b3.removeTrustedImageSender("usps@informeddelivery.usps.com");
+            QCOMPARE(b3.remoteImagesShown(), false);
+            QVERIFY(b3.trustedImageSenders().isEmpty());
+        }
+
+        // 3. Sticky notice bar lives outside msgList (above Flickable) and toggles with selection & approval.
+        QFile readerQml(":/ReaderPane.qml");
+        QVERIFY(readerQml.open(QIODevice::ReadOnly));
+        const QByteArray readerSrc = readerQml.readAll();
+        QVERIFY(readerSrc.indexOf("objectName: \"remoteImagesBar\"") > 0);
+        QVERIFY(readerSrc.indexOf("objectName: \"remoteImagesBar\"")
+                < readerSrc.indexOf("objectName: \"threadMessagesList\""));
+        QVERIFY(readerSrc.contains("objectName: \"trustSenderImagesBtn\""));
+
+        Backend bQml(&theme, &db, &secrets, nullptr, false, false);
+        QQmlApplicationEngine engine;
+        QStringList qmlWarnings;
+        connect(&engine, &QQmlApplicationEngine::warnings, this, [&](const QList<QQmlError> &errs) {
+            for (const auto &e : errs)
+                qmlWarnings << e.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &bQml);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(window);
+
+        auto *bar = window->findChild<QQuickItem *>(QStringLiteral("remoteImagesBar"));
+        auto *msgList = window->findChild<QQuickItem *>(QStringLiteral("threadMessagesList"));
+        QVERIFY(bar);
+        QVERIFY(msgList);
+
+        bQml.selectThread("acc_rem::t::t1");
+        QCoreApplication::processEvents();
+        QCOMPARE(bar->isVisible(), true);
+        // Sticky bar sits above msgList, not inside it.
+        QVERIFY(bar->y() + bar->height() <= msgList->y() + 1);
+
+        bQml.selectThread("acc_rem::t::t4");
+        QCoreApplication::processEvents();
+        QCOMPARE(bar->isVisible(), false);
+
+        bQml.selectThread("acc_rem::t::t1");
+        QCoreApplication::processEvents();
+        QCOMPARE(bar->isVisible(), true);
+        bQml.allowRemoteImagesForSender();
+        QCoreApplication::processEvents();
+        QCOMPARE(bar->isVisible(), false);
+        QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.join('\n')));
+    }
+
+    void mcpServerProtocolMailCalendarContacts() {
+        DbStore db(":memory:");
+        QVERIFY(db.open());
+        DemoSeed::seed(&db);
+        InMemorySecretStore secrets;
+        SyncEngine sync(&db, &secrets);
+        Phase2Manager phase2(&db, &secrets, &sync, true);
+        McpServer mcp(&db, &sync, &phase2, true);
+
+        auto rpcSync = [&](const QJsonObject &req) -> QJsonObject {
+            QByteArray rawResp;
+            bool done = false;
+            mcp.handlePayload(QJsonDocument(req).toJson(QJsonDocument::Compact), [&](const QByteArray &r) {
+                rawResp = r;
+                done = true;
+            });
+            QElapsedTimer t;
+            t.start();
+            while (!done && t.elapsed() < 3000)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            if (!done || rawResp.isEmpty())
+                return {};
+            return QJsonDocument::fromJson(rawResp).object();
+        };
+
+        auto callTool = [&](const QString &name, const QJsonObject &args = {}) -> QJsonObject {
+            const QJsonObject resp = rpcSync(QJsonObject{
+                {"jsonrpc", "2.0"},
+                {"id", 1},
+                {"method", "tools/call"},
+                {"params", QJsonObject{{"name", name}, {"arguments", args}}}});
+            return resp.value("result").toObject();
+        };
+
+        // 1. Handshake, notification, ping, tools/list, resources, prompts, batch
+        {
+            const QJsonObject initResp = rpcSync({
+                {"jsonrpc", "2.0"}, {"id", 10}, {"method", "initialize"},
+                {"params", QJsonObject{{"protocolVersion", "2025-03-26"}, {"clientInfo", QJsonObject{{"name", "antigravity"}}}}}});
+            QCOMPARE(initResp.value("result").toObject().value("protocolVersion").toString(), QString("2025-03-26"));
+            QCOMPARE(initResp.value("result").toObject().value("serverInfo").toObject().value("name").toString(), QString("mailien"));
+
+            // Notification produces empty response
+            const QJsonObject notifResp = rpcSync({{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}});
+            QVERIFY(notifResp.isEmpty());
+
+            const QJsonObject pingResp = rpcSync({{"jsonrpc", "2.0"}, {"id", 11}, {"method", "ping"}});
+            QVERIFY(pingResp.contains("result"));
+
+            const QJsonObject toolsResp = rpcSync({{"jsonrpc", "2.0"}, {"id", 12}, {"method", "tools/list"}});
+            const QJsonArray tools = toolsResp.value("result").toObject().value("tools").toArray();
+            QVERIFY(tools.size() >= 25);
+
+            const QJsonObject resList = rpcSync({{"jsonrpc", "2.0"}, {"id", 13}, {"method", "resources/list"}});
+            QVERIFY(resList.value("result").toObject().value("resources").toArray().size() >= 3);
+
+            const QJsonObject resRead = rpcSync({
+                {"jsonrpc", "2.0"}, {"id", 14}, {"method", "resources/read"},
+                {"params", QJsonObject{{"uri", "mailien://inbox/summary"}}}});
+            QVERIFY(!resRead.value("result").toObject().value("contents").toArray().isEmpty());
+
+            const QJsonObject promptGet = rpcSync({
+                {"jsonrpc", "2.0"}, {"id", 15}, {"method", "prompts/get"},
+                {"params", QJsonObject{{"name", "triage_inbox"}}}});
+            QVERIFY(!promptGet.value("result").toObject().value("messages").toArray().isEmpty());
+
+            // Batch JSON-RPC support (one request + one notification -> array of 1 response)
+            QByteArray batchResp;
+            bool batchDone = false;
+            const QJsonArray batchReq{
+                QJsonObject{{"jsonrpc", "2.0"}, {"id", "b1"}, {"method", "ping"}},
+                QJsonObject{{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}};
+            mcp.handlePayload(QJsonDocument(batchReq).toJson(QJsonDocument::Compact), [&](const QByteArray &r) {
+                batchResp = r;
+                batchDone = true;
+            });
+            QTRY_VERIFY(batchDone);
+            const QJsonArray batchArr = QJsonDocument::fromJson(batchResp).array();
+            QCOMPARE(batchArr.size(), 1);
+            QCOMPARE(batchArr.first().toObject().value("id").toString(), QString("b1"));
+        }
+
+        // 2. Accounts, mailboxes, threads, search, get_thread, get_message, download_attachment
+        const QJsonObject accs = callTool("list_accounts").value("structuredContent").toObject();
+        QVERIFY(accs.value("ok").toBool());
+        QVERIFY(accs.value("count").toInt() >= 2);
+
+        const QJsonObject mbs = callTool("list_mailboxes").value("structuredContent").toObject();
+        QVERIFY(mbs.value("ok").toBool());
+        QVERIFY(mbs.value("count").toInt() > 0);
+
+        const QJsonObject listInbox = callTool("list_threads", {{"scope", "inbox"}, {"limit", 10}})
+                                          .value("structuredContent").toObject();
+        QVERIFY(listInbox.value("ok").toBool());
+        const QJsonArray inboxThreads = listInbox.value("threads").toArray();
+        QVERIFY(!inboxThreads.isEmpty());
+        const QString firstThreadId = inboxThreads.first().toObject().value("id").toString();
+
+        const QJsonObject threadDetail = callTool("get_thread", {{"thread_id", firstThreadId}, {"format", "both"}})
+                                             .value("structuredContent").toObject();
+        QVERIFY(threadDetail.value("ok").toBool());
+        const QJsonArray msgs = threadDetail.value("messages").toArray();
+        QVERIFY(!msgs.isEmpty());
+        const QString firstMsgId = msgs.first().toObject().value("id").toString();
+
+        const QJsonObject msgDetail = callTool("get_message", {{"message_id", firstMsgId}})
+                                          .value("structuredContent").toObject();
+        QVERIFY(msgDetail.value("ok").toBool());
+        QCOMPARE(msgDetail.value("id").toString(), firstMsgId);
+
+        const QJsonObject searched = callTool("search_emails", {{"query", threadDetail.value("subject").toString().section(' ', 0, 0)}})
+                                         .value("structuredContent").toObject();
+        QVERIFY(searched.value("ok").toBool());
+        QVERIFY(searched.value("count").toInt() >= 1);
+
+        // Find any attachment in demo messages and test download_attachment
+        QString demoAttId;
+        for (const auto &v : inboxThreads) {
+            const auto tMsgs = db.threadMessages(v.toObject().value("id").toString());
+            for (const auto &m : tMsgs) {
+                if (!m.attachments.isEmpty()) {
+                    demoAttId = m.attachments.first().id;
+                    break;
+                }
+            }
+            if (!demoAttId.isEmpty())
+                break;
+        }
+        if (!demoAttId.isEmpty()) {
+            QTemporaryDir attDir;
+            QVERIFY(attDir.isValid());
+            const QString dest = attDir.filePath("downloaded.txt");
+            const QJsonObject attRes = callTool("download_attachment", {
+                {"attachment_id", demoAttId}, {"dest_path", dest}, {"include_text", true}})
+                .value("structuredContent").toObject();
+            QVERIFY(attRes.value("ok").toBool());
+            QVERIFY(QFile::exists(dest));
+            QVERIFY(attRes.value("text_content").toString().contains("Mailien demo attachment"));
+        }
+
+        // 3. Organize, star, read/unread, trash, untrash, permanent delete + policy enforcement
+        QVERIFY(callTool("update_thread", {{"action", "star"}, {"thread_id", firstThreadId}})
+                    .value("structuredContent").toObject().value("ok").toBool());
+        QVERIFY(db.thread(firstThreadId).isStarred);
+
+        QVERIFY(callTool("update_thread", {{"action", "mark_read"}, {"thread_id", firstThreadId}})
+                    .value("structuredContent").toObject().value("ok").toBool());
+        QCOMPARE(db.thread(firstThreadId).unreadCount, 0);
+
+        QVERIFY(callTool("delete_thread", {{"thread_id", firstThreadId}})
+                    .value("structuredContent").toObject().value("ok").toBool());
+        QVERIFY(callTool("update_thread", {{"action", "untrash"}, {"thread_id", firstThreadId}})
+                    .value("structuredContent").toObject().value("ok").toBool());
+
+        // Permanent delete without confirm_permanent fails
+        const QJsonObject noConfirm = callTool("delete_thread", {{"thread_id", firstThreadId}, {"permanent", true}});
+        QVERIFY(noConfirm.value("isError").toBool());
+
+        // Policy blocks permanent delete when allowPermanentDelete=false
+        mcp.setPolicy({true, true, false});
+        const QJsonObject blockedPurge = callTool("delete_thread", {
+            {"thread_id", firstThreadId}, {"permanent", true}, {"confirm_permanent", true}});
+        QVERIFY(blockedPurge.value("isError").toBool());
+
+        // Policy blocks sending when allowSend=false, but reply_to_message(as_draft=true) still succeeds
+        mcp.setPolicy({true, false, true});
+        const QJsonObject blockedSend = callTool("send_email", {
+            {"to", "someone@example.com"}, {"subject", "Blocked"}, {"body_text", "Hello"}});
+        QVERIFY(blockedSend.value("isError").toBool());
+
+        const QJsonObject replyDraft = callTool("reply_to_message", {
+            {"thread_id", firstThreadId}, {"body_text", "Thanks, will follow up."}, {"as_draft", true}, {"reply_all", true}})
+            .value("structuredContent").toObject();
+        QVERIFY(replyDraft.value("ok").toBool());
+        QVERIFY(replyDraft.value("saved_as_draft").toBool());
+        const QString replyDraftId = replyDraft.value("draft_id").toString();
+        QVERIFY(!replyDraftId.isEmpty());
+
+        // Re-enable full policy and test send_draft, save_draft, list_drafts, delete_draft, forward_message, send_email
+        mcp.setPolicy({true, true, true});
+        const QJsonObject draftsList = callTool("list_drafts").value("structuredContent").toObject();
+        QVERIFY(draftsList.value("ok").toBool());
+        QVERIFY(draftsList.value("count").toInt() >= 1);
+
+        QVERIFY(callTool("send_draft", {{"draft_id", replyDraftId}})
+                    .value("structuredContent").toObject().value("ok").toBool());
+
+        const QJsonObject savedDraft = callTool("save_draft", {
+            {"to", "bob@example.com"}, {"subject", "Draft Subj"}, {"body_text", "Draft body"}})
+            .value("structuredContent").toObject();
+        QVERIFY(savedDraft.value("ok").toBool());
+        const QString newDraftId = savedDraft.value("draft_id").toString();
+        QVERIFY(callTool("delete_draft", {{"draft_id", newDraftId}})
+                    .value("structuredContent").toObject().value("ok").toBool());
+
+        QVERIFY(callTool("forward_message", {
+            {"message_id", firstMsgId}, {"to", "fwd@example.com"}, {"body_text", "FYI"}})
+            .value("structuredContent").toObject().value("ok").toBool());
+
+        QVERIFY(callTool("send_email", {
+            {"to", QJsonArray{"alice@example.com", "bob@example.com"}},
+            {"subject", "Direct MCP Send"}, {"body_text", "Hello from MCP!"}})
+            .value("structuredContent").toObject().value("ok").toBool());
+
+        // 4. Calendar & Contacts CRUD over MCP
+        const QJsonObject cals = callTool("list_calendars").value("structuredContent").toObject();
+        QVERIFY(cals.value("ok").toBool());
+        QVERIFY(cals.value("count").toInt() >= 1);
+
+        const QString today = QDate::currentDate().toString(Qt::ISODate);
+        const QJsonObject createdEv = callTool("save_calendar_event", {
+            {"title", "MCP Planning Sync"},
+            {"start_date", today}, {"start_time", "14:00"}, {"end_time", "15:00"},
+            {"location", "Room 42"}, {"attendees", "alex@example.com"}})
+            .value("structuredContent").toObject();
+        QVERIFY(createdEv.value("ok").toBool());
+        const QString evId = createdEv.value("event").toObject().value("id").toString();
+        QVERIFY(!evId.isEmpty());
+
+        const QJsonObject listedEvs = callTool("list_calendar_events", {{"start_date", today}, {"end_date", today}})
+                                          .value("structuredContent").toObject();
+        QVERIFY(listedEvs.value("ok").toBool());
+        bool foundCreatedEv = false;
+        for (const auto &v : listedEvs.value("events").toArray()) {
+            if (v.toObject().value("event_id").toString() == evId)
+                foundCreatedEv = true;
+        }
+        QVERIFY(foundCreatedEv);
+
+        QVERIFY(callTool("delete_calendar_event", {{"event_id", evId}})
+                    .value("structuredContent").toObject().value("ok").toBool());
+
+        const QJsonObject books = callTool("list_address_books").value("structuredContent").toObject();
+        QVERIFY(books.value("ok").toBool());
+        QVERIFY(books.value("count").toInt() >= 1);
+
+        const QJsonObject createdContact = callTool("save_contact", {
+            {"display_name", "Ada Lovelace"}, {"email", "ada@analytical.engine"}, {"organization", "Engine Co"}})
+            .value("structuredContent").toObject();
+        QVERIFY(createdContact.value("ok").toBool());
+        const QString contactId = createdContact.value("contact").toObject().value("id").toString();
+        QVERIFY(!contactId.isEmpty());
+
+        const QJsonObject foundContacts = callTool("search_contacts", {{"query", "Lovelace"}})
+                                              .value("structuredContent").toObject();
+        QVERIFY(foundContacts.value("ok").toBool());
+        QVERIFY(foundContacts.value("count").toInt() >= 1);
+
+        QVERIFY(callTool("delete_contact", {{"contact_id", contactId}})
+                    .value("structuredContent").toObject().value("ok").toBool());
+
+        // 5. Server-verified mutation & send on a non-demo mock provider
+        {
+            class MockMcpMailProvider : public MailProvider {
+            public:
+                QString accId;
+                QStringList executedOps;
+                QList<DraftRecord> sentDrafts;
+                MockMcpMailProvider(const QString &id, QObject *p = nullptr) : MailProvider(p), accId(id) {}
+                QString accountId() const override { return accId; }
+                QString providerType() const override { return "fastmail_jmap"; }
+                void testConnection(std::function<void(bool, const QString &, bool)> cb) override { cb(true, {}, false); }
+                void syncInitial(std::function<void(const SyncSummary &)> cb) override { cb({true, false, 0, {}, {}, {}}); }
+                void syncChanges(std::function<void(const SyncSummary &)> cb) override { cb({true, false, 0, {}, {}, {}}); }
+                void syncMailbox(const QString &, std::function<void(const SyncSummary &)> cb) override { cb({true, false, 0, {}, {}, {}}); }
+                void fetchMessageBody(const QString &, std::function<void(bool, const QString &)> cb) override { cb(true, {}); }
+                void downloadAttachment(const QString &, const QString &, std::function<void(bool, const QString &)> cb) override { cb(true, {}); }
+                void executeMutation(const OutboxOpRecord &op, std::function<void(const MutationOutcome &)> cb) override {
+                    executedOps << op.opType;
+                    cb({MutationOutcome::Succeeded, {}});
+                }
+                void sendMessage(const DraftRecord &draft, const IdentityRecord &,
+                                 std::function<void(const MutationOutcome &, const QString &)> cb) override {
+                    sentDrafts << draft;
+                    cb({MutationOutcome::Succeeded, {}}, "sent_remote_1");
+                }
+                void startPush() override {}
+                void stopPush() override {}
+            };
+
+            DbStore liveDb(":memory:");
+            QVERIFY(liveDb.open());
+            AccountRecord acc;
+            acc.id = "test_mcp_live";
+            acc.provider = "fastmail_jmap";
+            acc.email = "me@live.test";
+            QVERIFY(liveDb.upsertAccount(acc));
+            IdentityRecord idRec;
+            idRec.id = "test_mcp_live::id1";
+            idRec.accountId = acc.id;
+            idRec.name = "Me";
+            idRec.email = "me@live.test";
+            idRec.isDefault = true;
+            QVERIFY(liveDb.replaceIdentities(acc.id, {idRec}));
+            MailboxRecord inboxMb;
+            inboxMb.id = acc.id + "::mb::inbox";
+            inboxMb.accountId = acc.id;
+            inboxMb.remoteId = "mb_inbox";
+            inboxMb.name = "Inbox";
+            inboxMb.fullPath = "Inbox";
+            inboxMb.role = "inbox";
+            MailboxRecord trashMb;
+            trashMb.id = acc.id + "::mb::trash";
+            trashMb.accountId = acc.id;
+            trashMb.remoteId = "mb_trash";
+            trashMb.name = "Trash";
+            trashMb.fullPath = "Trash";
+            trashMb.role = "trash";
+            QVERIFY(liveDb.upsertMailboxes(acc.id, {inboxMb, trashMb}));
+            MessageRecord m;
+            m.accountId = acc.id;
+            m.remoteId = "rm1";
+            m.remoteThreadId = "rt1";
+            m.rfcMessageId = "<rm1@live.test>";
+            m.fromName = "Sender";
+            m.fromEmail = "sender@outside.test";
+            m.to = {{"Me", "me@live.test"}};
+            m.subject = "Quarterly Update";
+            m.bodyText = "Please review Q4 numbers.";
+            m.dateMs = QDateTime::currentMSecsSinceEpoch();
+            m.remoteMailboxIds = {"mb_inbox"};
+            QVERIFY(liveDb.upsertMessagesBatch(acc.id, {m}, true));
+
+            InMemorySecretStore liveSecrets;
+            SyncEngine liveSync(&liveDb, &liveSecrets);
+            auto *mockProv = new MockMcpMailProvider(acc.id);
+            liveSync.registerProviderForTest(acc.id, mockProv);
+            McpServer liveMcp(&liveDb, &liveSync, nullptr, false);
+
+            const QString tid = acc.id + "::t::rt1";
+            QByteArray rawOut;
+            bool done = false;
+            liveMcp.handlePayload(QJsonDocument(QJsonObject{
+                {"jsonrpc", "2.0"}, {"id", 99}, {"method", "tools/call"},
+                {"params", QJsonObject{
+                    {"name", "update_thread"},
+                    {"arguments", QJsonObject{{"action", "archive"}, {"thread_id", tid}}}}}}).toJson(QJsonDocument::Compact),
+                [&](const QByteArray &r) { rawOut = r; done = true; });
+            QTRY_VERIFY_WITH_TIMEOUT(done, 3000);
+            const QJsonObject sc = QJsonDocument::fromJson(rawOut).object()
+                                       .value("result").toObject().value("structuredContent").toObject();
+            QVERIFY(sc.value("ok").toBool());
+            QCOMPARE(sc.value("results").toArray().first().toObject().value("status").toString(), QString("verified"));
+            QCOMPARE(mockProv->executedOps, QStringList{"archive"});
+
+            // Reply sends with proper In-Reply-To & threadRemoteId
+            done = false;
+            liveMcp.handlePayload(QJsonDocument(QJsonObject{
+                {"jsonrpc", "2.0"}, {"id", 100}, {"method", "tools/call"},
+                {"params", QJsonObject{
+                    {"name", "reply_to_message"},
+                    {"arguments", QJsonObject{{"thread_id", tid}, {"body_text", "Looks great!"}}}}}}).toJson(QJsonDocument::Compact),
+                [&](const QByteArray &r) { rawOut = r; done = true; });
+            QTRY_VERIFY_WITH_TIMEOUT(done, 3000);
+            QCOMPARE(mockProv->sentDrafts.size(), 1);
+            QCOMPARE(mockProv->sentDrafts.first().replyToMessageId, QString("<rm1@live.test>"));
+            QCOMPARE(mockProv->sentDrafts.first().threadRemoteId, QString("rt1"));
+            QCOMPARE(mockProv->sentDrafts.first().subject, QString("Re: Quarterly Update"));
+        }
+    }
+
+    void mcpTransportsAndCliEndToEnd() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Theme theme(dir.path());
+        DbStore db(dir.filePath("mcp_test.db"));
+        QVERIFY(db.open());
+        DemoSeed::seed(&db);
+        InMemorySecretStore secrets;
+        Backend backend(&theme, &db, &secrets, nullptr, true, false);
+
+        // 1. Backend MCP settings & JSON config snippets
+        QVERIFY(backend.mcpEnabled());
+        QVERIFY(backend.mcpAllowSend());
+        QVERIFY(backend.mcpAllowPermanentDelete());
+        QVERIFY(!backend.mcpHttpEnabled());
+        QVERIFY(backend.mcpToolCount() >= 25);
+        QVERIFY(backend.mcpStdioConfigJson().contains("\"--mcp\""));
+        QVERIFY(backend.mcpHttpConfigJson().contains("Authorization"));
+
+        const QString oldToken = backend.mcpHttpToken();
+        QVERIFY(!oldToken.isEmpty());
+        backend.regenerateMcpHttpToken();
+        QVERIFY(backend.mcpHttpToken() != oldToken);
+
+        backend.setMcpAllowSend(false);
+        QCOMPARE(db.setting("mcp_allow_send"), QString("0"));
+        backend.setMcpAllowSend(true);
+
+        // 2. Local UNIX Socket transport round-trip
+        const QString sockName = QStringLiteral("mailien-mcp-test-%1").arg(QUuid::createUuid().toString(QUuid::Id128));
+        McpLocalSocketServer localServer(backend.mcpServer());
+        QVERIFY(localServer.start(sockName));
+        QVERIFY(localServer.isRunning());
+        {
+            QLocalSocket client;
+            client.connectToServer(sockName);
+            QVERIFY(client.waitForConnected(1500));
+            client.write(R"({"jsonrpc":"2.0","id":1,"method":"ping"})" "\n");
+            client.flush();
+            QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 1500);
+            const QByteArray line = client.readLine().trimmed();
+            const QJsonObject obj = QJsonDocument::fromJson(line).object();
+            QCOMPARE(obj.value("id").toInt(), 1);
+            QVERIFY(obj.contains("result"));
+        }
+
+        // 3. Streamable HTTP transport: /health, auth 401, Origin 403, valid Bearer 200, notification 202
+        McpHttpServer httpServer(backend.mcpServer());
+        httpServer.setBearerToken(QStringLiteral("test-secret-token-123"));
+        QVERIFY(httpServer.start(0)); // ephemeral localhost port
+        QVERIFY(httpServer.isRunning());
+        const quint16 port = httpServer.port();
+        QVERIFY(port > 0);
+
+        auto sendRawHttp = [&](const QByteArray &rawReq) -> QByteArray {
+            QTcpSocket s;
+            s.connectToHost(QHostAddress::LocalHost, port);
+            if (!s.waitForConnected(1500))
+                return {};
+            s.write(rawReq);
+            s.flush();
+            QByteArray resp;
+            QElapsedTimer t;
+            t.start();
+            while (t.elapsed() < 2000 && s.state() != QAbstractSocket::UnconnectedState) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                if (s.bytesAvailable() > 0)
+                    resp += s.readAll();
+            }
+            resp += s.readAll();
+            return resp;
+        };
+
+        const QByteArray healthResp = sendRawHttp("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        QVERIFY(healthResp.startsWith("HTTP/1.1 200 OK"));
+        QVERIFY(healthResp.contains("\"mailien\""));
+
+        const QByteArray unauthResp = sendRawHttp(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}");
+        QVERIFY(unauthResp.startsWith("HTTP/1.1 401 Unauthorized"));
+
+        const QByteArray badOriginResp = sendRawHttp(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\n"
+            "Authorization: Bearer test-secret-token-123\r\nContent-Length: 2\r\n\r\n{}");
+        QVERIFY(badOriginResp.startsWith("HTTP/1.1 403 Forbidden"));
+
+        const QByteArray body = R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"list_accounts","arguments":{}}})";
+        const QByteArray okResp = sendRawHttp(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+            "Authorization: Bearer test-secret-token-123\r\nContent-Length: "
+            + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+        QVERIFY(okResp.startsWith("HTTP/1.1 200 OK"));
+        const QByteArray jsonPart = okResp.mid(okResp.indexOf("\r\n\r\n") + 4);
+        const QJsonObject httpRpc = QJsonDocument::fromJson(jsonPart).object();
+        QCOMPARE(httpRpc.value("id").toInt(), 7);
+        QVERIFY(httpRpc.value("result").toObject().value("structuredContent").toObject().value("ok").toBool());
+
+        const QByteArray notifBody = R"({"jsonrpc":"2.0","method":"notifications/initialized"})";
+        const QByteArray notifHttp = sendRawHttp(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+            "Authorization: Bearer test-secret-token-123\r\nContent-Length: "
+            + QByteArray::number(notifBody.size()) + "\r\n\r\n" + notifBody);
+        QVERIFY(notifHttp.startsWith("HTTP/1.1 202 Accepted"));
+
+        // 4. End-to-end CLI subprocess: `mailien --mcp --demo` over stdio
+        const QString mailienBin = QCoreApplication::applicationDirPath() + "/mailien";
+        if (QFile::exists(mailienBin)) {
+            QProcess proc;
+            proc.start(mailienBin, {"--mcp", "--demo"});
+            QVERIFY(proc.waitForStarted(3000));
+            proc.write(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}})" "\n");
+            proc.write(R"({"jsonrpc":"2.0","method":"notifications/initialized"})" "\n");
+            proc.write(R"({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_threads","arguments":{"scope":"inbox","limit":3}}})" "\n");
+            proc.closeWriteChannel();
+            QVERIFY(proc.waitForFinished(5000));
+            QCOMPARE(proc.exitCode(), 0);
+            const QList<QByteArray> outLines = proc.readAllStandardOutput().trimmed().split('\n');
+            QCOMPARE(outLines.size(), 2);
+            const QJsonObject r1 = QJsonDocument::fromJson(outLines[0]).object();
+            const QJsonObject r2 = QJsonDocument::fromJson(outLines[1]).object();
+            QCOMPARE(r1.value("id").toInt(), 1);
+            QCOMPARE(r1.value("result").toObject().value("serverInfo").toObject().value("name").toString(), QString("mailien"));
+            QCOMPARE(r2.value("id").toInt(), 2);
+            QVERIFY(r2.value("result").toObject().value("structuredContent").toObject().value("ok").toBool());
+            QVERIFY(r2.value("result").toObject().value("structuredContent").toObject().value("count").toInt() >= 1);
+
+            // 5. End-to-end CLI bridge: `mailien --mcp --mcp-socket <sockName>` proxies through localServer!
+            QProcess bridgeProc;
+            bridgeProc.start(mailienBin, {"--mcp", "--mcp-socket", sockName});
+            QVERIFY(bridgeProc.waitForStarted(3000));
+            bridgeProc.write(R"({"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"list_accounts","arguments":{}}})" "\n");
+            bridgeProc.closeWriteChannel();
+            QTRY_VERIFY_WITH_TIMEOUT(bridgeProc.state() == QProcess::NotRunning, 5000);
+            QCOMPARE(bridgeProc.exitCode(), 0);
+            const QByteArray bridgeOut = bridgeProc.readAllStandardOutput().trimmed();
+            const QJsonObject br = QJsonDocument::fromJson(bridgeOut).object();
+            QCOMPARE(br.value("id").toInt(), 42);
+            QVERIFY(br.value("result").toObject().value("structuredContent").toObject().value("ok").toBool());
+        }
+
+        // 6. SettingsDialog MCP tab loads cleanly in QML with zero warnings
+        Translator translator;
+        QQmlApplicationEngine engine;
+        QStringList qmlWarnings;
+        connect(&engine, &QQmlApplicationEngine::warnings, this, [&](const QList<QQmlError> &errs) {
+            for (const auto &e : errs)
+                qmlWarnings << e.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        backend.setSettingsTab(4);
+        backend.setSettingsOpen(true);
+        QCoreApplication::processEvents();
         QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.join('\n')));
     }
 };

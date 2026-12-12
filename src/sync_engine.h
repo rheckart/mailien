@@ -33,8 +33,12 @@ public:
     void syncAll();
     void syncAccount(const QString &accountId);
     void syncMailbox(const QString &accountId, const QString &remoteMailboxId);
+    void syncMailboxAsync(const QString &accountId, const QString &remoteMailboxId,
+                          std::function<void(bool ok, const QString &error)> cb);
 
     void queueAndExecuteMutation(const QString &threadId, const QString &opType, const QString &labelRemoteId = {});
+    void executeMutationAsync(const QString &threadId, const QString &opType, const QString &labelRemoteId,
+                              std::function<void(bool ok, const QString &status, const QString &error)> cb);
     void flushOutbox(const QString &accountId = {});
     void sendDraft(const DraftRecord &draft, const IdentityRecord &identity,
                    std::function<void(bool ok, const QString &error)> cb);
@@ -78,6 +82,7 @@ private:
     QSet<QString> m_authFailedAccounts;
     QSet<QString> m_syncingMailboxes;
     QSet<QString> m_flushingAccounts;
+    QHash<QString, std::function<void(bool ok, const QString &status, const QString &error)>> m_opCallbacks;
     QTimer m_retryTimer;
     QTimer m_periodicSyncTimer;
     QTimer m_healthTimer;

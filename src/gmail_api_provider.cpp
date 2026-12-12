@@ -754,6 +754,74 @@ void GmailApiProvider::syncChanges(std::function<void(const SyncSummary &summary
     });
 }
 
+void GmailApiProvider::resolveInlineCids(const MessageRecord &msg, std::function<void(bool ok, const QString &error)> cb) {
+    if (!m_db || !msg.bodyHtml.contains("cid:", Qt::CaseInsensitive)) {
+        cb(true, {});
+        return;
+    }
+
+    QList<std::pair<QString, AttachmentRecord>> toFetch;
+    QSet<QString> seenCids;
+    for (const auto &att : msg.attachments) {
+        if (att.contentId.isEmpty() || att.blobId.isEmpty())
+            continue;
+        if (att.sizeBytes < 0 || att.sizeBytes > 5 * 1024 * 1024)
+            continue;
+        QString cid = att.contentId.trimmed();
+        if (cid.startsWith('<') && cid.endsWith('>') && cid.size() >= 2)
+            cid = cid.mid(1, cid.size() - 2).trimmed();
+        if (cid.isEmpty() || seenCids.contains(cid.toLower()))
+            continue;
+        if (msg.bodyHtml.contains(cid, Qt::CaseInsensitive)) {
+            seenCids.insert(cid.toLower());
+            toFetch.append({cid, att});
+        }
+    }
+
+    if (toFetch.isEmpty()) {
+        cb(true, {});
+        return;
+    }
+
+    auto inlineParts = std::make_shared<QHash<QString, MimeInlinePart>>();
+    auto lastErr = std::make_shared<QString>();
+    auto fetchNext = std::make_shared<std::function<void(int)>>();
+
+    *fetchNext = [this, msg, toFetch, inlineParts, lastErr, fetchNext, cb = std::move(cb)](int idx) mutable {
+        if (idx >= toFetch.size()) {
+            if (!inlineParts->isEmpty()) {
+                const auto sanitized = HtmlSanitizer::sanitize(msg.bodyHtml, *inlineParts);
+                m_db->updateMessageBody(msg.id, msg.bodyText, sanitized.sanitizedHtml,
+                                        sanitized.hasRemoteImages, {});
+                cb(true, {});
+            } else {
+                cb(false, *lastErr);
+            }
+            return;
+        }
+
+        const QString cid = toFetch.at(idx).first;
+        const AttachmentRecord att = toFetch.at(idx).second;
+        apiRequest("GET", QString("/messages/%1/attachments/%2").arg(msg.remoteId, att.blobId), {},
+                   [cid, att, idx, inlineParts, lastErr, fetchNext](bool ok, int, const QJsonObject &obj,
+                                                                    const QString &err, bool, bool) mutable {
+                       if (ok) {
+                           const QByteArray bytes = decodeBase64Url(obj.value("data").toString());
+                           if (!bytes.isEmpty()) {
+                               const QString mime = att.mimeType.isEmpty()
+                                                        ? QString("application/octet-stream")
+                                                        : att.mimeType;
+                               inlineParts->insert(cid, MimeInlinePart{cid, mime, bytes});
+                           }
+                       } else {
+                           *lastErr = err;
+                       }
+                       (*fetchNext)(idx + 1);
+                   });
+    };
+    (*fetchNext)(0);
+}
+
 void GmailApiProvider::fetchMessageBody(const QString &messageId, std::function<void(bool ok, const QString &error)> cb) {
     if (!m_db) {
         cb(false, "No DB");
@@ -764,6 +832,10 @@ void GmailApiProvider::fetchMessageBody(const QString &messageId, std::function<
         cb(false, tr("Message not found."));
         return;
     }
+    if (!cur.bodyHtml.isEmpty() || !cur.bodyText.isEmpty()) {
+        resolveInlineCids(cur, std::move(cb));
+        return;
+    }
     apiRequest("GET", QString("/messages/%1?format=full").arg(cur.remoteId), {},
                [this, messageId, cb = std::move(cb)](bool ok, int, const QJsonObject &obj,
                                                      const QString &err, bool, bool) mutable {
@@ -771,10 +843,11 @@ void GmailApiProvider::fetchMessageBody(const QString &messageId, std::function<
                        cb(false, err);
                        return;
                    }
-                   const MessageRecord updated = messageJsonToRecord(obj);
+                   MessageRecord updated = messageJsonToRecord(obj);
+                   updated.id = messageId;
                    m_db->updateMessageBody(messageId, updated.bodyText, updated.bodyHtml,
                                            updated.hasRemoteImages, updated.attachments);
-                   cb(true, {});
+                   resolveInlineCids(updated, std::move(cb));
                });
 }
 
