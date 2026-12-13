@@ -638,7 +638,7 @@ Popup {
                         spacing: 6
 
                         Label {
-                            text: qsTr("Trusted senders")
+                            text: qsTr("Always load images from")
                             font.pixelSize: Math.max(11, theme.textSize - 1)
                             color: theme.textMuted
                         }
@@ -674,7 +674,7 @@ Popup {
                                             implicitHeight: 20
                                             onClicked: backend.removeTrustedImageSender(modelData)
                                             ToolTip.visible: hovered
-                                            ToolTip.text: qsTr("Remove trusted sender")
+                                            ToolTip.text: qsTr("Remove allowed sender")
                                         }
                                     }
                                 }
