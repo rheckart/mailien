@@ -10,6 +10,8 @@
 #include <QString>
 #include <functional>
 
+class CloudClient;
+
 struct ScamShieldConfig {
     bool enabled = true;
     bool autoLabelEnabled = true;               // Default ON for mobile visibility
@@ -26,8 +28,12 @@ class ScamShield : public QObject {
     Q_OBJECT
 public:
     ScamShield(DbStore *db, SecretStore *secrets, SyncEngine *syncEngine,
-               bool demoMode = false, QObject *parent = nullptr);
+               bool demoMode = false, QObject *parent = nullptr,
+               CloudClient *cloudClient = nullptr);
     ~ScamShield() override = default;
+
+    void setCloudClient(CloudClient *client);
+    CloudClient *cloudClient() const { return m_cloudClient; }
 
     static QString defaultModelForProvider(const QString &provider);
     static QString defaultBaseUrlForProvider(const QString &provider);
@@ -73,8 +79,13 @@ signals:
 private:
     bool isOwnAddress(const QString &email) const;
     bool hasAutoLabel(const MessageRecord &msg) const;
+    bool hasAiCredentials() const;
     void runAiVerification(const MessageRecord &msg, const ScamAssessmentRecord &localRec,
-                           std::function<void(const ScamAssessmentRecord &merged, const QString &aiError)> cb);
+                           std::function<void(const ScamAssessmentRecord &merged, const QString &aiError)> cb,
+                           bool forceFresh = false);
+    void applyAiVerdictAndPersist(const MessageRecord &msg, const ScamAssessmentRecord &localRec,
+                                  const QString &provider, const QJsonObject &parsed,
+                                  std::function<void(const ScamAssessmentRecord &merged, const QString &aiError)> cb);
     void maybeApplyAutoLabelAndNotify(const MessageRecord &msg, const ScamAssessmentRecord &rec);
     void maybeRemoveAutoLabel(const QString &threadId, const QString &accountId);
     QString findAccountLabelRemoteId(const QString &accountId, const QString &labelName) const;
@@ -82,6 +93,7 @@ private:
     DbStore *m_db = nullptr;
     SecretStore *m_secrets = nullptr;
     SyncEngine *m_syncEngine = nullptr;
+    CloudClient *m_cloudClient = nullptr;
     bool m_demoMode = false;
     ScamShieldConfig m_config;
     QNetworkAccessManager m_nam;

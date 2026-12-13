@@ -2591,40 +2591,56 @@ QString DbStore::setting(const QString &key, const QString &defaultValue) const 
 }
 
 bool DbStore::setSetting(const QString &key, const QString &value) {
-    QMutexLocker lock(&m_mutex);
-    if (!m_db)
-        return false;
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;", -1, &stmt, nullptr) != SQLITE_OK)
-        return false;
-    bindStr(stmt, 1, key);
-    bindStr(stmt, 2, value);
-    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
-    sqlite3_finalize(stmt);
+    std::function<void()> cb;
+    bool ok = false;
+    {
+        QMutexLocker lock(&m_mutex);
+        if (!m_db)
+            return false;
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db, "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;", -1, &stmt, nullptr) != SQLITE_OK)
+            return false;
+        bindStr(stmt, 1, key);
+        bindStr(stmt, 2, value);
+        ok = sqlite3_step(stmt) == SQLITE_DONE;
+        sqlite3_finalize(stmt);
+        if (ok && syncablePreferenceKeys().contains(key))
+            cb = m_syncMutationCb;
+    }
+    if (cb)
+        cb();
     return ok;
 }
 
 bool DbStore::allowRemoteImages(const QString &kind, const QString &value) {
-    QMutexLocker lock(&m_mutex);
-    if (!m_db)
-        return false;
-    const QString k = kind.trimmed();
-    const QString v = (k == QLatin1String("sender")) ? value.trimmed().toLower() : value.trimmed();
-    if (k.isEmpty() || v.isEmpty())
-        return false;
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db,
-                           "INSERT INTO remote_image_allowlist(kind, value, created_at) VALUES (?, ?, ?) "
-                           "ON CONFLICT(kind, value) DO UPDATE SET created_at = excluded.created_at;",
-                           -1, &stmt, nullptr)
-        != SQLITE_OK) {
-        return false;
+    std::function<void()> cb;
+    bool ok = false;
+    {
+        QMutexLocker lock(&m_mutex);
+        if (!m_db)
+            return false;
+        const QString k = kind.trimmed();
+        const QString v = (k == QLatin1String("sender")) ? value.trimmed().toLower() : value.trimmed();
+        if (k.isEmpty() || v.isEmpty())
+            return false;
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db,
+                               "INSERT INTO remote_image_allowlist(kind, value, created_at) VALUES (?, ?, ?) "
+                               "ON CONFLICT(kind, value) DO UPDATE SET created_at = excluded.created_at;",
+                               -1, &stmt, nullptr)
+            != SQLITE_OK) {
+            return false;
+        }
+        bindStr(stmt, 1, k);
+        bindStr(stmt, 2, v);
+        sqlite3_bind_int64(stmt, 3, QDateTime::currentMSecsSinceEpoch());
+        ok = sqlite3_step(stmt) == SQLITE_DONE;
+        sqlite3_finalize(stmt);
+        if (ok && (k == QLatin1String("sender") || k == QLatin1String("thread")))
+            cb = m_syncMutationCb;
     }
-    bindStr(stmt, 1, k);
-    bindStr(stmt, 2, v);
-    sqlite3_bind_int64(stmt, 3, QDateTime::currentMSecsSinceEpoch());
-    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
-    sqlite3_finalize(stmt);
+    if (cb)
+        cb();
     return ok;
 }
 
@@ -3545,15 +3561,18 @@ int riskSeverity(const QString &risk) {
 } // namespace
 
 bool DbStore::upsertScamAssessment(const ScamAssessmentRecord &rec) {
-    QMutexLocker lock(&m_mutex);
-    if (!m_db || rec.messageId.isEmpty())
-        return false;
-    QJsonArray reasonsArr;
-    for (const QString &r : rec.reasons)
-        reasonsArr.append(r);
-    const QString reasonsJson = QString::fromUtf8(QJsonDocument(reasonsArr).toJson(QJsonDocument::Compact));
+    std::function<void()> cb;
+    bool ok = false;
+    {
+        QMutexLocker lock(&m_mutex);
+        if (!m_db || rec.messageId.isEmpty())
+            return false;
+        QJsonArray reasonsArr;
+        for (const QString &r : rec.reasons)
+            reasonsArr.append(r);
+        const QString reasonsJson = QString::fromUtf8(QJsonDocument(reasonsArr).toJson(QJsonDocument::Compact));
 
-    const char *sql = R"sql(
+        const char *sql = R"sql(
         INSERT INTO scam_assessments(message_id, thread_id, account_id, risk_level, score,
                                      reasons_json, ai_verdict, ai_summary, ai_provider, user_verdict, checked_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -3569,22 +3588,27 @@ bool DbStore::upsertScamAssessment(const ScamAssessmentRecord &rec) {
             user_verdict = CASE WHEN excluded.user_verdict != '' THEN excluded.user_verdict ELSE scam_assessments.user_verdict END,
             checked_at = excluded.checked_at;
     )sql";
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
-        return false;
-    bindStr(stmt, 1, rec.messageId);
-    bindStr(stmt, 2, rec.threadId);
-    bindStr(stmt, 3, rec.accountId);
-    bindStr(stmt, 4, rec.riskLevel.isEmpty() ? QStringLiteral("safe") : rec.riskLevel);
-    sqlite3_bind_int(stmt, 5, rec.score);
-    bindStr(stmt, 6, reasonsJson);
-    bindStr(stmt, 7, rec.aiVerdict);
-    bindStr(stmt, 8, rec.aiSummary);
-    bindStr(stmt, 9, rec.aiProvider);
-    bindStr(stmt, 10, rec.userVerdict);
-    sqlite3_bind_int64(stmt, 11, rec.checkedAt > 0 ? rec.checkedAt : QDateTime::currentMSecsSinceEpoch());
-    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
-    sqlite3_finalize(stmt);
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+            return false;
+        bindStr(stmt, 1, rec.messageId);
+        bindStr(stmt, 2, rec.threadId);
+        bindStr(stmt, 3, rec.accountId);
+        bindStr(stmt, 4, rec.riskLevel.isEmpty() ? QStringLiteral("safe") : rec.riskLevel);
+        sqlite3_bind_int(stmt, 5, rec.score);
+        bindStr(stmt, 6, reasonsJson);
+        bindStr(stmt, 7, rec.aiVerdict);
+        bindStr(stmt, 8, rec.aiSummary);
+        bindStr(stmt, 9, rec.aiProvider);
+        bindStr(stmt, 10, rec.userVerdict);
+        sqlite3_bind_int64(stmt, 11, rec.checkedAt > 0 ? rec.checkedAt : QDateTime::currentMSecsSinceEpoch());
+        ok = sqlite3_step(stmt) == SQLITE_DONE;
+        sqlite3_finalize(stmt);
+        if (ok && !rec.userVerdict.trimmed().isEmpty())
+            cb = m_syncMutationCb;
+    }
+    if (cb)
+        cb();
     return ok;
 }
 
@@ -3688,18 +3712,26 @@ QHash<QString, QString> DbStore::threadScamRiskMap() const {
 }
 
 bool DbStore::trustScamSender(const QString &email) {
-    QMutexLocker lock(&m_mutex);
-    const QString norm = email.trimmed().toLower();
-    if (!m_db || norm.isEmpty())
-        return false;
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, "INSERT OR REPLACE INTO scam_trusted_senders(sender_email, created_at) VALUES (?, ?);",
-                           -1, &stmt, nullptr) != SQLITE_OK)
-        return false;
-    bindStr(stmt, 1, norm);
-    sqlite3_bind_int64(stmt, 2, QDateTime::currentMSecsSinceEpoch());
-    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
-    sqlite3_finalize(stmt);
+    std::function<void()> cb;
+    bool ok = false;
+    {
+        QMutexLocker lock(&m_mutex);
+        const QString norm = email.trimmed().toLower();
+        if (!m_db || norm.isEmpty())
+            return false;
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db, "INSERT OR REPLACE INTO scam_trusted_senders(sender_email, created_at) VALUES (?, ?);",
+                               -1, &stmt, nullptr) != SQLITE_OK)
+            return false;
+        bindStr(stmt, 1, norm);
+        sqlite3_bind_int64(stmt, 2, QDateTime::currentMSecsSinceEpoch());
+        ok = sqlite3_step(stmt) == SQLITE_DONE;
+        sqlite3_finalize(stmt);
+        if (ok)
+            cb = m_syncMutationCb;
+    }
+    if (cb)
+        cb();
     return ok;
 }
 
@@ -3910,9 +3942,7 @@ QList<MessageRecord> DbStore::unassessedRecentInboundMessages(int limit) const {
     return out;
 }
 
-namespace {
-
-const QSet<QString> &syncablePreferenceKeys() {
+const QSet<QString> &DbStore::syncablePreferenceKeys() {
     static const QSet<QString> kAllowed = {
         QStringLiteral("theme_mode"),
         QStringLiteral("remote_images_default"),
@@ -3932,7 +3962,10 @@ const QSet<QString> &syncablePreferenceKeys() {
     return kAllowed;
 }
 
-} // namespace
+void DbStore::setSyncableMutationCallback(std::function<void()> cb) {
+    QMutexLocker lock(&m_mutex);
+    m_syncMutationCb = std::move(cb);
+}
 
 QJsonObject DbStore::exportSyncableState(qint64 sinceMs) const {
     QMutexLocker lock(&m_mutex);

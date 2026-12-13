@@ -1,7 +1,9 @@
 #include "scam_shield.h"
+#include "cloud_client.h"
 #include "desktop_integration.h"
 #include "html_sanitizer.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -188,13 +190,23 @@ QString normalizeVerdict(const QString &v) {
 } // namespace
 
 ScamShield::ScamShield(DbStore *db, SecretStore *secrets, SyncEngine *syncEngine,
-                       bool demoMode, QObject *parent)
-    : QObject(parent), m_db(db), m_secrets(secrets), m_syncEngine(syncEngine), m_demoMode(demoMode) {
+                       bool demoMode, QObject *parent, CloudClient *cloudClient)
+    : QObject(parent), m_db(db), m_secrets(secrets), m_syncEngine(syncEngine),
+      m_cloudClient(cloudClient), m_demoMode(demoMode) {
     loadConfig();
+}
+
+void ScamShield::setCloudClient(CloudClient *client) {
+    if (m_cloudClient == client)
+        return;
+    m_cloudClient = client;
+    emit configChanged();
 }
 
 QString ScamShield::defaultModelForProvider(const QString &provider) {
     const QString p = provider.trimmed().toLower();
+    if (p == QLatin1String("mailien_cloud"))
+        return QStringLiteral("gemini-2.5-flash");
     if (p == QLatin1String("openai"))
         return QStringLiteral("gpt-4o-mini");
     if (p == QLatin1String("openrouter"))
@@ -208,6 +220,8 @@ QString ScamShield::defaultModelForProvider(const QString &provider) {
 
 QString ScamShield::defaultBaseUrlForProvider(const QString &provider) {
     const QString p = provider.trimmed().toLower();
+    if (p == QLatin1String("mailien_cloud"))
+        return QString::fromLatin1(CloudClient::kDefaultBaseUrl);
     if (p == QLatin1String("openai"))
         return QStringLiteral("https://api.openai.com/v1");
     if (p == QLatin1String("openrouter"))
@@ -483,6 +497,17 @@ ScamAssessmentRecord ScamShield::analyzeMessageLocal(const MessageRecord &msg) c
     return rec;
 }
 
+bool ScamShield::hasAiCredentials() const {
+    const QString p = m_config.aiProvider.trimmed().toLower();
+    if (!m_testEndpointOverride.isEmpty())
+        return true;
+    if (p == QLatin1String("mailien_cloud"))
+        return m_cloudClient && m_cloudClient->isSignedIn();
+    if (p == QLatin1String("custom"))
+        return true;
+    return hasApiKey(p);
+}
+
 void ScamShield::scanRecentUnassessed(int limit) {
     if (!m_db || !m_config.enabled)
         return;
@@ -503,12 +528,11 @@ void ScamShield::scanRecentUnassessed(int limit) {
         if (hasAutoLabel(msg))
             continue;
 
-        const bool canUseAi = m_config.aiEnabled
-                              && (m_config.aiProvider == QLatin1String("custom") || hasApiKey() || !m_testEndpointOverride.isEmpty());
+        const bool canUseAi = m_config.aiEnabled && hasAiCredentials();
         if (canUseAi && rec.score >= m_config.aiEscalationThreshold && !m_inFlightAi.contains(msg.id)) {
             runAiVerification(msg, rec, [this, msg](const ScamAssessmentRecord &merged, const QString &) {
                 maybeApplyAutoLabelAndNotify(msg, merged);
-            });
+            }, false);
         } else {
             maybeApplyAutoLabelAndNotify(msg, rec);
         }
@@ -543,12 +567,14 @@ void ScamShield::checkMessage(const QString &messageId, bool forceAi,
     m_db->upsertScamAssessment(rec);
     emit assessmentUpdated(msg.threadId);
 
-    const bool canUseAi = (forceAi || m_config.aiEnabled)
-                          && (m_config.aiProvider == QLatin1String("custom") || hasApiKey() || !m_testEndpointOverride.isEmpty());
+    const bool canUseAi = (forceAi || m_config.aiEnabled) && hasAiCredentials();
     if (forceAi && !canUseAi) {
         maybeApplyAutoLabelAndNotify(msg, rec);
+        const QString errMsg = (m_config.aiProvider.trimmed().toLower() == QLatin1String("mailien_cloud"))
+                                   ? QStringLiteral("Sign in to Mailien Cloud in Settings -> Mailien Pro to use managed AI.")
+                                   : QStringLiteral("No AI API key configured in Settings -> Scam Shield.");
         if (cb)
-            cb(rec, QStringLiteral("No AI API key configured in Settings -> Scam Shield."));
+            cb(rec, errMsg);
         return;
     }
     if (canUseAi && (forceAi || rec.score >= m_config.aiEscalationThreshold)) {
@@ -556,7 +582,7 @@ void ScamShield::checkMessage(const QString &messageId, bool forceAi,
             maybeApplyAutoLabelAndNotify(msg, merged);
             if (cb)
                 cb(merged, err);
-        });
+        }, forceAi);
         return;
     }
 
@@ -591,13 +617,56 @@ void ScamShield::checkThread(const QString &threadId, bool forceAi,
     checkMessage(target.id, forceAi, std::move(cb));
 }
 
+void ScamShield::applyAiVerdictAndPersist(const MessageRecord &msg,
+                                          const ScamAssessmentRecord &localRec,
+                                          const QString &provider,
+                                          const QJsonObject &parsed,
+                                          std::function<void(const ScamAssessmentRecord &, const QString &)> cb) {
+    if (parsed.isEmpty() || !parsed.contains(QStringLiteral("verdict"))) {
+        if (cb)
+            cb(localRec, QStringLiteral("Could not parse structured verdict from AI response."));
+        return;
+    }
+
+    ScamAssessmentRecord merged = localRec;
+    merged.aiVerdict = normalizeVerdict(parsed.value(QStringLiteral("verdict")).toString());
+    merged.aiSummary = parsed.value(QStringLiteral("summary")).toString().trimmed();
+    merged.aiProvider = provider;
+    merged.checkedAt = QDateTime::currentMSecsSinceEpoch();
+
+    for (const auto &rf : parsed.value(QStringLiteral("red_flags")).toArray()) {
+        const QString flag = rf.toString().trimmed();
+        if (!flag.isEmpty() && !merged.reasons.contains(flag))
+            merged.reasons << flag;
+    }
+    if (merged.aiVerdict == QLatin1String("likely_scam"))
+        merged.score = std::max(merged.score, 85);
+    else if (merged.aiVerdict == QLatin1String("suspicious"))
+        merged.score = std::max(merged.score, 45);
+    else if (merged.aiVerdict == QLatin1String("safe") && merged.score < 60)
+        merged.riskLevel = QStringLiteral("safe");
+
+    if (m_db)
+        m_db->upsertScamAssessment(merged);
+    emit assessmentUpdated(msg.threadId);
+    if (cb)
+        cb(merged, {});
+}
+
 void ScamShield::runAiVerification(const MessageRecord &msg, const ScamAssessmentRecord &localRec,
-                                   std::function<void(const ScamAssessmentRecord &, const QString &)> cb) {
+                                   std::function<void(const ScamAssessmentRecord &, const QString &)> cb,
+                                   bool forceFresh) {
     const QString provider = m_config.aiProvider.trimmed().toLower();
     const QString model = m_config.aiModel.trimmed().isEmpty() ? defaultModelForProvider(provider) : m_config.aiModel.trimmed();
     const QString apiKey = loadApiKey(provider);
 
-    if (provider != QLatin1String("custom") && apiKey.isEmpty() && m_testEndpointOverride.isEmpty()) {
+    if (provider == QLatin1String("mailien_cloud")) {
+        if ((!m_cloudClient || !m_cloudClient->isSignedIn()) && m_testEndpointOverride.isEmpty()) {
+            if (cb)
+                cb(localRec, QStringLiteral("Mailien Cloud account is not signed in."));
+            return;
+        }
+    } else if (provider != QLatin1String("custom") && apiKey.isEmpty() && m_testEndpointOverride.isEmpty()) {
         if (cb)
             cb(localRec, QStringLiteral("AI API key is not configured."));
         return;
@@ -641,6 +710,83 @@ void ScamShield::runAiVerification(const MessageRecord &msg, const ScamAssessmen
         contextObj["link_hosts"] = hArr;
     }
     contextObj["body_text"] = plainBody;
+
+    if (provider == QLatin1String("mailien_cloud")) {
+        const QString uid = m_cloudClient ? m_cloudClient->userId() : QString();
+        const QString msgKey = msg.rfcMessageId.trimmed().isEmpty() ? msg.id : msg.rfcMessageId.trimmed();
+        const QByteArray digest = QCryptographicHash::hash((uid + QLatin1Char(':') + msgKey).toUtf8(),
+                                                         QCryptographicHash::Sha256).toHex();
+        const QString fingerprint = QStringLiteral("sha256:") + QString::fromLatin1(digest);
+
+        QJsonObject cloudPayload;
+        cloudPayload.insert(QStringLiteral("message_fingerprint"), fingerprint);
+        cloudPayload.insert(QStringLiteral("force_fresh"), forceFresh);
+        cloudPayload.insert(QStringLiteral("context"), contextObj);
+
+        QPointer<ScamShield> self(this);
+        if (m_testEndpointOverride.isEmpty() && m_cloudClient && m_cloudClient->isSignedIn()) {
+            m_cloudClient->scamCheck(cloudPayload, [this, self, msg, localRec, provider, cb = std::move(cb)](bool ok, const QJsonObject &root, const CloudScamQuota &, const CloudApiError &apiErr) mutable {
+                if (!self)
+                    return;
+                m_inFlightAi.remove(msg.id);
+                if (!ok) {
+                    QString err;
+                    if (apiErr.httpStatus == 402) {
+                        err = QStringLiteral("Mailien Pro subscription inactive (HTTP 402): %1").arg(apiErr.message);
+                    } else if (apiErr.httpStatus == 429) {
+                        err = QStringLiteral("Mailien Pro AI quota limit reached (HTTP 429): %1").arg(apiErr.message);
+                    } else {
+                        err = QStringLiteral("Mailien Cloud AI check failed (HTTP %1): %2")
+                                  .arg(apiErr.httpStatus)
+                                  .arg(apiErr.message);
+                    }
+                    if (cb)
+                        cb(localRec, err);
+                    return;
+                }
+                applyAiVerdictAndPersist(msg, localRec, provider, root, std::move(cb));
+            });
+            return;
+        }
+
+        // Direct test endpoint override path for mailien_cloud
+        QNetworkRequest cloudReq{QUrl(m_testEndpointOverride)};
+        cloudReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        cloudReq.setTransferTimeout(25000);
+        cloudReq.setRawHeader("X-Mailien-Version", MAILIEN_VERSION);
+        if (m_cloudClient) {
+            if (!m_cloudClient->deviceId().isEmpty())
+                cloudReq.setRawHeader("X-Device-Id", m_cloudClient->deviceId().toUtf8());
+            if (!m_cloudClient->accessToken().isEmpty())
+                cloudReq.setRawHeader("Authorization", QByteArray("Bearer ") + m_cloudClient->accessToken().toUtf8());
+        }
+        const QByteArray cloudBytes = QJsonDocument(cloudPayload).toJson(QJsonDocument::Compact);
+        QNetworkReply *reply = m_nam.post(cloudReq, cloudBytes);
+        connect(reply, &QNetworkReply::finished, this, [this, self, reply, msg, localRec, provider, cb = std::move(cb)]() mutable {
+            const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QByteArray raw = reply->readAll();
+            const QNetworkReply::NetworkError netErr = reply->error();
+            const QString netErrStr = reply->errorString();
+            reply->deleteLater();
+            if (!self)
+                return;
+            m_inFlightAi.remove(msg.id);
+
+            const QJsonObject root = QJsonDocument::fromJson(raw).object();
+            if (netErr != QNetworkReply::NoError || httpCode >= 400) {
+                const QJsonObject errObj = root.value(QStringLiteral("error")).toObject();
+                const QString detail = errObj.value(QStringLiteral("message")).toString(netErrStr);
+                const QString err = QStringLiteral("Mailien Cloud AI check failed (HTTP %1): %2")
+                                        .arg(httpCode)
+                                        .arg(detail);
+                if (cb)
+                    cb(localRec, err);
+                return;
+            }
+            applyAiVerdictAndPersist(msg, localRec, provider, root, std::move(cb));
+        });
+        return;
+    }
 
     const QString systemPrompt = QStringLiteral(
         "You are Mailien Scam Shield, an email security analyst. Analyze the email metadata, local contact-match context, "
@@ -772,35 +918,7 @@ void ScamShield::runAiVerification(const MessageRecord &msg, const ScamAssessmen
         }
 
         const QJsonObject parsed = QJsonDocument::fromJson(extractJsonObjectFromText(modelText).toUtf8()).object();
-        if (parsed.isEmpty() || !parsed.contains(QStringLiteral("verdict"))) {
-            if (cb)
-                cb(localRec, QStringLiteral("Could not parse structured verdict from AI response."));
-            return;
-        }
-
-        ScamAssessmentRecord merged = localRec;
-        merged.aiVerdict = normalizeVerdict(parsed.value(QStringLiteral("verdict")).toString());
-        merged.aiSummary = parsed.value(QStringLiteral("summary")).toString().trimmed();
-        merged.aiProvider = provider;
-        merged.checkedAt = QDateTime::currentMSecsSinceEpoch();
-
-        for (const auto &rf : parsed.value(QStringLiteral("red_flags")).toArray()) {
-            const QString flag = rf.toString().trimmed();
-            if (!flag.isEmpty() && !merged.reasons.contains(flag))
-                merged.reasons << flag;
-        }
-        if (merged.aiVerdict == QLatin1String("likely_scam"))
-            merged.score = std::max(merged.score, 85);
-        else if (merged.aiVerdict == QLatin1String("suspicious"))
-            merged.score = std::max(merged.score, 45);
-        else if (merged.aiVerdict == QLatin1String("safe") && merged.score < 60)
-            merged.riskLevel = QStringLiteral("safe");
-
-        if (m_db)
-            m_db->upsertScamAssessment(merged);
-        emit assessmentUpdated(msg.threadId);
-        if (cb)
-            cb(merged, {});
+        applyAiVerdictAndPersist(msg, localRec, provider, parsed, std::move(cb));
     });
 }
 
@@ -827,7 +945,7 @@ void ScamShield::testAiConnection(std::function<void(bool ok, const QString &mes
             cb(true, QStringLiteral("Connected (%1) — verdict: %2")
                          .arg(merged.aiProvider, merged.aiVerdict.isEmpty() ? QStringLiteral("ok") : merged.aiVerdict));
         }
-    });
+    }, true);
 }
 
 QString ScamShield::findAccountLabelRemoteId(const QString &accountId, const QString &labelName) const {
