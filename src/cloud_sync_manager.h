@@ -71,7 +71,7 @@ private:
     void handleAccountStateChanged();
 
     void performPullAndOptionalPush(bool allowPush,
-                                    std::function<void(bool ok, const QString &error)> cb);
+                                    bool forceIncludeSnapshot = false);
     void pushWithConflictRetry(const QString &initialKind,
                                qint64 baseSeq,
                                int retryCount,

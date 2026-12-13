@@ -323,8 +323,12 @@ bool CloudSyncManager::decryptAndMergeResponse(const QByteArray &msk,
         return a.seq < b.seq;
     });
 
+    const qint64 snapshotWatermark = (snapshot.present && snapshot.seq > m_lastSeq)
+                                         ? snapshot.seq
+                                         : m_lastSeq;
+
     for (const CloudSyncDelta &d : sorted) {
-        if (d.seq <= m_lastSeq)
+        if (d.seq <= snapshotWatermark)
             continue;
         maxSeq = std::max(maxSeq, d.seq);
         if (!includeSameDevice && !d.deviceId.isEmpty() && d.deviceId == ownDeviceId)
@@ -660,7 +664,7 @@ void CloudSyncManager::syncNow(std::function<void(bool, const QString &)> cb) {
         if (!writable && readable) {
             pauseSync(QStringLiteral("Subscription canceled — sync is read-only for 30 days."));
         }
-        performPullAndOptionalPush(writable, nullptr);
+        performPullAndOptionalPush(writable, false);
     };
 
     if (m_client->userId().isEmpty()) {
@@ -730,17 +734,31 @@ void CloudSyncManager::pushPending(std::function<void(bool, const QString &)> cb
     startPush();
 }
 
-void CloudSyncManager::performPullAndOptionalPush(bool allowPush, std::function<void(bool, const QString &)>) {
-    const bool includeSnapshot = (m_lastSeq == 0);
+void CloudSyncManager::performPullAndOptionalPush(bool allowPush, bool forceIncludeSnapshot) {
+    const bool includeSnapshot = forceIncludeSnapshot || (m_lastSeq == 0);
     QPointer<CloudSyncManager> self(this);
 
-    m_client->fetchSync(m_lastSeq, includeSnapshot, [this, self, allowPush](bool ok, const CloudSyncFetchResponse &resp, const CloudApiError &apiErr) {
+    m_client->fetchSync(m_lastSeq, includeSnapshot, [this, self, allowPush, includeSnapshot](bool ok, const CloudSyncFetchResponse &resp, const CloudApiError &apiErr) {
         if (!self)
             return;
         if (!ok) {
             if (apiErr.httpStatus == 402)
                 pauseSync(formatCloudError(apiErr, QStringLiteral("Subscription inactive.")));
             finishSyncCycle(false, formatCloudError(apiErr, QStringLiteral("Failed to pull cloud sync state.")));
+            return;
+        }
+
+        qint64 highestSeenSeq = m_lastSeq;
+        if (resp.snapshot.present)
+            highestSeenSeq = std::max(highestSeenSeq, resp.snapshot.seq);
+        for (const CloudSyncDelta &d : resp.deltas)
+            highestSeenSeq = std::max(highestSeenSeq, d.seq);
+
+        // If another device compacted deltas into a snapshot (snapshot.seq > m_lastSeq)
+        // and the server omitted the snapshot when include_snapshot=false, re-fetch with
+        // include_snapshot=true before advancing m_lastSeq.
+        if (!includeSnapshot && !resp.snapshot.present && resp.latestSeq > highestSeenSeq) {
+            performPullAndOptionalPush(allowPush, true);
             return;
         }
 

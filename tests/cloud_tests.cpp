@@ -965,6 +965,19 @@ private slots:
         QCOMPARE(serverState.snapshotObj.value(QStringLiteral("seq")).toInteger(), qint64(5));
         QVERIFY(serverState.deltas.isEmpty());
 
+        // Machine B has m_lastSeq == 3 (> 0). Initial GET with include_snapshot=false gets
+        // latest_seq=5, snapshot=null, deltas=[], so Machine B must re-fetch with include_snapshot=true
+        // and merge the compacted snapshot instead of silently skipping seq 4..5!
+        QCOMPARE(syncB.lastSeq(), qint64(3));
+        bool bCompactPullDone = false;
+        syncB.syncNow([&](bool ok, const QString &err) {
+            QVERIFY2(ok, qPrintable(err));
+            bCompactPullDone = true;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(bCompactPullDone, 3000);
+        QCOMPARE(syncB.lastSeq(), qint64(5));
+        QVERIFY(dbB.isScamSenderTrusted(QStringLiteral("compact@example.com")));
+
         // 5. Key rotation bumps key_version and uploads new snapshot
         bool rotDone = false;
         QString rotatedKey;
@@ -1373,6 +1386,60 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(meDoneCount, 2, 3000);
         QCOMPARE(refreshCount, 1);
         QVERIFY(client.cancelAtPeriodEnd());
+
+        // Verify 30-day read-only sync window covers unpaid and past_due-past-grace as well as canceled
+        {
+            const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+            StatefulSyncState roState;
+            roState.subStatus = QStringLiteral("past_due");
+            roState.periodEnd = nowSec - 20LL * 86400LL;
+            roState.graceUntil = nowSec - 5LL * 86400LL; // past 7-day grace, within 30d read window
+            MockCloudServer roServer;
+            roServer.handler = [&](const HttpRequest &req) -> HttpResponse {
+                if (req.path == QLatin1String("/v1/auth/verify")) {
+                    return jsonResp(200, QJsonObject{
+                        {QStringLiteral("access_token"), QStringLiteral("t_ro")},
+                        {QStringLiteral("expires_in_sec"), 900},
+                        {QStringLiteral("refresh_token"), QStringLiteral("r_ro")},
+                        {QStringLiteral("user"), QJsonObject{
+                            {QStringLiteral("id"), QStringLiteral("usr_ro")},
+                            {QStringLiteral("email"), QStringLiteral("ro@example.com")},
+                            {QStringLiteral("plan"), QStringLiteral("pro_monthly")},
+                            {QStringLiteral("status"), roState.subStatus},
+                            {QStringLiteral("current_period_end"), roState.periodEnd},
+                            {QStringLiteral("grace_until"), roState.graceUntil}
+                        }}
+                    });
+                }
+                return errorResp(404, QStringLiteral("not_found"), QStringLiteral("Not found"));
+            };
+            QVERIFY(roServer.start());
+            DbStore roDb(dir.filePath(QStringLiteral("ro.db")));
+            QVERIFY(roDb.open());
+            InMemorySecretStore roSec;
+            CloudClient roClient(&roDb, &roSec);
+            roClient.setBaseUrl(roServer.baseUrl());
+            bool roDone1 = false;
+            roClient.verifyAuth(QStringLiteral("c"), QStringLiteral("111111"), {}, [&](bool ok, const CloudApiError &) {
+                QVERIFY(ok);
+                roDone1 = true;
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(roDone1, 3000);
+            QVERIFY(!roClient.isProEntitled());
+            QVERIFY(!roClient.canWriteSync());
+            QVERIFY(roClient.canReadSync());
+
+            roState.subStatus = QStringLiteral("unpaid");
+            roState.graceUntil = 0;
+            bool roDone2 = false;
+            roClient.verifyAuth(QStringLiteral("c"), QStringLiteral("111111"), {}, [&](bool ok, const CloudApiError &) {
+                QVERIFY(ok);
+                roDone2 = true;
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(roDone2, 3000);
+            QVERIFY(!roClient.canWriteSync());
+            QVERIFY(roClient.canReadSync());
+        }
 
         // Arbitrary passphrase unlock works in read-only window, pulls snapshot, and pauses writes
         CloudSyncManager syncMgr(&db, &client);

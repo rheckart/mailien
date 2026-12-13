@@ -204,9 +204,14 @@ bool CloudClient::canWriteSync() const {
 bool CloudClient::canReadSync() const {
     if (isProEntitled())
         return true;
-    if (m_subscriptionStatus == QLatin1String("canceled") && m_currentPeriodEnd > 0) {
-        constexpr qint64 kReadWindowSec = 30LL * 86400LL;
-        return QDateTime::currentSecsSinceEpoch() < (m_currentPeriodEnd + kReadWindowSec);
+    if (m_subscriptionStatus == QLatin1String("canceled")
+        || m_subscriptionStatus == QLatin1String("unpaid")
+        || m_subscriptionStatus == QLatin1String("past_due")) {
+        const qint64 windowStart = std::max(m_currentPeriodEnd, m_graceUntil);
+        if (windowStart > 0) {
+            constexpr qint64 kReadWindowSec = 30LL * 86400LL;
+            return QDateTime::currentSecsSinceEpoch() < (windowStart + kReadWindowSec);
+        }
     }
     return false;
 }
