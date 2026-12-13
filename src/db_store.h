@@ -8,6 +8,7 @@
 #include <QRecursiveMutex>
 #include <QSet>
 #include <QString>
+#include <functional>
 #include <sqlite3.h>
 
 class DbStore {
@@ -112,8 +113,10 @@ public:
     QList<MessageRecord> unassessedRecentInboundMessages(int limit = 60) const;
 
     // Clean non-secret syncable state boundary (for multi-machine sync / Mailien Cloud)
+    static const QSet<QString> &syncablePreferenceKeys();
     QJsonObject exportSyncableState(qint64 sinceMs = 0) const;
     bool mergeSyncableState(const QJsonObject &snapshot);
+    void setSyncableMutationCallback(std::function<void()> cb);
 
     // Contacts / Correspondents autocomplete (Phase 1 past correspondents + identities + synced contacts)
     QList<CorrespondentRecord> searchCorrespondents(const QString &query, int limit = 15) const;
@@ -159,4 +162,5 @@ private:
     QString m_dbPath;
     sqlite3 *m_db = nullptr;
     mutable QRecursiveMutex m_mutex;
+    std::function<void()> m_syncMutationCb;
 };

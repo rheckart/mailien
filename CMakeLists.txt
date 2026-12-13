@@ -13,6 +13,8 @@ find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 D
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBSECRET REQUIRED IMPORTED_TARGET libsecret-1)
 pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
+pkg_check_modules(LIBSODIUM REQUIRED IMPORTED_TARGET libsodium)
+pkg_check_modules(ZLIB REQUIRED IMPORTED_TARGET zlib)
 
 # Everything but main.cpp, shared by the app and the tests, so each source
 # compiles once and a new file in src/ needs no line here.
@@ -23,7 +25,7 @@ target_include_directories(mailien_core PUBLIC src)
 target_compile_definitions(mailien_core PUBLIC MAILIEN_VERSION="${PROJECT_VERSION}")
 target_link_libraries(mailien_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::Svg Qt6::WebEngineQuick
-  PkgConfig::LIBSECRET PkgConfig::SQLITE3)
+  PkgConfig::LIBSECRET PkgConfig::SQLITE3 PkgConfig::LIBSODIUM PkgConfig::ZLIB)
 target_compile_options(mailien_core PUBLIC -Wall -Wextra)
 
 add_executable(mailien src/main.cpp src/resources.qrc)
@@ -35,6 +37,11 @@ add_executable(mailien_tests tests/mailien_tests.cpp src/resources.qrc)
 target_link_libraries(mailien_tests PRIVATE mailien_core Qt6::Test)
 add_test(NAME mailien_tests COMMAND mailien_tests)
 set_tests_properties(mailien_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+
+add_executable(mailien_cloud_tests tests/cloud_tests.cpp)
+target_link_libraries(mailien_cloud_tests PRIVATE mailien_core Qt6::Test)
+add_test(NAME mailien_cloud_tests COMMAND mailien_cloud_tests)
+set_tests_properties(mailien_cloud_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.
