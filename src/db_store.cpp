@@ -2166,6 +2166,11 @@ bool DbStore::applyLocalThreadMutationLocked(const QString &threadId, const QStr
             for (const auto &m : msgs)
                 if (!m.isRead)
                     addDelta(inboxMb.id, -1);
+        } else if (opType == "purge") {
+            for (const auto &m : msgs)
+                if (!m.isRead)
+                    for (const auto &lb : m.labels)
+                        addDelta(lb.id, -1);
         } else if (opType == "trash" || opType == "spam") {
             const MailboxRecord &dest = (opType == "trash") ? trashMb : junkMb;
             if (!dest.id.isEmpty()) {

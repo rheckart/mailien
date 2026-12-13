@@ -471,6 +471,11 @@ void Backend::refreshThreads() {
         else
             ++it;
     }
+    if (m_selectedThreadIds.isEmpty() && !m_selectedThreadId.isEmpty() && visibleIds.contains(m_selectedThreadId)) {
+        m_selectedThreadIds.insert(m_selectedThreadId);
+        if (m_selectionAnchorId.isEmpty() || !visibleIds.contains(m_selectionAnchorId))
+            m_selectionAnchorId = m_selectedThreadId;
+    }
     if (!m_selectionAnchorId.isEmpty() && !visibleIds.contains(m_selectionAnchorId)) {
         m_selectionAnchorId.clear();
         for (const auto &t : list) {
@@ -480,7 +485,25 @@ void Backend::refreshThreads() {
             }
         }
     }
+    bool focusChanged = false;
+    if (!m_selectedThreadIds.isEmpty() && (m_selectedThreadId.isEmpty() || !visibleIds.contains(m_selectedThreadId))) {
+        for (const auto &t : list) {
+            if (m_selectedThreadIds.contains(t.id)) {
+                m_selectedThreadId = t.id;
+                m_selectedWithoutRead = true;
+                focusChanged = true;
+                break;
+            }
+        }
+    } else if (m_inBulkRemoval && m_selectedThreadIds.isEmpty() && !m_selectedThreadId.isEmpty()
+               && !visibleIds.contains(m_selectedThreadId)) {
+        m_selectedThreadId.clear();
+        m_selectedWithoutRead = false;
+        focusChanged = true;
+    }
 
+    if (focusChanged)
+        refreshSelectedThread();
     syncMultiSelectionState(selectedLabelsChanged);
 }
 
@@ -509,7 +532,9 @@ bool Backend::applyBulkOrSingleRemoval(const QString &opType, int *countOut) {
         mutateAndAdvance(opType);
         return false;
     }
+    m_inBulkRemoval = true;
     m_syncEngine->queueAndExecuteBulkMutation(targets, opType);
+    m_inBulkRemoval = false;
     clearBulkSelectionAfterMutation(targets);
     if (countOut)
         *countOut = static_cast<int>(targets.size());
@@ -1038,7 +1063,9 @@ void Backend::trashSelected() {
         return;
     }
     if (selectedThreadsAllInTrash()) {
+        m_inBulkRemoval = true;
         m_syncEngine->queueAndExecuteBulkMutation(targets, QStringLiteral("purge"));
+        m_inBulkRemoval = false;
         clearBulkSelectionAfterMutation(targets);
         showToast(tr("Deleted %Ln conversations forever", "", static_cast<int>(targets.size())));
         return;
@@ -1051,7 +1078,9 @@ void Backend::trashSelected() {
     }
     if (nonTrashTargets.isEmpty())
         return;
+    m_inBulkRemoval = true;
     m_syncEngine->queueAndExecuteBulkMutation(nonTrashTargets, QStringLiteral("trash"));
+    m_inBulkRemoval = false;
     clearBulkSelectionAfterMutation(nonTrashTargets);
     showToast(tr("Moved %Ln conversations to Trash", "", static_cast<int>(nonTrashTargets.size())));
 }

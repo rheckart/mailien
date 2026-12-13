@@ -502,6 +502,7 @@ private:
     bool m_selectedThreadsSameAccount = false;
     QString m_selectedThreadsAccountId;
     bool m_selectedWithoutRead = false;
+    bool m_inBulkRemoval = false;
     ThreadRecord m_selectedThread;
     bool m_selectedThreadHasDraft = false;
     bool m_selectedThreadIsDraftOnly = false;
