@@ -37,6 +37,8 @@ public:
                           std::function<void(bool ok, const QString &error)> cb);
 
     void queueAndExecuteMutation(const QString &threadId, const QString &opType, const QString &labelRemoteId = {});
+    void queueAndExecuteBulkMutation(const QStringList &threadIds, const QString &opType, const QString &labelRemoteId = {});
+    void queueAndExecuteMailboxMarkAllRead(const QString &mailboxId);
     void executeMutationAsync(const QString &threadId, const QString &opType, const QString &labelRemoteId,
                               std::function<void(bool ok, const QString &status, const QString &error)> cb);
     void flushOutbox(const QString &accountId = {});

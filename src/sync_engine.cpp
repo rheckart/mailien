@@ -358,6 +358,20 @@ void SyncEngine::queueAndExecuteMutation(const QString &threadId, const QString 
     executeMutationAsync(threadId, opType, labelRemoteId, nullptr);
 }
 
+void SyncEngine::queueAndExecuteBulkMutation(const QStringList &threadIds, const QString &opType,
+                                             const QString &labelRemoteId) {
+    for (const QString &tid : threadIds)
+        queueAndExecuteMutation(tid, opType, labelRemoteId);
+}
+
+void SyncEngine::queueAndExecuteMailboxMarkAllRead(const QString &mailboxId) {
+    if (!m_db || mailboxId.isEmpty())
+        return;
+    m_db->markMailboxAllRead(mailboxId);
+    emit mailboxesChanged();
+    emit threadsChanged();
+}
+
 void SyncEngine::executeMutationAsync(const QString &threadId, const QString &opType,
                                       const QString &labelRemoteId,
                                       std::function<void(bool ok, const QString &status, const QString &error)> cb) {

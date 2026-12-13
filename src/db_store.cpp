@@ -2193,6 +2193,29 @@ bool DbStore::applyLocalThreadMutation(const QString &threadId, const QString &o
     return exec("COMMIT;");
 }
 
+bool DbStore::applyLocalThreadsMutation(const QStringList &threadIds, const QString &opType, const QString &labelRemoteId) {
+    bool allOk = true;
+    for (const QString &tid : threadIds) {
+        if (!tid.isEmpty() && !applyLocalThreadMutation(tid, opType, labelRemoteId))
+            allOk = false;
+    }
+    return allOk;
+}
+
+bool DbStore::markMailboxAllRead(const QString &mailboxId, int *affectedLocalMessagesOut) {
+    Q_UNUSED(mailboxId);
+    if (affectedLocalMessagesOut)
+        *affectedLocalMessagesOut = 0;
+    return true;
+}
+
+QStringList DbStore::unreadThreadIdsInScope(const QString &scope) const {
+    QStringList ids;
+    for (const auto &tr : queryThreads(scope, "unread", {}, 1000, 0))
+        ids << tr.id;
+    return ids;
+}
+
 bool DbStore::saveDraft(const DraftRecord &draft) {
     QMutexLocker lock(&m_mutex);
     if (!m_db)

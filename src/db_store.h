@@ -65,6 +65,9 @@ public:
 
     // Optimistic local state update (reverted automatically by sync on server failure)
     bool applyLocalThreadMutation(const QString &threadId, const QString &opType, const QString &labelRemoteId = {});
+    bool applyLocalThreadsMutation(const QStringList &threadIds, const QString &opType, const QString &labelRemoteId = {});
+    bool markMailboxAllRead(const QString &mailboxId, int *affectedLocalMessagesOut = nullptr);
+    QStringList unreadThreadIdsInScope(const QString &scope) const;
 
     // Drafts
     bool saveDraft(const DraftRecord &draft);
