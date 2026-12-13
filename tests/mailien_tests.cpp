@@ -27,6 +27,7 @@
 #include "caldav_provider.h"
 #include "calendar_types.h"
 #include "carddav_provider.h"
+#include "cloud_crypto.h"
 #include "contact_types.h"
 #include "db_store.h"
 #include "demo_seed.h"
@@ -256,13 +257,16 @@ protected:
                 switch (s) {
                 case 200: return "OK";
                 case 201: return "Created";
+                case 202: return "Accepted";
                 case 204: return "No Content";
                 case 207: return "Multi-Status";
                 case 301: return "Moved Permanently";
                 case 302: return "Found";
                 case 401: return "Unauthorized";
+                case 402: return "Payment Required";
                 case 403: return "Forbidden";
                 case 404: return "Not Found";
+                case 409: return "Conflict";
                 case 412: return "Precondition Failed";
                 case 429: return "Too Many Requests";
                 case 500: return "Internal Server Error";
@@ -287,6 +291,31 @@ protected:
         connect(sock, &QTcpSocket::disconnected, sock, &QTcpSocket::deleteLater);
     }
 };
+
+QObject *findQmlObject(QObject *root, const QString &objectName) {
+    if (!root)
+        return nullptr;
+    QSet<QObject *> visited;
+    QList<QObject *> queue{root};
+    while (!queue.isEmpty()) {
+        QObject *cur = queue.takeFirst();
+        if (!cur || visited.contains(cur))
+            continue;
+        visited.insert(cur);
+        if (cur->objectName() == objectName)
+            return cur;
+        for (QObject *c : cur->children())
+            queue.append(c);
+        if (auto *item = qobject_cast<QQuickItem *>(cur)) {
+            for (QQuickItem *ci : item->childItems())
+                queue.append(ci);
+        }
+        const QVariant contentVar = cur->property("contentItem");
+        if (auto *ci = contentVar.value<QObject *>())
+            queue.append(ci);
+    }
+    return nullptr;
+}
 
 } // namespace
 
@@ -6501,6 +6530,495 @@ private slots:
                     inTrash = true;
             QVERIFY(inTrash);
         }
+    }
+
+    void settingsDialogMailienProAndScamShieldCloudQml() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Theme theme(dir.path());
+        DbStore db(dir.filePath("settings_cloud_qml.db"));
+        QVERIFY(db.open());
+        InMemorySecretStore secrets;
+
+        AccountRecord acc;
+        acc.id = "acc_qml";
+        acc.provider = "fastmail_jmap";
+        acc.email = "qml@example.me";
+        QVERIFY(db.upsertAccount(acc));
+
+        Backend backend(&theme, &db, &secrets, nullptr, false, false);
+        backend.scamShield()->saveApiKey("gem-local-byok-key", "gemini");
+        backend.setScamShieldAiProvider("gemini");
+
+        Translator translator;
+        QQmlApplicationEngine engine;
+        QStringList qmlWarnings;
+        connect(&engine, &QQmlApplicationEngine::warnings, this, [&](const QList<QQmlError> &errs) {
+            for (const auto &e : errs)
+                qmlWarnings << e.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        QObject *win = engine.rootObjects().constFirst();
+        QObject *dlg = win->findChild<QObject *>("settingsDialog");
+        QVERIFY(dlg);
+
+        // Open Settings -> Scam Shield tab (index 5) first so Popup opens and lays out its content
+        backend.setSettingsTab(5);
+        backend.setSettingsOpen(true);
+        QTRY_VERIFY_WITH_TIMEOUT(dlg->property("opened").toBool(), 2000);
+        QCoreApplication::processEvents();
+
+        // Verify all 7 tabs exist in header tab strip including "Scam Shield" (5) and "Mailien Pro" (6)
+        for (int i = 0; i < 7; ++i) {
+            QObject *tabBtn = findQmlObject(dlg, QStringLiteral("settingsTabBtn_%1").arg(i));
+            QVERIFY2(tabBtn != nullptr, qPrintable(QStringLiteral("Missing settingsTabBtn_%1").arg(i)));
+        }
+        QCOMPARE(dlg->property("width").toDouble() <= 880.0, true);
+        QCOMPARE(findQmlObject(dlg, QStringLiteral("settingsTabBtn_6"))->property("text").toString(),
+                 QString("Mailien Pro"));
+
+        QObject *cloudProviderBtn = findQmlObject(dlg, QStringLiteral("scamProviderBtn_mailien_cloud"));
+        QVERIFY(cloudProviderBtn);
+        QCOMPARE(cloudProviderBtn->property("text").toString(), QString("Mailien Cloud (Pro)"));
+
+        auto *apiKeyRow = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("scamApiKeyRow")));
+        auto *baseUrlRow = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("scamBaseUrlRow")));
+        auto *cloudStatusRow = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("scamCloudStatusRow")));
+        auto *openProBtn = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("openMailienProFromScamBtn")));
+        QVERIFY(apiKeyRow && baseUrlRow && cloudStatusRow && openProBtn);
+
+        // Gemini selected: BYOK API Key row visible, cloud status row hidden
+        QVERIFY(apiKeyRow->isVisible());
+        QVERIFY(!baseUrlRow->isVisible());
+        QVERIFY(!cloudStatusRow->isVisible());
+
+        // Custom selected: Base URL + API Key rows visible
+        backend.setScamShieldAiProvider("custom");
+        QCoreApplication::processEvents();
+        QVERIFY(baseUrlRow->isVisible());
+        QVERIFY(apiKeyRow->isVisible());
+
+        // Mailien Cloud selected: NO BYOK key required, Base URL & API Key hidden, Cloud status & button shown
+        backend.setScamShieldAiProvider("mailien_cloud");
+        QCoreApplication::processEvents();
+        QCOMPARE(backend.scamShieldAiProvider(), QString("mailien_cloud"));
+        QVERIFY(!backend.scamShieldHasApiKey());
+        QVERIFY(!baseUrlRow->isVisible());
+        QVERIFY(!apiKeyRow->isVisible());
+        QVERIFY(cloudStatusRow->isVisible());
+        QVERIFY(openProBtn->isVisible());
+
+        // Switching to Tab 6 (Mailien Pro) shows signed-out panel cleanly
+        backend.setSettingsTab(6);
+        QCoreApplication::processEvents();
+        auto *mailienProTab = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("mailienProTab")));
+        auto *signedOutPanel = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudSignedOutPanel")));
+        auto *signedInPanel = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudSignedInPanel")));
+        QVERIFY(mailienProTab && signedOutPanel && signedInPanel);
+        QVERIFY(signedOutPanel->isVisible());
+        QVERIFY(!signedInPanel->isVisible());
+        QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.join('\n')));
+    }
+
+    void backendMailienCloudAuthBillingSyncAndSignOutPreservesLocal() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Theme themeA(dir.path() + "/themeA");
+        Theme themeB(dir.path() + "/themeB");
+        QVERIFY(QDir().mkpath(dir.path() + "/themeA"));
+        QVERIFY(QDir().mkpath(dir.path() + "/themeB"));
+        DbStore dbA(dir.filePath("backend_cloud_a.db"));
+        DbStore dbB(dir.filePath("backend_cloud_b.db"));
+        QVERIFY(dbA.open());
+        QVERIFY(dbB.open());
+        InMemorySecretStore secretsA, secretsB;
+
+        // Seed Machine A with a local mail account + scam message + BYOK key + MCP enabled
+        AccountRecord localAcc;
+        localAcc.id = "acc_local";
+        localAcc.provider = "fastmail_jmap";
+        localAcc.email = "rob@example.me";
+        QVERIFY(dbA.upsertAccount(localAcc));
+        QVERIFY(dbA.upsertMailboxes(localAcc.id, {
+            {"acc_local::mb::inbox", localAcc.id, "mb_in", "Inbox", "Inbox", {}, "inbox", {}, 0, 1, 1, 0},
+        }));
+
+        MessageRecord scamMsg;
+        scamMsg.accountId = localAcc.id;
+        scamMsg.remoteId = "m_scam";
+        scamMsg.remoteThreadId = "th_scam";
+        scamMsg.fromName = "CEO";
+        scamMsg.fromEmail = "ceo.urgent.gmail@gmail.com";
+        scamMsg.authResults = "mx.fastmail.com; dmarc=fail spf=fail";
+        scamMsg.to = {{"Rob", "rob@example.me"}};
+        scamMsg.subject = "Urgent wire / Apple gift card";
+        scamMsg.bodyText = "Are you free right now? Need $500 Apple gift card codes, keep confidential.";
+        scamMsg.dateMs = QDateTime::currentMSecsSinceEpoch();
+        scamMsg.remoteMailboxIds = {"mb_in"};
+        QVERIFY(dbA.upsertMessagesBatch(localAcc.id, {scamMsg}, true));
+
+        struct CloudServerState {
+            QString plan = "free";
+            QString status = "inactive";
+            int aiUsed = 0;
+            qint64 latestSeq = 0;
+            int keyVersion = 1;
+            QString kdfSaltB64;
+            bool hasSnapshot = false;
+            QJsonObject snapshotObj;
+            QList<QJsonObject> deltas;
+            bool logoutAllDevicesSeen = false;
+        } srv;
+
+        MiniHttpServer mockCloud;
+        auto makeJson = [](int status, const QJsonObject &obj, const QList<QPair<QByteArray, QByteArray>> &hdrs = {}) {
+            return MiniHttpServer::Resp{status, QJsonDocument(obj).toJson(QJsonDocument::Compact), "application/json", hdrs};
+        };
+        mockCloud.richHandler = [&](const MiniHttpServer::Req &req) -> MiniHttpServer::Resp {
+            const QString pathOnly = req.path.section('?', 0, 0);
+            const QJsonObject body = req.body.isEmpty() ? QJsonObject() : QJsonDocument::fromJson(req.body).object();
+
+            if (pathOnly == "/v1/auth/start" && req.method == "POST") {
+                return makeJson(202, QJsonObject{
+                    {"challenge_id", "chg_backend_1"},
+                    {"expires_in_sec", 600}
+                });
+            }
+            if (pathOnly == "/v1/auth/verify" && req.method == "POST") {
+                if (body.value("code").toString() != "482913") {
+                    return makeJson(401, QJsonObject{
+                        {"error", QJsonObject{{"code", "invalid_code"}, {"message", "Invalid verification code."}}}
+                    });
+                }
+                return makeJson(200, QJsonObject{
+                    {"access_token", "jwt_ui_1"},
+                    {"expires_in_sec", 900},
+                    {"refresh_token", "mlr_ui_1"},
+                    {"user", QJsonObject{
+                        {"id", "usr_ui_1"},
+                        {"email", "pro@example.com"},
+                        {"plan", srv.plan},
+                        {"status", srv.status},
+                        {"current_period_end", QDateTime::currentSecsSinceEpoch() + 86400 * 30},
+                        {"grace_until", QJsonValue::Null}
+                    }}
+                });
+            }
+            if (pathOnly == "/v1/auth/me" && req.method == "GET") {
+                return makeJson(200, QJsonObject{
+                    {"user", QJsonObject{{"id", "usr_ui_1"}, {"email", "pro@example.com"}}},
+                    {"subscription", QJsonObject{
+                        {"plan", srv.plan},
+                        {"status", srv.status},
+                        {"cancel_at_period_end", false},
+                        {"current_period_end", QDateTime::currentSecsSinceEpoch() + 86400 * 30},
+                        {"grace_until", QJsonValue::Null}
+                    }},
+                    {"ai_usage", QJsonObject{
+                        {"period", "2026-12"},
+                        {"used", srv.aiUsed},
+                        {"limit", 1500}
+                    }},
+                    {"sync", QJsonObject{
+                        {"latest_seq", srv.latestSeq},
+                        {"key_version", srv.keyVersion},
+                        {"snapshot_bytes", 256}
+                    }}
+                });
+            }
+            if (pathOnly == "/v1/auth/logout" && req.method == "POST") {
+                srv.logoutAllDevicesSeen = body.value("all_devices").toBool(false);
+                return MiniHttpServer::Resp{204, {}, {}, {}};
+            }
+            if (pathOnly == "/v1/billing/checkout" && req.method == "POST") {
+                srv.plan = body.value("plan").toString("pro_monthly");
+                srv.status = "active";
+                return makeJson(200, QJsonObject{
+                    {"checkout_url", "https://checkout.stripe.test/cs_ui_1"}
+                });
+            }
+            if (pathOnly == "/v1/billing/portal" && req.method == "POST") {
+                return makeJson(200, QJsonObject{
+                    {"portal_url", "https://billing.stripe.test/p_ui_1"}
+                });
+            }
+            if (pathOnly == "/v1/ai/scam-check" && req.method == "POST") {
+                srv.aiUsed++;
+                return makeJson(200, QJsonObject{
+                    {"verdict", "likely_scam"},
+                    {"confidence", 0.97},
+                    {"red_flags", QJsonArray{"Gift card social engineering"}},
+                    {"summary", "Mailien Cloud confirmed gift card scam."},
+                    {"model", "gemini-2.5-flash"},
+                    {"cached", false},
+                    {"usage", QJsonObject{{"used", srv.aiUsed}, {"limit", 1500}}}
+                }, {{"X-Quota-Limit", "1500"}, {"X-Quota-Remaining", QByteArray::number(1500 - srv.aiUsed)}});
+            }
+            if (pathOnly == "/v1/sync" && req.method == "GET") {
+                const QUrlQuery q(QUrl(QStringLiteral("http://localhost") + req.path));
+                const qint64 sinceSeq = q.queryItemValue("since_seq").toLongLong();
+                const bool includeSnap = q.queryItemValue("include_snapshot") == "true";
+                QJsonArray deltaArr;
+                for (const QJsonObject &d : srv.deltas) {
+                    if (d.value("seq").toInteger() > sinceSeq)
+                        deltaArr.append(d);
+                }
+                QJsonObject resp{
+                    {"latest_seq", srv.latestSeq},
+                    {"key_version", srv.keyVersion},
+                    {"kdf_salt_b64", srv.kdfSaltB64},
+                    {"deltas", deltaArr}
+                };
+                if (srv.hasSnapshot && (includeSnap || srv.snapshotObj.value("seq").toInteger() > sinceSeq))
+                    resp.insert("snapshot", srv.snapshotObj);
+                return makeJson(200, resp);
+            }
+            if (pathOnly == "/v1/sync" && req.method == "POST") {
+                const QString kind = body.value("kind").toString("delta");
+                const qint64 baseSeq = body.value("base_seq").toInteger(0);
+                if (baseSeq < srv.latestSeq) {
+                    QJsonArray missed;
+                    for (const QJsonObject &d : srv.deltas) {
+                        if (d.value("seq").toInteger() > baseSeq)
+                            missed.append(d);
+                    }
+                    return makeJson(409, QJsonObject{
+                        {"latest_seq", srv.latestSeq},
+                        {"key_version", srv.keyVersion},
+                        {"kdf_salt_b64", srv.kdfSaltB64},
+                        {"deltas", missed}
+                    });
+                }
+                srv.latestSeq++;
+                srv.keyVersion = body.value("key_version").toInt(1);
+                if (!body.value("kdf_salt_b64").toString().isEmpty())
+                    srv.kdfSaltB64 = body.value("kdf_salt_b64").toString();
+                if (kind == "snapshot") {
+                    srv.hasSnapshot = true;
+                    srv.snapshotObj = {
+                        {"seq", srv.latestSeq},
+                        {"schema_version", body.value("schema_version").toInt(1)},
+                        {"key_version", srv.keyVersion},
+                        {"alg", body.value("alg").toString()},
+                        {"nonce_b64", body.value("nonce_b64").toString()},
+                        {"ciphertext_b64", body.value("ciphertext_b64").toString()},
+                        {"updated_at", QDateTime::currentMSecsSinceEpoch()}
+                    };
+                    srv.deltas.clear();
+                } else {
+                    srv.deltas.append(QJsonObject{
+                        {"seq", srv.latestSeq},
+                        {"device_id", req.header("x-device-id").isEmpty() ? QString() : QString::fromUtf8(req.header("x-device-id"))},
+                        {"schema_version", body.value("schema_version").toInt(1)},
+                        {"key_version", srv.keyVersion},
+                        {"alg", body.value("alg").toString()},
+                        {"nonce_b64", body.value("nonce_b64").toString()},
+                        {"ciphertext_b64", body.value("ciphertext_b64").toString()},
+                        {"created_at", QDateTime::currentMSecsSinceEpoch()}
+                    });
+                }
+                return makeJson(200, QJsonObject{
+                    {"new_seq", srv.latestSeq},
+                    {"needs_compaction", false}
+                });
+            }
+            if (pathOnly == "/v1/sync" && req.method == "DELETE") {
+                srv.latestSeq = 0;
+                srv.keyVersion = 1;
+                srv.kdfSaltB64.clear();
+                srv.hasSnapshot = false;
+                srv.snapshotObj = {};
+                srv.deltas.clear();
+                return MiniHttpServer::Resp{204, {}, {}, {}};
+            }
+            return MiniHttpServer::Resp{404, {}, {}, {}};
+        };
+        QVERIFY(mockCloud.start());
+        const QString baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(mockCloud.serverPort());
+
+        Backend backendA(&themeA, &dbA, &secretsA, nullptr, false, false);
+        Backend backendB(&themeB, &dbB, &secretsB, nullptr, false, false);
+        backendA.cloudClient()->setBaseUrl(baseUrl);
+        backendB.cloudClient()->setBaseUrl(baseUrl);
+        backendA.cloudSyncManager()->setKdfParamsForTest(CloudCrypto::KdfParams::fastForTests());
+        backendB.cloudSyncManager()->setKdfParamsForTest(CloudCrypto::KdfParams::fastForTests());
+        backendA.cloudSyncManager()->setPushDebounceMsForTest(20);
+        backendB.cloudSyncManager()->setPushDebounceMsForTest(20);
+        backendA.cloudClient()->setCheckoutPollingTimingsForTest(20, 40, 2000);
+
+        // Save BYOK Gemini key + enable Scam Shield + MCP before cloud sign-in
+        backendA.scamShield()->saveApiKey("keep-my-byok-gemini-key", "gemini");
+        backendA.setMcpEnabled(true);
+        backendA.setScamShieldEnabled(true);
+
+        // 1. Auth flow on Machine A: wrong OTP rejected, valid OTP signs in & populates profile
+        backendA.startCloudAuth("pro@example.com");
+        QTRY_COMPARE_WITH_TIMEOUT(backendA.cloudChallengeId(), QString("chg_backend_1"), 3000);
+        backendA.verifyCloudAuth("000000", "machine-a");
+        QTRY_VERIFY_WITH_TIMEOUT(!backendA.cloudAuthBusy() && !backendA.cloudAuthError().isEmpty(), 3000);
+        QVERIFY(!backendA.cloudSignedIn());
+
+        backendA.verifyCloudAuth("482913", "machine-a");
+        QTRY_VERIFY_WITH_TIMEOUT(backendA.cloudSignedIn(), 3000);
+        QCOMPARE(backendA.cloudEmail(), QString("pro@example.com"));
+        QCOMPARE(backendA.cloudUserId(), QString("usr_ui_1"));
+        QVERIFY(!backendA.cloudIsProEntitled());
+
+        // 2. Billing checkout + polling activates Pro entitlement, portal opens Stripe URL
+        TestUrlCapture urlCap;
+        QDesktopServices::setUrlHandler(QStringLiteral("https"), &urlCap, "handle");
+        backendA.startCloudCheckout("pro_monthly");
+        QTRY_VERIFY_WITH_TIMEOUT(backendA.cloudIsProEntitled(), 3000);
+        QCOMPARE(backendA.cloudPlan(), QString("pro_monthly"));
+        QCOMPARE(backendA.cloudSubscriptionStatus(), QString("active"));
+        QVERIFY(!backendA.cloudCheckoutPolling());
+        QVERIFY(urlCap.opened.contains(QString("https://checkout.stripe.test/cs_ui_1")));
+
+        backendA.openCloudBillingPortal();
+        QTRY_VERIFY_WITH_TIMEOUT(urlCap.opened.contains(QString("https://billing.stripe.test/p_ui_1")), 3000);
+        QDesktopServices::unsetUrlHandler(QStringLiteral("https"));
+
+        // 3. "mailien_cloud" ScamShield provider works without BYOK key & increments AI usage
+        backendA.setScamShieldAiProvider("mailien_cloud");
+        backendA.setScamShieldAiEnabled(true);
+        QCOMPARE(backendA.scamShieldAiProvider(), QString("mailien_cloud"));
+        QVERIFY(!backendA.scamShieldHasApiKey());
+        backendA.testScamShieldAi();
+        QTRY_VERIFY_WITH_TIMEOUT(!backendA.scamAiTestBusy(), 3000);
+        QVERIFY2(backendA.scamAiTestOk(), qPrintable(backendA.scamAiTestResult()));
+        QCOMPARE(backendA.cloudAiUsageUsed(), 1);
+        QCOMPARE(backendA.cloudAiUsageLimit(), 1500);
+
+        // 4. Configure syncable preferences on A & initialize E2EE vault
+        backendA.setThemeMode("dark");
+        backendA.setRemoteImagesDefault("allow");
+        backendA.setNotificationsEnabled(false);
+        backendA.setKeepInTray(false);
+        backendA.setEventRemindersEnabled(false);
+        backendA.setCalendarDeduplicateEvents(true);
+        backendA.setMcpAllowSend(false);
+        backendA.setMcpAllowPermanentDelete(false);
+        backendA.setScamShieldLabelName("Cloud Watch");
+        QVERIFY(dbA.trustScamSender("trusted-cloud@example.com"));
+        QVERIFY(dbA.allowRemoteImages("sender", "trusted-img@example.com"));
+
+        backendA.setupCloudSyncVault();
+        QTRY_VERIFY_WITH_TIMEOUT(backendA.cloudSyncUnlocked(), 3000);
+        const QString recoveryKey = backendA.cloudRecoveryKeyDisplay();
+        QVERIFY(!recoveryKey.isEmpty());
+        QCOMPARE(backendA.cloudSyncLastSeq(), qint64(1));
+
+        // 5. Sign in on Machine B and unlock vault -> remoteStateMerged updates Backend, Theme, ScamShield, MCP, Phase2!
+        backendB.startCloudAuth("pro@example.com");
+        QTRY_COMPARE_WITH_TIMEOUT(backendB.cloudChallengeId(), QString("chg_backend_1"), 3000);
+        backendB.verifyCloudAuth("482913", "machine-b");
+        QTRY_VERIFY_WITH_TIMEOUT(backendB.cloudSignedIn() && backendB.cloudIsProEntitled(), 3000);
+
+        QSignalSpy remoteMergedSpyB(backendB.cloudSyncManager(), &CloudSyncManager::remoteStateMerged);
+        backendB.unlockCloudSyncVault(recoveryKey);
+        QTRY_VERIFY_WITH_TIMEOUT(backendB.cloudSyncUnlocked(), 3000);
+        QCOMPARE(remoteMergedSpyB.count(), 1);
+
+        QCOMPARE(themeB.themeMode(), QString("dark"));
+        QCOMPARE(backendB.remoteImagesDefault(), QString("allow"));
+        QCOMPARE(backendB.notificationsEnabled(), false);
+        QCOMPARE(backendB.keepInTray(), false);
+        QCOMPARE(backendB.eventRemindersEnabled(), false);
+        QCOMPARE(backendB.calendarDeduplicateEvents(), true);
+        QCOMPARE(backendB.mcpAllowSend(), false);
+        QCOMPARE(backendB.mcpAllowPermanentDelete(), false);
+        QCOMPARE(backendB.scamShieldLabelName(), QString("Cloud Watch"));
+        QCOMPARE(backendB.scamShieldAiProvider(), QString("mailien_cloud"));
+        QVERIFY(backendB.scamShieldTrustedSenders().contains("trusted-cloud@example.com"));
+        QVERIFY(backendB.trustedImageSenders().contains("trusted-img@example.com"));
+
+        // Verify local mutation debounced push on A -> syncCloudNow pull on B
+        backendA.setScamShieldLabelName("Cloud Watch 2");
+        QTRY_COMPARE_WITH_TIMEOUT(backendA.cloudSyncLastSeq(), qint64(2), 3000);
+        backendB.syncCloudNow();
+        QTRY_COMPARE_WITH_TIMEOUT(backendB.scamShieldLabelName(), QString("Cloud Watch 2"), 3000);
+
+        // Verify key rotation and vault reset via Backend
+        backendA.rotateCloudSyncKey();
+        QTRY_VERIFY_WITH_TIMEOUT(!backendA.cloudSyncBusy() && backendA.cloudSyncKeyVersion() == 2, 3000);
+        const QString rotatedKey = backendA.cloudRecoveryKeyDisplay();
+        QVERIFY(!rotatedKey.isEmpty() && rotatedKey != recoveryKey);
+
+        backendA.resetCloudSyncVault(true);
+        QTRY_VERIFY_WITH_TIMEOUT(!backendA.cloudSyncBusy() && backendA.cloudSyncUnlocked() && backendA.cloudSyncKeyVersion() == 1, 3000);
+        const QString resetKey = backendA.cloudRecoveryKeyDisplay();
+        QVERIFY(!resetKey.isEmpty() && resetKey != rotatedKey);
+
+        // 6. Verify SettingsDialog Tab 6 renders signed-in state, quota card, recovery key box, and past_due banner cleanly
+        {
+            Translator translator;
+            QQmlApplicationEngine engine;
+            QStringList qmlWarnings;
+            connect(&engine, &QQmlApplicationEngine::warnings, this, [&](const QList<QQmlError> &errs) {
+                for (const auto &e : errs)
+                    qmlWarnings << e.toString();
+            });
+            engine.rootContext()->setContextProperty("translator", &translator);
+            engine.rootContext()->setContextProperty("theme", &themeA);
+            engine.rootContext()->setContextProperty("backend", &backendA);
+            engine.load(QUrl("qrc:/Main.qml"));
+            QVERIFY(!engine.rootObjects().isEmpty());
+
+            QObject *dlg = engine.rootObjects().constFirst()->findChild<QObject *>("settingsDialog");
+            QVERIFY(dlg);
+            backendA.setSettingsTab(6);
+            backendA.setSettingsOpen(true);
+            QTRY_VERIFY_WITH_TIMEOUT(dlg->property("opened").toBool(), 2000);
+            QCoreApplication::processEvents();
+
+            auto *signedInPanel = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudSignedInPanel")));
+            auto *quotaCard = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudQuotaCard")));
+            auto *recoveryBox = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudRecoveryKeyBox")));
+            auto *pastDueBanner = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudPastDueBanner")));
+            QVERIFY(signedInPanel && quotaCard && recoveryBox && pastDueBanner);
+            QVERIFY(signedInPanel->isVisible());
+            QVERIFY(quotaCard->isVisible());
+            QVERIFY(recoveryBox->isVisible());
+            QVERIFY(!pastDueBanner->isVisible());
+
+            backendA.clearCloudRecoveryKeyDisplay();
+            QCoreApplication::processEvents();
+            QVERIFY(!recoveryBox->isVisible());
+
+            srv.status = "past_due";
+            backendA.refreshCloudAccount();
+            QTRY_COMPARE_WITH_TIMEOUT(backendA.cloudSubscriptionStatus(), QString("past_due"), 3000);
+            QCoreApplication::processEvents();
+            QVERIFY(pastDueBanner->isVisible());
+            QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.join('\n')));
+        }
+
+        // 7. Sign out NEVER disables local accounts, Scam Shield, local heuristics, BYOK keys, or local MCP
+        backendA.signOutCloud(true);
+        QTRY_VERIFY_WITH_TIMEOUT(!backendA.cloudSignedIn(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(srv.logoutAllDevicesSeen, 3000);
+        QVERIFY(!backendA.cloudSyncUnlocked());
+        QVERIFY(backendA.hasAccounts());
+        QCOMPARE(dbA.accounts().size(), 1);
+        QVERIFY(backendA.scamShieldEnabled());
+        QVERIFY(backendA.mcpEnabled());
+        QVERIFY(backendA.scamShield()->hasApiKey("gemini"));
+
+        bool localCheckDone = false;
+        ScamAssessmentRecord localRec;
+        backendA.scamShield()->checkMessage("acc_local::m::m_scam", false, [&](const ScamAssessmentRecord &r, const QString &err) {
+            QVERIFY2(err.isEmpty(), qPrintable(err));
+            localRec = r;
+            localCheckDone = true;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(localCheckDone, 3000);
+        QVERIFY(localRec.isFlagged());
+        QCOMPARE(localRec.effectiveRiskLevel(), QString("likely_scam"));
     }
 };
 
