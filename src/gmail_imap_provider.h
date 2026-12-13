@@ -48,7 +48,8 @@ private:
     void dispatchWork(std::function<void()> fn);
     QList<MailboxRecord> buildMailboxesFromFolders(const QList<ImapFolder> &folders,
                                                    QString *allMailRaw, QString *trashRaw,
-                                                   QString *spamRaw, QString *draftsRaw = nullptr) const;
+                                                   QString *spamRaw, QString *draftsRaw = nullptr,
+                                                   QString *sentRaw = nullptr) const;
     MessageRecord fetchedToMessageRecord(const ImapFetchMessage &fm, const QString &extraSystemRole = {}) const;
 
     void openIdleSocket();

@@ -1993,8 +1993,10 @@ QStringList DbStore::threadMessageRemoteIds(const QString &threadId) const {
     return out;
 }
 
-bool DbStore::applyLocalThreadMutation(const QString &threadId, const QString &opType, const QString &labelRemoteId) {
-    QMutexLocker lock(&m_mutex);
+bool DbStore::applyLocalThreadMutationLocked(const QString &threadId, const QString &opType,
+                                             const QString &labelRemoteId,
+                                             QString *affectedAccountOut,
+                                             QHash<QString, int> *unreadDeltasOut) {
     if (!m_db)
         return false;
     const ThreadRecord tr = thread(threadId);
@@ -2011,7 +2013,6 @@ bool DbStore::applyLocalThreadMutation(const QString &threadId, const QString &o
     const MailboxRecord junkMb = mailboxByRole(tr.accountId, "junk");
     const MailboxRecord targetLabelMb = labelRemoteId.isEmpty() ? MailboxRecord() : mailboxByRemoteId(tr.accountId, labelRemoteId);
 
-    exec("BEGIN IMMEDIATE;");
     if (opType == "mark_read" || opType == "mark_unread") {
         sqlite3_stmt *stmt = nullptr;
         if (sqlite3_prepare_v2(m_db, "UPDATE messages SET is_read = ? WHERE thread_id = ?;", -1, &stmt, nullptr) == SQLITE_OK) {
@@ -2143,75 +2144,282 @@ bool DbStore::applyLocalThreadMutation(const QString &threadId, const QString &o
     }
 
     recalculateThreadRollup(threadId);
-    const AccountRecord acc = account(tr.accountId);
-    if (acc.provider == "gmail_imap" || tr.accountId.startsWith("demo_")) {
-        recalculateMailboxCounts(tr.accountId);
-    } else {
-        auto adjustUnread = [&](const QString &mbId, int delta) {
-            if (mbId.isEmpty() || delta == 0)
-                return;
-            sqlite3_stmt *adj = nullptr;
-            if (sqlite3_prepare_v2(m_db, "UPDATE mailboxes SET unread_count = MAX(0, unread_count + ?) WHERE id = ?;", -1, &adj, nullptr) == SQLITE_OK) {
-                sqlite3_bind_int(adj, 1, delta);
-                bindStr(adj, 2, mbId);
-                sqlite3_step(adj);
-                sqlite3_finalize(adj);
-            }
+    if (affectedAccountOut)
+        *affectedAccountOut = tr.accountId;
+
+    if (unreadDeltasOut) {
+        auto addDelta = [&](const QString &mbId, int delta) {
+            if (!mbId.isEmpty() && delta != 0)
+                (*unreadDeltasOut)[mbId] += delta;
         };
         if (opType == "mark_read") {
             for (const auto &m : msgs)
                 if (!m.isRead)
                     for (const auto &lb : m.labels)
-                        adjustUnread(lb.id, -1);
+                        addDelta(lb.id, -1);
         } else if (opType == "mark_unread") {
             for (const auto &m : msgs)
                 if (m.isRead)
                     for (const auto &lb : m.labels)
-                        adjustUnread(lb.id, 1);
+                        addDelta(lb.id, 1);
         } else if (opType == "archive") {
             for (const auto &m : msgs)
                 if (!m.isRead)
-                    adjustUnread(inboxMb.id, -1);
+                    addDelta(inboxMb.id, -1);
         } else if (opType == "trash" || opType == "spam") {
             const MailboxRecord &dest = (opType == "trash") ? trashMb : junkMb;
-            for (const auto &m : msgs) {
-                if (!m.isRead) {
-                    for (const auto &lb : m.labels)
-                        adjustUnread(lb.id, -1);
-                    adjustUnread(dest.id, 1);
+            if (!dest.id.isEmpty()) {
+                for (const auto &m : msgs) {
+                    if (!m.isRead) {
+                        for (const auto &lb : m.labels)
+                            addDelta(lb.id, -1);
+                        addDelta(dest.id, 1);
+                    }
                 }
             }
         } else if (opType == "untrash") {
-            for (const auto &m : msgs) {
-                if (!m.isRead) {
-                    adjustUnread(trashMb.id, -1);
-                    adjustUnread(inboxMb.id, 1);
+            if (!trashMb.id.isEmpty()) {
+                for (const auto &m : msgs) {
+                    if (!m.isRead) {
+                        addDelta(trashMb.id, -1);
+                        addDelta(inboxMb.id, 1);
+                    }
                 }
             }
         }
     }
-    return exec("COMMIT;");
+    return true;
+}
+
+void DbStore::applyMailboxUnreadDeltasLocked(const QString &accountId, const QHash<QString, int> &unreadDeltas) {
+    if (!m_db || accountId.isEmpty())
+        return;
+    const AccountRecord acc = account(accountId);
+    if (acc.provider == "gmail_imap" || accountId.startsWith("demo_")) {
+        recalculateMailboxCounts(accountId);
+        return;
+    }
+    for (auto it = unreadDeltas.constBegin(); it != unreadDeltas.constEnd(); ++it) {
+        const QString &mbId = it.key();
+        const int delta = it.value();
+        if (mbId.isEmpty() || delta == 0)
+            continue;
+        sqlite3_stmt *adj = nullptr;
+        if (sqlite3_prepare_v2(m_db, "UPDATE mailboxes SET unread_count = MAX(0, unread_count + ?) WHERE id = ?;", -1, &adj, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int(adj, 1, delta);
+            bindStr(adj, 2, mbId);
+            sqlite3_step(adj);
+            sqlite3_finalize(adj);
+        }
+    }
+}
+
+bool DbStore::applyLocalThreadMutation(const QString &threadId, const QString &opType, const QString &labelRemoteId) {
+    QMutexLocker lock(&m_mutex);
+    if (!m_db)
+        return false;
+    if (!exec("BEGIN IMMEDIATE;"))
+        return false;
+    QString accountId;
+    QHash<QString, int> unreadDeltas;
+    if (!applyLocalThreadMutationLocked(threadId, opType, labelRemoteId, &accountId, &unreadDeltas)) {
+        exec("ROLLBACK;");
+        return false;
+    }
+    applyMailboxUnreadDeltasLocked(accountId, unreadDeltas);
+    if (!exec("COMMIT;")) {
+        exec("ROLLBACK;");
+        return false;
+    }
+    return true;
 }
 
 bool DbStore::applyLocalThreadsMutation(const QStringList &threadIds, const QString &opType, const QString &labelRemoteId) {
-    bool allOk = true;
+    QMutexLocker lock(&m_mutex);
+    if (!m_db)
+        return false;
+    QStringList uniqueIds;
+    uniqueIds.reserve(threadIds.size());
+    QSet<QString> seen;
     for (const QString &tid : threadIds) {
-        if (!tid.isEmpty() && !applyLocalThreadMutation(tid, opType, labelRemoteId))
+        if (!tid.isEmpty() && !seen.contains(tid)) {
+            seen.insert(tid);
+            uniqueIds << tid;
+        }
+    }
+    if (uniqueIds.isEmpty())
+        return true;
+
+    if (!exec("BEGIN IMMEDIATE;"))
+        return false;
+
+    bool allOk = true;
+    QStringList accountOrder;
+    QHash<QString, QHash<QString, int>> deltasByAccount;
+    for (const QString &tid : uniqueIds) {
+        QString accId;
+        QHash<QString, int> deltas;
+        if (!applyLocalThreadMutationLocked(tid, opType, labelRemoteId, &accId, &deltas)) {
             allOk = false;
+            continue;
+        }
+        if (!accId.isEmpty()) {
+            if (!deltasByAccount.contains(accId))
+                accountOrder << accId;
+            auto &accDeltas = deltasByAccount[accId];
+            for (auto it = deltas.constBegin(); it != deltas.constEnd(); ++it)
+                accDeltas[it.key()] += it.value();
+        }
+    }
+
+    for (const QString &accId : accountOrder)
+        applyMailboxUnreadDeltasLocked(accId, deltasByAccount.value(accId));
+
+    if (!exec("COMMIT;")) {
+        exec("ROLLBACK;");
+        return false;
     }
     return allOk;
 }
 
 bool DbStore::markMailboxAllRead(const QString &mailboxId, int *affectedLocalMessagesOut) {
-    Q_UNUSED(mailboxId);
+    QMutexLocker lock(&m_mutex);
     if (affectedLocalMessagesOut)
         *affectedLocalMessagesOut = 0;
+    if (!m_db || mailboxId.isEmpty())
+        return false;
+
+    const MailboxRecord targetMb = mailbox(mailboxId);
+    if (targetMb.id.isEmpty())
+        return false;
+    const AccountRecord acc = account(targetMb.accountId);
+    const bool isLocalCountAccount = (acc.provider == "gmail_imap" || targetMb.accountId.startsWith("demo_"));
+
+    if (!exec("BEGIN IMMEDIATE;"))
+        return false;
+
+    QSet<QString> affectedThreads;
+    int affectedMessages = 0;
+    {
+        const char *qSql = "SELECT DISTINCT m.id, m.thread_id "
+                           "FROM messages m "
+                           "JOIN message_mailboxes mm ON mm.message_id = m.id "
+                           "WHERE mm.mailbox_id = ? AND m.is_read = 0;";
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db, qSql, -1, &stmt, nullptr) != SQLITE_OK) {
+            exec("ROLLBACK;");
+            return false;
+        }
+        bindStr(stmt, 1, mailboxId);
+        int rc = SQLITE_OK;
+        while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+            ++affectedMessages;
+            const QString tid = textCol(stmt, 1);
+            if (!tid.isEmpty())
+                affectedThreads.insert(tid);
+        }
+        sqlite3_finalize(stmt);
+        if (rc != SQLITE_DONE) {
+            exec("ROLLBACK;");
+            return false;
+        }
+    }
+
+    QList<QPair<QString, int>> otherMailboxDeltas;
+    if (!isLocalCountAccount && affectedMessages > 0) {
+        const char *otherSql = "SELECT mm2.mailbox_id, COUNT(DISTINCT mm2.message_id) "
+                               "FROM message_mailboxes mm1 "
+                               "JOIN messages m ON m.id = mm1.message_id "
+                               "JOIN message_mailboxes mm2 ON mm2.message_id = mm1.message_id "
+                               "WHERE mm1.mailbox_id = ? AND m.is_read = 0 AND mm2.mailbox_id != ? "
+                               "GROUP BY mm2.mailbox_id;";
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db, otherSql, -1, &stmt, nullptr) != SQLITE_OK) {
+            exec("ROLLBACK;");
+            return false;
+        }
+        bindStr(stmt, 1, mailboxId);
+        bindStr(stmt, 2, mailboxId);
+        int rc = SQLITE_OK;
+        while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+            const QString otherMbId = textCol(stmt, 0);
+            const int delta = sqlite3_column_int(stmt, 1);
+            if (!otherMbId.isEmpty() && delta > 0)
+                otherMailboxDeltas.append({otherMbId, delta});
+        }
+        sqlite3_finalize(stmt);
+        if (rc != SQLITE_DONE) {
+            exec("ROLLBACK;");
+            return false;
+        }
+    }
+
+    {
+        const char *updSql = "UPDATE messages SET is_read = 1 "
+                             "WHERE is_read = 0 "
+                             "AND id IN (SELECT message_id FROM message_mailboxes WHERE mailbox_id = ?);";
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db, updSql, -1, &stmt, nullptr) != SQLITE_OK) {
+            exec("ROLLBACK;");
+            return false;
+        }
+        bindStr(stmt, 1, mailboxId);
+        const int rc = sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+        if (rc != SQLITE_DONE) {
+            exec("ROLLBACK;");
+            return false;
+        }
+    }
+
+    for (const QString &tid : affectedThreads)
+        recalculateThreadRollup(tid);
+
+    if (isLocalCountAccount) {
+        recalculateMailboxCounts(targetMb.accountId);
+    } else {
+        sqlite3_stmt *zeroStmt = nullptr;
+        if (sqlite3_prepare_v2(m_db, "UPDATE mailboxes SET unread_count = 0 WHERE id = ?;", -1, &zeroStmt, nullptr) != SQLITE_OK) {
+            exec("ROLLBACK;");
+            return false;
+        }
+        bindStr(zeroStmt, 1, mailboxId);
+        const int rcZero = sqlite3_step(zeroStmt);
+        sqlite3_finalize(zeroStmt);
+        if (rcZero != SQLITE_DONE) {
+            exec("ROLLBACK;");
+            return false;
+        }
+
+        for (const auto &pair : otherMailboxDeltas) {
+            sqlite3_stmt *adjStmt = nullptr;
+            if (sqlite3_prepare_v2(m_db, "UPDATE mailboxes SET unread_count = MAX(0, unread_count - ?) WHERE id = ?;", -1, &adjStmt, nullptr) != SQLITE_OK) {
+                exec("ROLLBACK;");
+                return false;
+            }
+            sqlite3_bind_int(adjStmt, 1, pair.second);
+            bindStr(adjStmt, 2, pair.first);
+            const int rcAdj = sqlite3_step(adjStmt);
+            sqlite3_finalize(adjStmt);
+            if (rcAdj != SQLITE_DONE) {
+                exec("ROLLBACK;");
+                return false;
+            }
+        }
+    }
+
+    if (!exec("COMMIT;")) {
+        exec("ROLLBACK;");
+        return false;
+    }
+    if (affectedLocalMessagesOut)
+        *affectedLocalMessagesOut = affectedMessages;
     return true;
 }
 
 QStringList DbStore::unreadThreadIdsInScope(const QString &scope) const {
     QStringList ids;
-    for (const auto &tr : queryThreads(scope, "unread", {}, 1000, 0))
+    for (const auto &tr : queryThreads(scope, "unread", {}, 5000, 0))
         ids << tr.id;
     return ids;
 }

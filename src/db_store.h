@@ -4,6 +4,7 @@
 #include "contact_types.h"
 #include "mail_types.h"
 
+#include <QHash>
 #include <QRecursiveMutex>
 #include <QSet>
 #include <QString>
@@ -135,6 +136,11 @@ public:
 private:
     bool initSchema(QString *errorOut);
     bool exec(const QString &sql, QString *errorOut = nullptr) const;
+    bool applyLocalThreadMutationLocked(const QString &threadId, const QString &opType,
+                                        const QString &labelRemoteId,
+                                        QString *affectedAccountOut = nullptr,
+                                        QHash<QString, int> *unreadDeltasOut = nullptr);
+    void applyMailboxUnreadDeltasLocked(const QString &accountId, const QHash<QString, int> &unreadDeltas);
     void recalculateThreadRollup(const QString &threadId);
     QList<MailboxRecord> labelsForMessage(const QString &messageId) const;
     QList<AttachmentRecord> attachmentsForMessage(const QString &messageId) const;

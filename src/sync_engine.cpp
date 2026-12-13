@@ -24,6 +24,20 @@ bool isOffscreenRun() {
            || QGuiApplication::platformName() == QLatin1String("offscreen");
 }
 
+QString buildMutationPayloadJson(const QString &labelRemoteId, const QJsonObject &preMailboxIds,
+                                 const QJsonArray &remoteThreadIds) {
+    QJsonObject payloadObj;
+    if (!labelRemoteId.isEmpty())
+        payloadObj.insert(QStringLiteral("labelRemoteId"), labelRemoteId);
+    if (!preMailboxIds.isEmpty())
+        payloadObj.insert(QStringLiteral("preMailboxIds"), preMailboxIds);
+    if (!remoteThreadIds.isEmpty())
+        payloadObj.insert(QStringLiteral("remoteThreadIds"), remoteThreadIds);
+    if (payloadObj.isEmpty())
+        return {};
+    return QString::fromUtf8(QJsonDocument(payloadObj).toJson(QJsonDocument::Compact));
+}
+
 } // namespace
 
 SyncEngine::SyncEngine(DbStore *db, SecretStore *secrets, QObject *parent)
@@ -360,16 +374,135 @@ void SyncEngine::queueAndExecuteMutation(const QString &threadId, const QString 
 
 void SyncEngine::queueAndExecuteBulkMutation(const QStringList &threadIds, const QString &opType,
                                              const QString &labelRemoteId) {
-    for (const QString &tid : threadIds)
-        queueAndExecuteMutation(tid, opType, labelRemoteId);
+    if (!m_db || threadIds.isEmpty())
+        return;
+
+    struct MsgSnapshot {
+        QString remoteId;
+        QString remoteThreadId;
+        QStringList remoteMailboxIds;
+    };
+
+    QStringList validThreadIds;
+    QSet<QString> seenThreadIds;
+    QStringList accountOrder;
+    QHash<QString, QList<MsgSnapshot>> byAccount;
+
+    for (const QString &rawTid : threadIds) {
+        if (rawTid.isEmpty() || seenThreadIds.contains(rawTid))
+            continue;
+        seenThreadIds.insert(rawTid);
+
+        const ThreadRecord tr = m_db->thread(rawTid);
+        if (tr.id.isEmpty())
+            continue;
+        const QList<MessageRecord> msgs = m_db->threadMessages(rawTid);
+        if (msgs.isEmpty())
+            continue;
+
+        QList<MsgSnapshot> threadSnaps;
+        for (const auto &msg : msgs) {
+            if (msg.remoteId.isEmpty())
+                continue;
+            MsgSnapshot snap;
+            snap.remoteId = msg.remoteId;
+            snap.remoteThreadId = msg.remoteThreadId.isEmpty() ? tr.remoteThreadId : msg.remoteThreadId;
+            snap.remoteMailboxIds = msg.remoteMailboxIds;
+            threadSnaps.append(snap);
+        }
+        if (threadSnaps.isEmpty())
+            continue;
+
+        validThreadIds.append(rawTid);
+        if (!byAccount.contains(tr.accountId))
+            accountOrder.append(tr.accountId);
+        byAccount[tr.accountId].append(threadSnaps);
+    }
+
+    if (validThreadIds.isEmpty())
+        return;
+
+    m_db->applyLocalThreadsMutation(validThreadIds, opType, labelRemoteId);
+    emit mailboxesChanged();
+    emit threadsChanged();
+
+    static constexpr int kMaxBatchSize = 100;
+    qint64 opTimestamp = QDateTime::currentMSecsSinceEpoch();
+    for (const QString &accountId : accountOrder) {
+        if (accountId.startsWith("demo_"))
+            continue;
+
+        const QList<MsgSnapshot> &acctMsgs = byAccount.value(accountId);
+        if (acctMsgs.isEmpty())
+            continue;
+
+        for (int i = 0; i < acctMsgs.size(); i += kMaxBatchSize) {
+            const int end = std::min(i + kMaxBatchSize, static_cast<int>(acctMsgs.size()));
+            QStringList batchRemoteIds;
+            QJsonObject batchPreMailboxIds;
+            QJsonArray batchRemoteThreadIds;
+            QSet<QString> seenBatchThreads;
+            batchRemoteIds.reserve(end - i);
+
+            for (int j = i; j < end; ++j) {
+                const MsgSnapshot &snap = acctMsgs.at(j);
+                batchRemoteIds.append(snap.remoteId);
+
+                QJsonArray mbArr;
+                for (const QString &mbRid : snap.remoteMailboxIds)
+                    mbArr.append(mbRid);
+                batchPreMailboxIds.insert(snap.remoteId, mbArr);
+
+                if (!snap.remoteThreadId.isEmpty() && !seenBatchThreads.contains(snap.remoteThreadId)) {
+                    seenBatchThreads.insert(snap.remoteThreadId);
+                    batchRemoteThreadIds.append(snap.remoteThreadId);
+                }
+            }
+
+            OutboxOpRecord op;
+            op.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            op.accountId = accountId;
+            op.opType = opType;
+            op.targetIds = batchRemoteIds;
+            op.payloadJson = buildMutationPayloadJson(labelRemoteId, batchPreMailboxIds, batchRemoteThreadIds);
+            op.status = QStringLiteral("pending");
+            op.createdAt = opTimestamp++;
+            op.updatedAt = op.createdAt;
+            m_db->enqueueOutboxOp(op);
+        }
+
+        emit outboxChanged();
+        flushOutbox(accountId);
+    }
 }
 
 void SyncEngine::queueAndExecuteMailboxMarkAllRead(const QString &mailboxId) {
     if (!m_db || mailboxId.isEmpty())
         return;
+    const MailboxRecord mb = m_db->mailbox(mailboxId);
+    if (mb.id.isEmpty())
+        return;
     m_db->markMailboxAllRead(mailboxId);
     emit mailboxesChanged();
     emit threadsChanged();
+    if (mb.accountId.startsWith("demo_"))
+        return;
+
+    OutboxOpRecord op;
+    op.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    op.accountId = mb.accountId;
+    op.opType = QStringLiteral("mark_mailbox_read");
+    op.targetIds = {mb.remoteId};
+    QJsonObject payloadObj;
+    payloadObj.insert(QStringLiteral("mailboxRemoteId"), mb.remoteId);
+    payloadObj.insert(QStringLiteral("mailboxRole"), mb.role);
+    op.payloadJson = QString::fromUtf8(QJsonDocument(payloadObj).toJson(QJsonDocument::Compact));
+    op.status = QStringLiteral("pending");
+    op.createdAt = QDateTime::currentMSecsSinceEpoch();
+    op.updatedAt = op.createdAt;
+    m_db->enqueueOutboxOp(op);
+    emit outboxChanged();
+    flushOutbox(mb.accountId);
 }
 
 void SyncEngine::executeMutationAsync(const QString &threadId, const QString &opType,
@@ -397,12 +530,21 @@ void SyncEngine::executeMutationAsync(const QString &threadId, const QString &op
     }
 
     QJsonObject preMailboxIds;
+    QJsonArray remoteThreadIds;
+    QSet<QString> seenRemoteThreadIds;
     for (const auto &msg : m_db->threadMessages(tid)) {
         QJsonArray arr;
         for (const QString &mbRemoteId : msg.remoteMailboxIds)
             arr.append(mbRemoteId);
         preMailboxIds.insert(msg.remoteId, arr);
+        const QString rtid = msg.remoteThreadId.isEmpty() ? tr.remoteThreadId : msg.remoteThreadId;
+        if (!rtid.isEmpty() && !seenRemoteThreadIds.contains(rtid)) {
+            seenRemoteThreadIds.insert(rtid);
+            remoteThreadIds.append(rtid);
+        }
     }
+    if (remoteThreadIds.isEmpty() && !tr.remoteThreadId.isEmpty())
+        remoteThreadIds.append(tr.remoteThreadId);
 
     // Apply immediately in local SQLite for responsive UI.
     m_db->applyLocalThreadMutation(tid, opName, labelId);
@@ -420,13 +562,7 @@ void SyncEngine::executeMutationAsync(const QString &threadId, const QString &op
     op.accountId = tr.accountId;
     op.opType = opName;
     op.targetIds = remoteIds;
-    QJsonObject payloadObj;
-    if (!labelId.isEmpty())
-        payloadObj.insert("labelRemoteId", labelId);
-    if (!preMailboxIds.isEmpty())
-        payloadObj.insert("preMailboxIds", preMailboxIds);
-    if (!payloadObj.isEmpty())
-        op.payloadJson = QString::fromUtf8(QJsonDocument(payloadObj).toJson(QJsonDocument::Compact));
+    op.payloadJson = buildMutationPayloadJson(labelId, preMailboxIds, remoteThreadIds);
     op.status = "pending";
     op.createdAt = QDateTime::currentMSecsSinceEpoch();
     op.updatedAt = op.createdAt;
@@ -483,6 +619,10 @@ void SyncEngine::processNextOutboxOp(const QString &accountId) {
         if (outcome.status == MutationOutcome::Succeeded) {
             m_db->markOutboxOpDone(op.id);
             emit outboxChanged();
+            if (op.opType == QLatin1String("mark_mailbox_read")) {
+                emit mailboxesChanged();
+                emit threadsChanged();
+            }
             if (cb)
                 cb(true, QStringLiteral("verified"), {});
             processNextOutboxOp(accountId);
