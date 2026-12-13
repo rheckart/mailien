@@ -70,6 +70,7 @@ public:
         HasAttachmentsRole,
         HasDraftRole,
         LabelsRole,
+        IsSelectedRole,
     };
     explicit ThreadListModel(QObject *parent = nullptr) : QAbstractListModel(parent) {}
 
@@ -81,9 +82,11 @@ public:
     const QList<ThreadRecord> &threads() const { return m_threads; }
     int indexOfThread(const QString &threadId) const;
     QString threadIdAt(int row) const;
+    void setSelectedThreadIds(const QSet<QString> &ids);
 
 private:
     QList<ThreadRecord> m_threads;
+    QSet<QString> m_selectedIds;
 };
 
 class DbStore;
@@ -164,6 +167,7 @@ struct LabelPickerItem {
     QString fullPath;
     QString color;
     bool checked = false;
+    int checkState = 0; // 0 = Qt::Unchecked, 1 = Qt::PartiallyChecked, 2 = Qt::Checked
 };
 
 class LabelPickerModel : public QAbstractListModel {
@@ -176,6 +180,7 @@ public:
         FullPathRole,
         ColorRole,
         CheckedRole,
+        CheckStateRole,
     };
     explicit LabelPickerModel(QObject *parent = nullptr) : QAbstractListModel(parent) {}
 

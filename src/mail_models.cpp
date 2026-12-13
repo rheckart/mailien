@@ -169,6 +169,17 @@ bool sameIdentityRecord(const IdentityRecord &a, const IdentityRecord &b) {
            && a.signatureHtml == b.signatureHtml && a.isDefault == b.isDefault;
 }
 
+bool sameLabelPickerItem(const LabelPickerItem &a, const LabelPickerItem &b) {
+    return a.mailboxId == b.mailboxId && a.remoteId == b.remoteId && a.name == b.name
+           && a.fullPath == b.fullPath && a.color == b.color
+           && a.checked == b.checked && a.checkState == b.checkState;
+}
+
+bool sameLabelPickerMetadata(const LabelPickerItem &a, const LabelPickerItem &b) {
+    return a.mailboxId == b.mailboxId && a.remoteId == b.remoteId && a.name == b.name
+           && a.fullPath == b.fullPath && a.color == b.color;
+}
+
 } // namespace
 
 // SidebarModel
@@ -286,6 +297,7 @@ QVariant ThreadListModel::data(const QModelIndex &index, int role) const {
         }
         return list;
     }
+    case IsSelectedRole: return m_selectedIds.contains(t.id);
     default: return {};
     }
 }
@@ -306,6 +318,7 @@ QHash<int, QByteArray> ThreadListModel::roleNames() const {
         {HasAttachmentsRole, "hasAttachments"},
         {HasDraftRole, "hasDraft"},
         {LabelsRole, "labels"},
+        {IsSelectedRole, "isSelected"},
     };
 }
 
@@ -345,6 +358,20 @@ QString ThreadListModel::threadIdAt(int row) const {
     if (row < 0 || row >= m_threads.size())
         return {};
     return m_threads.at(row).id;
+}
+
+void ThreadListModel::setSelectedThreadIds(const QSet<QString> &ids) {
+    if (m_selectedIds == ids)
+        return;
+    const QSet<QString> prev = m_selectedIds;
+    m_selectedIds = ids;
+    for (int i = 0; i < m_threads.size(); ++i) {
+        const QString &tid = m_threads.at(i).id;
+        if (prev.contains(tid) != m_selectedIds.contains(tid)) {
+            const QModelIndex idx = index(i);
+            emit dataChanged(idx, idx, {IsSelectedRole});
+        }
+    }
 }
 
 // ThreadMessagesModel
@@ -639,6 +666,7 @@ QVariant LabelPickerModel::data(const QModelIndex &index, int role) const {
     case FullPathRole: return it.fullPath;
     case ColorRole: return it.color;
     case CheckedRole: return it.checked;
+    case CheckStateRole: return it.checkState;
     default: return {};
     }
 }
@@ -651,10 +679,47 @@ QHash<int, QByteArray> LabelPickerModel::roleNames() const {
         {FullPathRole, "fullPath"},
         {ColorRole, "labelColor"},
         {CheckedRole, "checked"},
+        {CheckStateRole, "checkState"},
     };
 }
 
 void LabelPickerModel::setItems(const QList<LabelPickerItem> &items) {
+    if (m_all.size() == items.size()) {
+        bool allSame = true;
+        bool sameMeta = true;
+        for (int i = 0; i < items.size(); ++i) {
+            if (!sameLabelPickerItem(m_all.at(i), items.at(i)))
+                allSame = false;
+            if (!sameLabelPickerMetadata(m_all.at(i), items.at(i))) {
+                sameMeta = false;
+                break;
+            }
+        }
+        if (allSame)
+            return;
+        if (sameMeta) {
+            m_all = items;
+            int filteredIdx = 0;
+            for (const auto &it : m_all) {
+                if (m_filter.isEmpty() || it.fullPath.toLower().contains(m_filter)
+                    || it.name.toLower().contains(m_filter)) {
+                    if (filteredIdx < m_filtered.size()) {
+                        if (!sameLabelPickerItem(m_filtered.at(filteredIdx), it)) {
+                            m_filtered[filteredIdx] = it;
+                            const QModelIndex idx = index(filteredIdx);
+                            emit dataChanged(idx, idx, {CheckedRole, CheckStateRole});
+                        }
+                        ++filteredIdx;
+                    } else {
+                        rebuildFiltered();
+                        return;
+                    }
+                }
+            }
+            if (filteredIdx == m_filtered.size())
+                return;
+        }
+    }
     m_all = items;
     rebuildFiltered();
 }

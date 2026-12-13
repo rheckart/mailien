@@ -30,7 +30,7 @@ Rectangle {
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
-        visible: backend.selectedThreadId.length > 0
+        visible: !backend.hasMultiSelection && backend.selectedThreadId.length > 0
 
         // Thread Header + Action Bar
         Rectangle {
@@ -703,10 +703,130 @@ Rectangle {
         }
     }
 
+    // Bulk Operations Panel (multi-selection)
+    Item {
+        id: bulkActionsPanel
+        objectName: "bulkActionsPanel"
+        anchors.fill: parent
+        visible: backend.hasMultiSelection
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 48, 540)
+            implicitHeight: bulkCol.implicitHeight + 40
+            radius: Math.min(4, theme.radius)
+            color: theme.surfaceMuted
+            border.color: theme.borderColor
+            border.width: 1
+
+            ColumnLayout {
+                id: bulkCol
+                anchors.fill: parent
+                anchors.margins: 20
+                spacing: 12
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("%Ln conversations selected", "", backend.selectedThreadCount)
+                    font.pixelSize: theme.textSize + 5
+                    font.bold: true
+                    color: theme.foreground
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Use Ctrl+Click or Shift+Click to adjust selection, or press Esc to clear.")
+                    font.pixelSize: theme.textSize
+                    color: theme.textMuted
+                    wrapMode: Text.Wrap
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    AccentButton {
+                        objectName: "bulkArchiveBtn"
+                        visible: !backend.selectedThreadsAllInTrash
+                        text: qsTr("Archive")
+                        onClicked: backend.archiveSelected()
+                    }
+                    AccentButton {
+                        objectName: "bulkRestoreBtn"
+                        visible: backend.selectedThreadsAnyInTrash
+                        text: qsTr("Restore")
+                        onClicked: backend.untrashSelected()
+                    }
+                    AccentButton {
+                        objectName: "bulkTrashBtn"
+                        text: backend.selectedThreadsAllInTrash ? qsTr("Delete Forever") : qsTr("Trash")
+                        onClicked: backend.trashSelected()
+                    }
+                    AccentButton {
+                        objectName: "bulkMarkReadBtn"
+                        visible: backend.selectedThreadsAnyUnread
+                        text: qsTr("Mark Read")
+                        onClicked: backend.markSelectedRead()
+                    }
+                    AccentButton {
+                        objectName: "bulkMarkUnreadBtn"
+                        visible: backend.selectedThreadsAnyRead
+                        text: qsTr("Mark Unread")
+                        onClicked: backend.markSelectedUnread()
+                    }
+                    AccentButton {
+                        objectName: "bulkStarBtn"
+                        visible: backend.selectedThreadsAnyUnstarred
+                        text: qsTr("Star")
+                        onClicked: backend.starSelected(true)
+                    }
+                    AccentButton {
+                        objectName: "bulkUnstarBtn"
+                        visible: backend.selectedThreadsAnyStarred
+                        text: qsTr("Unstar")
+                        onClicked: backend.starSelected(false)
+                    }
+                    Item {
+                        implicitWidth: bulkLabelsBtn.implicitWidth
+                        implicitHeight: bulkLabelsBtn.implicitHeight
+
+                        AccentButton {
+                            id: bulkLabelsBtn
+                            objectName: "bulkLabelsBtn"
+                            enabled: backend.selectedThreadsSameAccount
+                            opacity: enabled ? 1.0 : 0.5
+                            text: qsTr("Labels")
+                            onClicked: root.requestOpenLabelPicker()
+                        }
+
+                        HoverHandler {
+                            id: bulkLabelsHover
+                        }
+
+                        ToolTip.visible: bulkLabelsHover.hovered && !bulkLabelsBtn.enabled
+                        ToolTip.text: qsTr("Select conversations from one account to edit labels")
+                    }
+                    AccentButton {
+                        objectName: "bulkSpamBtn"
+                        text: qsTr("Spam")
+                        onClicked: backend.markSpamSelected()
+                    }
+                    AccentButton {
+                        objectName: "bulkClearSelectionBtn"
+                        flat: true
+                        text: qsTr("Clear Selection")
+                        onClicked: backend.clearMultiSelection()
+                    }
+                }
+            }
+        }
+    }
+
     // Empty reading pane state
     Label {
         anchors.centerIn: parent
-        visible: backend.selectedThreadId.length === 0
+        visible: !backend.hasMultiSelection && backend.selectedThreadId.length === 0
         text: qsTr("Select a conversation to read")
         color: theme.textMuted
         font.pixelSize: theme.textSize + 1

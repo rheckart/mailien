@@ -54,6 +54,17 @@ class Backend : public QObject {
     Q_PROPERTY(bool selectedThreadIsDraftOnly READ selectedThreadIsDraftOnly NOTIFY selectedThreadChanged)
     Q_PROPERTY(QString selectedThreadDraftMessageId READ selectedThreadDraftMessageId NOTIFY selectedThreadChanged)
     Q_PROPERTY(QVariantList selectedThreadLabels READ selectedThreadLabels NOTIFY selectedThreadChanged)
+    Q_PROPERTY(QStringList selectedThreadIds READ selectedThreadIds NOTIFY multiSelectionChanged)
+    Q_PROPERTY(int selectedThreadCount READ selectedThreadCount NOTIFY multiSelectionChanged)
+    Q_PROPERTY(bool hasMultiSelection READ hasMultiSelection NOTIFY multiSelectionChanged)
+    Q_PROPERTY(bool selectedThreadsAnyUnread READ selectedThreadsAnyUnread NOTIFY multiSelectionChanged)
+    Q_PROPERTY(bool selectedThreadsAnyRead READ selectedThreadsAnyRead NOTIFY multiSelectionChanged)
+    Q_PROPERTY(bool selectedThreadsAnyUnstarred READ selectedThreadsAnyUnstarred NOTIFY multiSelectionChanged)
+    Q_PROPERTY(bool selectedThreadsAnyStarred READ selectedThreadsAnyStarred NOTIFY multiSelectionChanged)
+    Q_PROPERTY(bool selectedThreadsAllInTrash READ selectedThreadsAllInTrash NOTIFY multiSelectionChanged)
+    Q_PROPERTY(bool selectedThreadsAnyInTrash READ selectedThreadsAnyInTrash NOTIFY multiSelectionChanged)
+    Q_PROPERTY(bool selectedThreadsSameAccount READ selectedThreadsSameAccount NOTIFY multiSelectionChanged)
+    Q_PROPERTY(QString selectedThreadsAccountId READ selectedThreadsAccountId NOTIFY multiSelectionChanged)
     Q_PROPERTY(bool hasAccounts READ hasAccounts NOTIFY accountsChanged)
 
     // Sync / Status / Banners
@@ -174,6 +185,17 @@ public:
     bool selectedThreadIsDraftOnly() const { return m_selectedThreadIsDraftOnly; }
     QString selectedThreadDraftMessageId() const { return m_selectedThreadDraftMessageId; }
     QVariantList selectedThreadLabels() const;
+    QStringList selectedThreadIds() const { return m_orderedSelectedThreadIds; }
+    int selectedThreadCount() const { return m_orderedSelectedThreadIds.size(); }
+    bool hasMultiSelection() const { return m_orderedSelectedThreadIds.size() > 1; }
+    bool selectedThreadsAnyUnread() const { return m_selectedThreadsAnyUnread; }
+    bool selectedThreadsAnyRead() const { return m_selectedThreadsAnyRead; }
+    bool selectedThreadsAnyUnstarred() const { return m_selectedThreadsAnyUnstarred; }
+    bool selectedThreadsAnyStarred() const { return m_selectedThreadsAnyStarred; }
+    bool selectedThreadsAllInTrash() const { return m_selectedThreadsAllInTrash; }
+    bool selectedThreadsAnyInTrash() const { return m_selectedThreadsAnyInTrash; }
+    bool selectedThreadsSameAccount() const { return m_selectedThreadsSameAccount; }
+    QString selectedThreadsAccountId() const { return m_selectedThreadsAccountId; }
     bool hasAccounts() const;
 
     bool isSyncing() const { return m_syncEngine ? m_syncEngine->isSyncing() : false; }
@@ -262,6 +284,13 @@ public:
     Q_INVOKABLE void setFilter(const QString &filter);
     Q_INVOKABLE void selectThread(const QString &threadId);
     Q_INVOKABLE void selectThreadByIndex(int row);
+    Q_INVOKABLE bool isThreadSelected(const QString &threadId) const;
+    Q_INVOKABLE void toggleThreadSelection(const QString &threadId);
+    Q_INVOKABLE void selectThreadRangeTo(const QString &threadId, bool additive = false);
+    Q_INVOKABLE void selectThreadRangeToIndex(int row, bool additive = false);
+    Q_INVOKABLE void selectAllVisibleThreads();
+    Q_INVOKABLE void clearMultiSelection();
+    Q_INVOKABLE void focusThreadWithoutRead(const QString &threadId);
     Q_INVOKABLE void toggleAccountExpanded(const QString &accountId);
     Q_INVOKABLE void toggleThreadMessageExpanded(int row);
     Q_INVOKABLE void setLabelPickerFilter(const QString &query);
@@ -271,9 +300,13 @@ public:
     Q_INVOKABLE void purgeSelected();
     Q_INVOKABLE void untrashSelected();
     Q_INVOKABLE void markSpamSelected();
+    Q_INVOKABLE void markSelectedRead();
+    Q_INVOKABLE void markSelectedUnread();
     Q_INVOKABLE void toggleReadSelected();
+    Q_INVOKABLE void starSelected(bool starred);
     Q_INVOKABLE void toggleStarSelected();
     Q_INVOKABLE void toggleLabelOnSelected(const QString &remoteLabelId);
+    Q_INVOKABLE void markScopeAllRead(const QString &scope);
 
     Q_INVOKABLE void allowRemoteImagesForThread();
     Q_INVOKABLE void allowRemoteImagesForSender();
@@ -369,6 +402,7 @@ signals:
     void activeModuleChanged();
     void selectionChanged();
     void selectedThreadChanged();
+    void multiSelectionChanged();
     void accountsChanged();
     void syncStatusChanged();
     void bannerChanged();
@@ -394,6 +428,12 @@ private:
     void refreshSelectedThread();
     void refreshLabelPicker();
     void refreshAccountsAndIdentities();
+    QString scopeTitleFor(const QString &scope) const;
+    QStringList effectiveTargetThreadIds() const;
+    bool lookupThreadRecord(const QString &threadId, ThreadRecord *out) const;
+    bool applyBulkOrSingleRemoval(const QString &opType, int *countOut);
+    void syncMultiSelectionState(bool forceLabelPickerRefresh = false);
+    void clearBulkSelectionAfterMutation(const QStringList &targets);
     void updateInterceptorRemotePolicy();
     bool updateSelectedThreadRemoteMeta(const QList<MessageRecord> &msgs);
     void mutateAndAdvance(const QString &opType);
@@ -450,6 +490,18 @@ private:
     QSet<QString> m_collapsedAccounts;
 
     QString m_selectedThreadId;
+    QSet<QString> m_selectedThreadIds;
+    QString m_selectionAnchorId;
+    QStringList m_orderedSelectedThreadIds;
+    bool m_selectedThreadsAnyUnread = false;
+    bool m_selectedThreadsAnyRead = false;
+    bool m_selectedThreadsAnyUnstarred = false;
+    bool m_selectedThreadsAnyStarred = false;
+    bool m_selectedThreadsAllInTrash = false;
+    bool m_selectedThreadsAnyInTrash = false;
+    bool m_selectedThreadsSameAccount = false;
+    QString m_selectedThreadsAccountId;
+    bool m_selectedWithoutRead = false;
     ThreadRecord m_selectedThread;
     bool m_selectedThreadHasDraft = false;
     bool m_selectedThreadIsDraftOnly = false;
