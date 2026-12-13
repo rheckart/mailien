@@ -10,7 +10,7 @@ Popup {
     property bool rightToLeft: false
 
     anchors.centerIn: Overlay.overlay
-    width: Math.min(parent ? parent.width - 64 : 820, 820)
+    width: Math.min(parent ? parent.width - 48 : 880, 880)
     height: Math.min(parent ? parent.height - 64 : 640, 640)
     visible: backend.settingsOpen
     modal: true
@@ -31,12 +31,14 @@ Popup {
     }
 
     onOpened: {
+        cloudConfirmReset = false
         if (sigIdBox.currentIndex >= 0)
             sigEditor.text = sigIdBox.currentValue || ""
     }
 
     property int gmailAuthMode: 0 // 0 = OAuth, 1 = App Password IMAP
     property bool mcpRevealToken: false
+    property bool cloudConfirmReset: false
 
     ColumnLayout {
         anchors.fill: parent
@@ -62,22 +64,32 @@ Popup {
                     font.pixelSize: theme.textSize + 2
                 }
 
-                Row {
-                    spacing: 4
-                    Repeater {
-                        model: [qsTr("Accounts"), qsTr("Signatures"), qsTr("Appearance"), qsTr("Desktop"), qsTr("MCP"), qsTr("Scam Shield")]
-                        delegate: AccentButton {
-                            required property int index
-                            required property string modelData
-                            text: modelData
-                            highlighted: backend.settingsTab === index
-                            flat: backend.settingsTab !== index
-                            onClicked: backend.setSettingsTab(index)
+                Flickable {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: tabRow.implicitHeight
+                    contentWidth: tabRow.implicitWidth
+                    contentHeight: tabRow.implicitHeight
+                    clip: true
+                    interactive: contentWidth > width
+                    boundsBehavior: Flickable.StopAtBounds
+
+                    Row {
+                        id: tabRow
+                        spacing: 4
+                        Repeater {
+                            model: [qsTr("Accounts"), qsTr("Signatures"), qsTr("Appearance"), qsTr("Desktop"), qsTr("MCP"), qsTr("Scam Shield"), qsTr("Mailien Pro")]
+                            delegate: AccentButton {
+                                required property int index
+                                required property string modelData
+                                objectName: "settingsTabBtn_" + index
+                                text: modelData
+                                highlighted: backend.settingsTab === index
+                                flat: backend.settingsTab !== index
+                                onClicked: backend.setSettingsTab(index)
+                            }
                         }
                     }
                 }
-
-                Item { Layout.fillWidth: true }
 
                 AccentButton {
                     text: qsTr("Close")
@@ -1107,28 +1119,40 @@ Popup {
 
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    spacing: 6
-                                    Label { text: qsTr("Provider:") }
-                                    Repeater {
-                                        model: [
-                                            { id: "gemini", label: "Gemini" },
-                                            { id: "openai", label: "OpenAI" },
-                                            { id: "openrouter", label: "OpenRouter" },
-                                            { id: "anthropic", label: "Anthropic" },
-                                            { id: "custom", label: "Custom / Ollama" }
-                                        ]
-                                        delegate: AccentButton {
-                                            required property var modelData
-                                            text: modelData.label
-                                            highlighted: backend.scamShieldAiProvider === modelData.id
-                                            flat: backend.scamShieldAiProvider !== modelData.id
-                                            onClicked: backend.setScamShieldAiProvider(modelData.id)
+                                    spacing: 8
+                                    Label {
+                                        Layout.alignment: Qt.AlignTop
+                                        topPadding: 5
+                                        text: qsTr("Provider:")
+                                    }
+                                    Flow {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        Repeater {
+                                            model: [
+                                                { id: "gemini", label: "Gemini" },
+                                                { id: "openai", label: "OpenAI" },
+                                                { id: "openrouter", label: "OpenRouter" },
+                                                { id: "anthropic", label: "Anthropic" },
+                                                { id: "custom", label: "Custom / Ollama" },
+                                                { id: "mailien_cloud", label: qsTr("Mailien Cloud (Pro)") }
+                                            ]
+                                            delegate: AccentButton {
+                                                required property var modelData
+                                                objectName: "scamProviderBtn_" + modelData.id
+                                                text: modelData.label
+                                                highlighted: backend.scamShieldAiProvider === modelData.id
+                                                flat: backend.scamShieldAiProvider !== modelData.id
+                                                onClicked: backend.setScamShieldAiProvider(modelData.id)
+                                            }
                                         }
                                     }
                                 }
 
                                 RowLayout {
+                                    objectName: "scamModelRow"
                                     Layout.fillWidth: true
+                                    enabled: backend.scamShieldAiProvider !== "mailien_cloud"
                                     spacing: 8
                                     Label { text: qsTr("Model:") }
                                     FlatTextField {
@@ -1140,6 +1164,7 @@ Popup {
                                 }
 
                                 RowLayout {
+                                    objectName: "scamBaseUrlRow"
                                     Layout.fillWidth: true
                                     visible: backend.scamShieldAiProvider === "custom"
                                     spacing: 8
@@ -1153,7 +1178,9 @@ Popup {
                                 }
 
                                 RowLayout {
+                                    objectName: "scamApiKeyRow"
                                     Layout.fillWidth: true
+                                    visible: backend.scamShieldAiProvider !== "mailien_cloud"
                                     spacing: 8
                                     Label { text: qsTr("API Key:") }
                                     FlatTextField {
@@ -1165,6 +1192,7 @@ Popup {
                                                          : qsTr("Paste API key (optional for local Ollama)")
                                     }
                                     AccentButton {
+                                        objectName: "scamSaveKeyBtn"
                                         text: qsTr("Save Key")
                                         onClicked: {
                                             backend.saveScamShieldApiKey(scamApiKeyField.text)
@@ -1172,6 +1200,40 @@ Popup {
                                         }
                                     }
                                     AccentButton {
+                                        text: backend.scamAiTestBusy ? qsTr("Testing...") : qsTr("Test AI")
+                                        enabled: !backend.scamAiTestBusy
+                                        onClicked: backend.testScamShieldAi()
+                                    }
+                                }
+
+                                RowLayout {
+                                    objectName: "scamCloudStatusRow"
+                                    Layout.fillWidth: true
+                                    visible: backend.scamShieldAiProvider === "mailien_cloud"
+                                    spacing: 8
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        font.pixelSize: Math.max(11, theme.textSize - 1)
+                                        color: (backend.cloudSignedIn && backend.cloudIsProEntitled) ? theme.success : theme.warning
+                                        text: !backend.cloudSignedIn
+                                              ? qsTr("Sign in to Mailien Pro to use managed zero-setup AI verification (no API key needed).")
+                                              : (backend.cloudIsProEntitled
+                                                 ? qsTr("Mailien Pro active (%1 / %2 AI checks used this month).").arg(backend.cloudAiUsageUsed).arg(backend.cloudAiUsageLimit > 0 ? backend.cloudAiUsageLimit : 1500)
+                                                 : qsTr("Mailien Pro subscription required for managed Cloud AI (local heuristics & BYOK stay free)."))
+                                    }
+
+                                    AccentButton {
+                                        objectName: "openMailienProFromScamBtn"
+                                        visible: !backend.cloudSignedIn || !backend.cloudIsProEntitled
+                                        text: qsTr("Open Mailien Pro Settings")
+                                        highlighted: true
+                                        onClicked: backend.setSettingsTab(6)
+                                    }
+
+                                    AccentButton {
+                                        objectName: "scamCloudTestAiBtn"
                                         text: backend.scamAiTestBusy ? qsTr("Testing...") : qsTr("Test AI")
                                         enabled: !backend.scamAiTestBusy
                                         onClicked: backend.testScamShieldAi()
@@ -1234,6 +1296,670 @@ Popup {
                                                 ToolTip.text: qsTr("Remove trusted sender")
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        }
+
+                        Item { Layout.fillHeight: true }
+                    }
+                }
+            }
+
+            // Tab 6: Mailien Pro
+            Item {
+                objectName: "mailienProTab"
+
+                ScrollView {
+                    anchors.fill: parent
+                    anchors.margins: 20
+                    contentWidth: availableWidth
+
+                    ColumnLayout {
+                        width: parent.width
+                        spacing: 16
+
+                        // Signed-out state
+                        ColumnLayout {
+                            objectName: "cloudSignedOutPanel"
+                            Layout.fillWidth: true
+                            visible: !backend.cloudSignedIn
+                            spacing: 14
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                implicitHeight: ossNoteCol.implicitHeight + 20
+                                color: theme.surfaceMuted
+                                border.color: theme.borderColor
+                                radius: theme.radius
+
+                                ColumnLayout {
+                                    id: ossNoteCol
+                                    anchors.fill: parent
+                                    anchors.margins: 10
+                                    spacing: 4
+
+                                    Label {
+                                        text: qsTr("100% Free MIT Open-Source Guarantee")
+                                        font.bold: true
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        color: theme.textMuted
+                                        font.pixelSize: Math.max(11, theme.textSize - 1)
+                                        text: qsTr("Local Fastmail & Gmail sync, Scam Shield heuristics, BYOK AI keys, and local MCP are always 100% free under the MIT license. Signing out or canceling Mailien Pro never disables local features.")
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                implicitHeight: cloudAuthCol.implicitHeight + 24
+                                color: theme.surfaceRaised
+                                border.color: theme.borderStrong
+                                radius: theme.radius
+
+                                ColumnLayout {
+                                    id: cloudAuthCol
+                                    anchors.fill: parent
+                                    anchors.margins: 12
+                                    spacing: 10
+
+                                    Label {
+                                        text: qsTr("Sign in to Mailien Pro")
+                                        font.bold: true
+                                        font.pixelSize: theme.textSize + 1
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        color: theme.textMuted
+                                        font.pixelSize: Math.max(11, theme.textSize - 1)
+                                        text: qsTr("Enter your email to receive a 6-digit login code (no password needed). Unlocks zero-setup Managed AI Scam Shield and zero-knowledge encrypted cross-device state sync.")
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        FlatTextField {
+                                            id: cloudEmailField
+                                            objectName: "cloudEmailField"
+                                            Layout.fillWidth: true
+                                            placeholderText: qsTr("you@example.com")
+                                            enabled: !backend.cloudAuthBusy
+                                            onAccepted: {
+                                                if (text.trim().length > 0 && !backend.cloudAuthBusy)
+                                                    backend.startCloudAuth(text)
+                                            }
+                                        }
+
+                                        AccentButton {
+                                            objectName: "cloudSendCodeBtn"
+                                            text: (backend.cloudAuthBusy && backend.cloudChallengeId.length === 0)
+                                                  ? qsTr("Sending...")
+                                                  : qsTr("Send Login Code")
+                                            highlighted: true
+                                            enabled: !backend.cloudAuthBusy && cloudEmailField.text.trim().length > 0
+                                            onClicked: backend.startCloudAuth(cloudEmailField.text)
+                                        }
+                                    }
+
+                                    ColumnLayout {
+                                        objectName: "cloudVerifyBox"
+                                        Layout.fillWidth: true
+                                        visible: backend.cloudChallengeId.length > 0
+                                        spacing: 8
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+
+                                            FlatTextField {
+                                                id: cloudCodeField
+                                                objectName: "cloudCodeField"
+                                                Layout.fillWidth: true
+                                                placeholderText: qsTr("6-digit login code or verification token")
+                                                enabled: !backend.cloudAuthBusy
+                                                onAccepted: {
+                                                    if (text.trim().length > 0 && !backend.cloudAuthBusy)
+                                                        backend.verifyCloudAuth(text, cloudDeviceNameField.text)
+                                                }
+                                            }
+
+                                            FlatTextField {
+                                                id: cloudDeviceNameField
+                                                objectName: "cloudDeviceNameField"
+                                                Layout.preferredWidth: 190
+                                                placeholderText: qsTr("Device name (optional)")
+                                                enabled: !backend.cloudAuthBusy
+                                            }
+
+                                            AccentButton {
+                                                objectName: "cloudVerifyBtn"
+                                                text: qsTr("Verify & Sign In")
+                                                highlighted: true
+                                                enabled: !backend.cloudAuthBusy && cloudCodeField.text.trim().length > 0
+                                                onClicked: backend.verifyCloudAuth(cloudCodeField.text, cloudDeviceNameField.text)
+                                            }
+
+                                            AccentButton {
+                                                objectName: "cloudCancelAuthBtn"
+                                                text: qsTr("Cancel")
+                                                flat: true
+                                                enabled: !backend.cloudAuthBusy
+                                                onClicked: backend.cancelCloudAuth()
+                                            }
+                                        }
+                                    }
+
+                                    Label {
+                                        objectName: "cloudAuthStatusLabel"
+                                        Layout.fillWidth: true
+                                        visible: backend.cloudAuthStatus.length > 0
+                                        text: backend.cloudAuthStatus
+                                        wrapMode: Text.Wrap
+                                        color: theme.textMuted
+                                        font.pixelSize: Math.max(11, theme.textSize - 1)
+                                    }
+
+                                    Label {
+                                        objectName: "cloudAuthErrorLabel"
+                                        Layout.fillWidth: true
+                                        visible: backend.cloudAuthError.length > 0
+                                        text: backend.cloudAuthError
+                                        wrapMode: Text.Wrap
+                                        color: theme.danger
+                                        font.pixelSize: Math.max(11, theme.textSize - 1)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Signed-in state
+                        ColumnLayout {
+                            objectName: "cloudSignedInPanel"
+                            Layout.fillWidth: true
+                            visible: backend.cloudSignedIn
+                            spacing: 14
+
+                            // Account & Plan card
+                            Rectangle {
+                                objectName: "cloudAccountCard"
+                                Layout.fillWidth: true
+                                implicitHeight: cloudAccountCol.implicitHeight + 24
+                                color: theme.surfaceRaised
+                                border.color: theme.borderColor
+                                radius: theme.radius
+
+                                ColumnLayout {
+                                    id: cloudAccountCol
+                                    anchors.fill: parent
+                                    anchors.margins: 12
+                                    spacing: 10
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        Label {
+                                            objectName: "cloudSignedInEmailLabel"
+                                            text: backend.cloudEmail.length > 0 ? backend.cloudEmail : qsTr("Signed-in Account")
+                                            font.bold: true
+                                        }
+
+                                        Rectangle {
+                                            implicitWidth: planBadgeLbl.implicitWidth + 12
+                                            implicitHeight: 20
+                                            radius: Math.min(4, theme.radius)
+                                            color: theme.surfaceMuted
+                                            border.color: theme.borderStrong
+                                            border.width: 1
+
+                                            Label {
+                                                id: planBadgeLbl
+                                                anchors.centerIn: parent
+                                                font.pixelSize: Math.max(10, theme.textSize - 2)
+                                                text: backend.cloudPlan === "pro_annual"
+                                                      ? qsTr("Pro Annual")
+                                                      : (backend.cloudPlan === "pro_monthly" ? qsTr("Pro Monthly") : qsTr("Free"))
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            objectName: "cloudStatusBadge"
+                                            implicitWidth: statusBadgeLbl.implicitWidth + 12
+                                            implicitHeight: 20
+                                            radius: Math.min(4, theme.radius)
+                                            color: theme.background
+                                            border.width: 1
+                                            border.color: (backend.cloudSubscriptionStatus === "active" || backend.cloudSubscriptionStatus === "trialing")
+                                                          ? theme.success
+                                                          : (backend.cloudSubscriptionStatus === "past_due" ? theme.warning : theme.borderStrong)
+
+                                            Label {
+                                                id: statusBadgeLbl
+                                                anchors.centerIn: parent
+                                                font.pixelSize: Math.max(10, theme.textSize - 2)
+                                                color: (backend.cloudSubscriptionStatus === "active" || backend.cloudSubscriptionStatus === "trialing")
+                                                       ? theme.success
+                                                       : (backend.cloudSubscriptionStatus === "past_due" ? theme.warning : theme.textMuted)
+                                                text: (backend.cloudSubscriptionStatus === "active" || backend.cloudSubscriptionStatus === "trialing")
+                                                      ? qsTr("Pro Active")
+                                                      : (backend.cloudSubscriptionStatus === "past_due"
+                                                         ? qsTr("Past Due")
+                                                         : (backend.cloudSubscriptionStatus === "canceled" ? qsTr("Canceled") : qsTr("Inactive")))
+                                            }
+                                        }
+
+                                        Item { Layout.fillWidth: true }
+
+                                        AccentButton {
+                                            objectName: "cloudRefreshBtn"
+                                            text: qsTr("Refresh")
+                                            flat: true
+                                            onClicked: backend.refreshCloudAccount()
+                                        }
+                                        AccentButton {
+                                            objectName: "cloudSignOutBtn"
+                                            text: qsTr("Sign Out")
+                                            flat: true
+                                            onClicked: backend.signOutCloud(false)
+                                        }
+                                        AccentButton {
+                                            objectName: "cloudSignOutAllBtn"
+                                            text: qsTr("Sign Out All Devices")
+                                            flat: true
+                                            onClicked: backend.signOutCloud(true)
+                                        }
+                                    }
+
+                                    // Amber warning banner for past_due
+                                    Rectangle {
+                                        objectName: "cloudPastDueBanner"
+                                        Layout.fillWidth: true
+                                        visible: backend.cloudSubscriptionStatus === "past_due"
+                                        implicitHeight: pastDueLbl.implicitHeight + 14
+                                        color: theme.background
+                                        border.color: theme.warning
+                                        border.width: 1
+                                        radius: Math.min(4, theme.radius)
+
+                                        Label {
+                                            id: pastDueLbl
+                                            anchors.fill: parent
+                                            anchors.margins: 7
+                                            wrapMode: Text.Wrap
+                                            color: theme.warning
+                                            font.pixelSize: Math.max(11, theme.textSize - 1)
+                                            text: qsTr("Payment failed — update card in Billing Portal")
+                                        }
+                                    }
+
+                                    // Inactive / Canceled notice
+                                    Label {
+                                        objectName: "cloudInactiveNotice"
+                                        Layout.fillWidth: true
+                                        visible: !backend.cloudIsProEntitled && backend.cloudSubscriptionStatus !== "past_due"
+                                        wrapMode: Text.Wrap
+                                        color: theme.textMuted
+                                        font.pixelSize: Math.max(11, theme.textSize - 1)
+                                        text: backend.cloudSubscriptionStatus === "canceled"
+                                              ? qsTr("Your Mailien Pro subscription is canceled. Encrypted sync stays read-only for 30 days. Local sync, Scam Shield heuristics, BYOK AI, and local MCP continue working normally.")
+                                              : qsTr("Upgrade to Mailien Pro for zero-setup Managed AI Scam Shield (1,500 checks/mo) and end-to-end encrypted state sync across devices.")
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        visible: backend.cloudIsProEntitled && backend.cloudCancelAtPeriodEnd && backend.cloudCurrentPeriodEnd > 0
+                                        wrapMode: Text.Wrap
+                                        color: theme.textMuted
+                                        font.pixelSize: Math.max(11, theme.textSize - 1)
+                                        text: qsTr("Subscription will end after the current billing period (%1).").arg(new Date(Number(backend.cloudCurrentPeriodEnd) * 1000).toLocaleDateString())
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        AccentButton {
+                                            objectName: "cloudSubMonthlyBtn"
+                                            visible: !backend.cloudIsProEntitled && backend.cloudSubscriptionStatus !== "past_due"
+                                            text: qsTr("Subscribe Monthly ($6/mo)")
+                                            highlighted: true
+                                            enabled: !backend.cloudBillingBusy
+                                            onClicked: backend.startCloudCheckout("pro_monthly")
+                                        }
+
+                                        AccentButton {
+                                            objectName: "cloudSubAnnualBtn"
+                                            visible: !backend.cloudIsProEntitled && backend.cloudSubscriptionStatus !== "past_due"
+                                            text: qsTr("Subscribe Annual ($58/yr)")
+                                            enabled: !backend.cloudBillingBusy
+                                            onClicked: backend.startCloudCheckout("pro_annual")
+                                        }
+
+                                        AccentButton {
+                                            objectName: "cloudManageBillingBtn"
+                                            visible: backend.cloudIsProEntitled || backend.cloudSubscriptionStatus === "past_due" || backend.cloudSubscriptionStatus === "canceled"
+                                            text: qsTr("Manage Billing")
+                                            highlighted: backend.cloudSubscriptionStatus === "past_due"
+                                            enabled: !backend.cloudBillingBusy
+                                            onClicked: backend.openCloudBillingPortal()
+                                        }
+
+                                        Label {
+                                            visible: backend.cloudCheckoutPolling
+                                            color: theme.textMuted
+                                            font.pixelSize: Math.max(11, theme.textSize - 1)
+                                            text: qsTr("Waiting for checkout confirmation...")
+                                        }
+                                    }
+                                }
+                            }
+
+                            // AI Quota card
+                            Rectangle {
+                                objectName: "cloudQuotaCard"
+                                Layout.fillWidth: true
+                                visible: backend.cloudIsProEntitled
+                                implicitHeight: cloudQuotaCol.implicitHeight + 24
+                                color: theme.surfaceRaised
+                                border.color: theme.borderColor
+                                radius: theme.radius
+
+                                ColumnLayout {
+                                    id: cloudQuotaCol
+                                    anchors.fill: parent
+                                    anchors.margins: 12
+                                    spacing: 8
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Label {
+                                            text: qsTr("Managed AI Scam Shield Quota")
+                                            font.bold: true
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        Label {
+                                            objectName: "cloudQuotaLabel"
+                                            color: theme.textMuted
+                                            font.pixelSize: Math.max(11, theme.textSize - 1)
+                                            text: qsTr("%1 / %2 checks used (%3)")
+                                                .arg(backend.cloudAiUsageUsed)
+                                                .arg(backend.cloudAiUsageLimit > 0 ? backend.cloudAiUsageLimit : 1500)
+                                                .arg(backend.cloudAiUsagePeriod.length > 0 ? backend.cloudAiUsagePeriod : qsTr("current month"))
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        implicitHeight: 8
+                                        radius: 4
+                                        color: theme.background
+                                        border.color: theme.borderColor
+                                        border.width: 1
+
+                                        Rectangle {
+                                            height: parent.height
+                                            radius: 4
+                                            readonly property int effLimit: backend.cloudAiUsageLimit > 0 ? backend.cloudAiUsageLimit : 1500
+                                            width: Math.round(parent.width * Math.min(1, backend.cloudAiUsageUsed / Math.max(1, effLimit)))
+                                            color: backend.cloudAiUsageUsed >= effLimit * 0.9 ? theme.warning : theme.accent
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Encrypted State Sync card
+                            Rectangle {
+                                objectName: "cloudSyncCard"
+                                Layout.fillWidth: true
+                                implicitHeight: cloudSyncCol.implicitHeight + 24
+                                color: theme.surfaceRaised
+                                border.color: theme.borderColor
+                                radius: theme.radius
+
+                                ColumnLayout {
+                                    id: cloudSyncCol
+                                    anchors.fill: parent
+                                    anchors.margins: 12
+                                    spacing: 10
+
+                                    Label {
+                                        text: qsTr("Encrypted State Sync")
+                                        font.bold: true
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        color: theme.textMuted
+                                        font.pixelSize: Math.max(11, theme.textSize - 1)
+                                        text: qsTr("Zero-knowledge end-to-end encryption (Argon2id + XChaCha20-Poly1305). Your Sync Recovery Key never leaves your devices. Syncs trusted senders, image allowlists, scam verdicts, and safe non-secret preferences — never API keys, tokens, or emails.")
+                                    }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        visible: backend.cloudSyncPaused && backend.cloudSyncPauseReason.length > 0
+                                        implicitHeight: syncPauseLbl.implicitHeight + 12
+                                        color: theme.background
+                                        border.color: theme.warning
+                                        border.width: 1
+                                        radius: Math.min(4, theme.radius)
+
+                                        Label {
+                                            id: syncPauseLbl
+                                            anchors.fill: parent
+                                            anchors.margins: 6
+                                            wrapMode: Text.Wrap
+                                            color: theme.warning
+                                            font.pixelSize: Math.max(11, theme.textSize - 1)
+                                            text: backend.cloudSyncPauseReason
+                                        }
+                                    }
+
+                                    // Dismissible Recovery Key display box
+                                    Rectangle {
+                                        objectName: "cloudRecoveryKeyBox"
+                                        Layout.fillWidth: true
+                                        visible: backend.cloudRecoveryKeyDisplay.length > 0
+                                        implicitHeight: recoveryKeyCol.implicitHeight + 20
+                                        color: theme.background
+                                        border.color: theme.accent
+                                        border.width: 1
+                                        radius: Math.min(4, theme.radius)
+
+                                        ColumnLayout {
+                                            id: recoveryKeyCol
+                                            anchors.fill: parent
+                                            anchors.margins: 10
+                                            spacing: 8
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                wrapMode: Text.Wrap
+                                                font.bold: true
+                                                color: theme.warning
+                                                text: qsTr("Save your Sync Recovery Key — it cannot be recovered from the server if lost:")
+                                            }
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 8
+
+                                                FlatTextField {
+                                                    objectName: "cloudRecoveryKeyText"
+                                                    Layout.fillWidth: true
+                                                    readOnly: true
+                                                    text: backend.cloudRecoveryKeyDisplay
+                                                    font.family: theme.fontMono
+                                                }
+
+                                                AccentButton {
+                                                    objectName: "cloudCopyRecoveryKeyBtn"
+                                                    text: qsTr("Copy Recovery Key")
+                                                    highlighted: true
+                                                    onClicked: backend.copyToClipboard(backend.cloudRecoveryKeyDisplay, qsTr("Sync recovery key copied"))
+                                                }
+
+                                                AccentButton {
+                                                    objectName: "cloudDismissRecoveryKeyBtn"
+                                                    text: qsTr("Dismiss")
+                                                    flat: true
+                                                    onClicked: backend.clearCloudRecoveryKeyDisplay()
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Locked sync state
+                                    ColumnLayout {
+                                        objectName: "cloudSyncLockedBox"
+                                        Layout.fillWidth: true
+                                        visible: !backend.cloudSyncUnlocked
+                                        spacing: 8
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+
+                                            FlatTextField {
+                                                id: cloudVaultPassphraseField
+                                                objectName: "cloudVaultPassphraseField"
+                                                Layout.fillWidth: true
+                                                echoMode: TextInput.Password
+                                                placeholderText: qsTr("Optional custom passphrase (leave blank for generated key)")
+                                                enabled: !backend.cloudSyncBusy
+                                            }
+
+                                            AccentButton {
+                                                objectName: "cloudInitVaultBtn"
+                                                text: qsTr("Initialize Encrypted Vault")
+                                                highlighted: true
+                                                enabled: !backend.cloudSyncBusy && backend.cloudIsProEntitled
+                                                onClicked: {
+                                                    backend.setupCloudSyncVault(cloudVaultPassphraseField.text)
+                                                    cloudVaultPassphraseField.text = ""
+                                                }
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+
+                                            FlatTextField {
+                                                id: cloudUnlockKeyField
+                                                objectName: "cloudUnlockKeyField"
+                                                Layout.fillWidth: true
+                                                placeholderText: qsTr("Enter Sync Recovery Key")
+                                                enabled: !backend.cloudSyncBusy
+                                                onAccepted: {
+                                                    if (text.trim().length > 0)
+                                                        backend.unlockCloudSyncVault(text)
+                                                }
+                                            }
+
+                                            AccentButton {
+                                                objectName: "cloudUnlockVaultBtn"
+                                                text: qsTr("Unlock Vault")
+                                                enabled: !backend.cloudSyncBusy && cloudUnlockKeyField.text.trim().length > 0
+                                                onClicked: backend.unlockCloudSyncVault(cloudUnlockKeyField.text)
+                                            }
+                                        }
+                                    }
+
+                                    // Unlocked sync state
+                                    ColumnLayout {
+                                        objectName: "cloudSyncUnlockedBox"
+                                        Layout.fillWidth: true
+                                        visible: backend.cloudSyncUnlocked
+                                        spacing: 8
+
+                                        Label {
+                                            objectName: "cloudSyncStatusLabel"
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.Wrap
+                                            color: theme.textMuted
+                                            font.pixelSize: Math.max(11, theme.textSize - 1)
+                                            text: qsTr("Vault unlocked  •  Seq: %1  •  Key version: v%2  •  Last sync: %3")
+                                                .arg(backend.cloudSyncLastSeq)
+                                                .arg(backend.cloudSyncKeyVersion)
+                                                .arg(backend.cloudSyncLastSyncAtMs > 0
+                                                     ? new Date(Number(backend.cloudSyncLastSyncAtMs)).toLocaleString()
+                                                     : qsTr("Never"))
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+
+                                            AccentButton {
+                                                objectName: "cloudSyncNowBtn"
+                                                text: backend.cloudSyncBusy ? qsTr("Syncing...") : qsTr("Sync Now")
+                                                highlighted: true
+                                                enabled: !backend.cloudSyncBusy
+                                                onClicked: backend.syncCloudNow()
+                                            }
+
+                                            AccentButton {
+                                                objectName: "cloudRotateKeyBtn"
+                                                text: qsTr("Rotate Recovery Key")
+                                                enabled: !backend.cloudSyncBusy && backend.cloudIsProEntitled
+                                                onClicked: backend.rotateCloudSyncKey()
+                                            }
+                                        }
+                                    }
+
+                                    // Reset Cloud Sync Vault (with confirmation)
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        AccentButton {
+                                            objectName: "cloudResetVaultBtn"
+                                            text: root.cloudConfirmReset
+                                                  ? qsTr("Confirm Reset Cloud Sync Vault")
+                                                  : qsTr("Reset Cloud Sync Vault")
+                                            flat: !root.cloudConfirmReset
+                                            highlighted: root.cloudConfirmReset
+                                            enabled: !backend.cloudSyncBusy && backend.cloudIsProEntitled
+                                            onClicked: {
+                                                if (!root.cloudConfirmReset) {
+                                                    root.cloudConfirmReset = true
+                                                } else {
+                                                    root.cloudConfirmReset = false
+                                                    backend.resetCloudSyncVault(true)
+                                                }
+                                            }
+                                        }
+
+                                        AccentButton {
+                                            visible: root.cloudConfirmReset
+                                            text: qsTr("Cancel")
+                                            flat: true
+                                            onClicked: root.cloudConfirmReset = false
+                                        }
+
+                                        Label {
+                                            visible: root.cloudConfirmReset
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.Wrap
+                                            color: theme.warning
+                                            font.pixelSize: Math.max(11, theme.textSize - 1)
+                                            text: qsTr("Deletes cloud vault ciphertext and re-uploads from this device.")
+                                        }
+                                    }
+
+                                    Label {
+                                        objectName: "cloudSyncErrorLabel"
+                                        Layout.fillWidth: true
+                                        visible: backend.cloudSyncError.length > 0
+                                        text: backend.cloudSyncError
+                                        wrapMode: Text.Wrap
+                                        color: theme.danger
+                                        font.pixelSize: Math.max(11, theme.textSize - 1)
                                     }
                                 }
                             }

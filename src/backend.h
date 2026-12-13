@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cloud_client.h"
+#include "cloud_sync_manager.h"
 #include "db_store.h"
 #include "desktop_integration.h"
 #include "filepicker.h"
@@ -18,6 +20,7 @@
 #include <QSet>
 #include <QTimer>
 #include <QtWebEngineQuick/QQuickWebEngineProfile>
+#include <atomic>
 
 class MailUrlInterceptor;
 
@@ -142,6 +145,35 @@ class Backend : public QObject {
     Q_PROPERTY(bool scamAiTestBusy READ scamAiTestBusy NOTIFY scamShieldChanged)
     Q_PROPERTY(bool scamAiTestOk READ scamAiTestOk NOTIFY scamShieldChanged)
     Q_PROPERTY(QString scamAiTestResult READ scamAiTestResult NOTIFY scamShieldChanged)
+
+    // Mailien Cloud / Pro (Auth, Subscription & E2EE Sync)
+    Q_PROPERTY(bool cloudSignedIn READ cloudSignedIn NOTIFY cloudAuthChanged)
+    Q_PROPERTY(bool cloudAuthBusy READ cloudAuthBusy NOTIFY cloudAuthChanged)
+    Q_PROPERTY(QString cloudAuthStatus READ cloudAuthStatus NOTIFY cloudAuthChanged)
+    Q_PROPERTY(QString cloudAuthError READ cloudAuthError NOTIFY cloudAuthChanged)
+    Q_PROPERTY(QString cloudChallengeId READ cloudChallengeId NOTIFY cloudAuthChanged)
+    Q_PROPERTY(QString cloudEmail READ cloudEmail NOTIFY cloudAccountChanged)
+    Q_PROPERTY(QString cloudUserId READ cloudUserId NOTIFY cloudAccountChanged)
+    Q_PROPERTY(QString cloudPlan READ cloudPlan NOTIFY cloudAccountChanged)
+    Q_PROPERTY(QString cloudSubscriptionStatus READ cloudSubscriptionStatus NOTIFY cloudAccountChanged)
+    Q_PROPERTY(bool cloudIsProEntitled READ cloudIsProEntitled NOTIFY cloudAccountChanged)
+    Q_PROPERTY(bool cloudCancelAtPeriodEnd READ cloudCancelAtPeriodEnd NOTIFY cloudAccountChanged)
+    Q_PROPERTY(qint64 cloudCurrentPeriodEnd READ cloudCurrentPeriodEnd NOTIFY cloudAccountChanged)
+    Q_PROPERTY(qint64 cloudGraceUntil READ cloudGraceUntil NOTIFY cloudAccountChanged)
+    Q_PROPERTY(int cloudAiUsageUsed READ cloudAiUsageUsed NOTIFY cloudAccountChanged)
+    Q_PROPERTY(int cloudAiUsageLimit READ cloudAiUsageLimit NOTIFY cloudAccountChanged)
+    Q_PROPERTY(QString cloudAiUsagePeriod READ cloudAiUsagePeriod NOTIFY cloudAccountChanged)
+    Q_PROPERTY(bool cloudCheckoutPolling READ cloudCheckoutPolling NOTIFY cloudAccountChanged)
+    Q_PROPERTY(bool cloudBillingBusy READ cloudBillingBusy NOTIFY cloudAccountChanged)
+    Q_PROPERTY(bool cloudSyncUnlocked READ cloudSyncUnlocked NOTIFY cloudSyncChanged)
+    Q_PROPERTY(bool cloudSyncBusy READ cloudSyncBusy NOTIFY cloudSyncChanged)
+    Q_PROPERTY(bool cloudSyncPaused READ cloudSyncPaused NOTIFY cloudSyncChanged)
+    Q_PROPERTY(QString cloudSyncPauseReason READ cloudSyncPauseReason NOTIFY cloudSyncChanged)
+    Q_PROPERTY(QString cloudSyncError READ cloudSyncError NOTIFY cloudSyncChanged)
+    Q_PROPERTY(qint64 cloudSyncLastSeq READ cloudSyncLastSeq NOTIFY cloudSyncChanged)
+    Q_PROPERTY(qint64 cloudSyncLastSyncAtMs READ cloudSyncLastSyncAtMs NOTIFY cloudSyncChanged)
+    Q_PROPERTY(int cloudSyncKeyVersion READ cloudSyncKeyVersion NOTIFY cloudSyncChanged)
+    Q_PROPERTY(QString cloudRecoveryKeyDisplay READ cloudRecoveryKeyDisplay NOTIFY cloudSyncChanged)
 
     // Calendar & Contacts
     Q_PROPERTY(QString calendarViewMode READ calendarViewMode WRITE setCalendarViewMode NOTIFY calendarViewChanged)
@@ -287,6 +319,35 @@ public:
     bool scamAiTestOk() const { return m_scamAiTestOk; }
     QString scamAiTestResult() const { return m_scamAiTestResult; }
 
+    // Mailien Cloud / Pro getters
+    bool cloudSignedIn() const { return m_cloudClient ? m_cloudClient->isSignedIn() : false; }
+    bool cloudAuthBusy() const { return m_cloudAuthBusy; }
+    QString cloudAuthStatus() const { return m_cloudAuthStatus; }
+    QString cloudAuthError() const { return m_cloudAuthError; }
+    QString cloudChallengeId() const { return m_cloudChallengeId; }
+    QString cloudEmail() const { return m_cloudClient ? m_cloudClient->email() : QString(); }
+    QString cloudUserId() const { return m_cloudClient ? m_cloudClient->userId() : QString(); }
+    QString cloudPlan() const { return m_cloudClient ? m_cloudClient->plan() : QStringLiteral("free"); }
+    QString cloudSubscriptionStatus() const { return m_cloudClient ? m_cloudClient->subscriptionStatus() : QStringLiteral("inactive"); }
+    bool cloudIsProEntitled() const { return m_cloudClient ? m_cloudClient->isProEntitled() : false; }
+    bool cloudCancelAtPeriodEnd() const { return m_cloudClient ? m_cloudClient->cancelAtPeriodEnd() : false; }
+    qint64 cloudCurrentPeriodEnd() const { return m_cloudClient ? m_cloudClient->currentPeriodEnd() : 0; }
+    qint64 cloudGraceUntil() const { return m_cloudClient ? m_cloudClient->graceUntil() : 0; }
+    int cloudAiUsageUsed() const { return m_cloudClient ? m_cloudClient->aiUsageUsed() : 0; }
+    int cloudAiUsageLimit() const { return m_cloudClient ? m_cloudClient->aiUsageLimit() : 0; }
+    QString cloudAiUsagePeriod() const { return m_cloudClient ? m_cloudClient->aiUsagePeriod() : QString(); }
+    bool cloudCheckoutPolling() const { return m_cloudClient ? m_cloudClient->isCheckoutPolling() : false; }
+    bool cloudBillingBusy() const { return m_cloudBillingBusy; }
+    bool cloudSyncUnlocked() const { return m_cloudClient ? m_cloudClient->hasSyncMasterKey() : false; }
+    bool cloudSyncBusy() const { return m_cloudVaultBusy || (m_cloudSync && m_cloudSync->isSyncing()); }
+    bool cloudSyncPaused() const { return m_cloudSync ? m_cloudSync->isPaused() : false; }
+    QString cloudSyncPauseReason() const { return m_cloudSync ? m_cloudSync->pauseReason() : QString(); }
+    QString cloudSyncError() const;
+    qint64 cloudSyncLastSeq() const { return m_cloudSync ? m_cloudSync->lastSeq() : 0; }
+    qint64 cloudSyncLastSyncAtMs() const { return m_cloudSync ? m_cloudSync->lastSyncAtMs() : 0; }
+    int cloudSyncKeyVersion() const { return m_cloudSync ? m_cloudSync->keyVersion() : 1; }
+    QString cloudRecoveryKeyDisplay() const { return m_cloudRecoveryKeyDisplay; }
+
     QString calendarViewMode() const { return m_phase2->calendarViewMode(); }
     QString calendarAnchorDate() const { return m_phase2->calendarAnchorDate(); }
     QString calendarHeaderTitle() const { return m_phase2->calendarHeaderTitle(); }
@@ -422,10 +483,27 @@ public:
     Q_INVOKABLE void composeToEmail(const QString &email, const QString &name = {});
     Q_INVOKABLE void syncContactsNow();
 
+    // Mailien Cloud / Pro
+    Q_INVOKABLE void startCloudAuth(const QString &email);
+    Q_INVOKABLE void verifyCloudAuth(const QString &codeOrToken, const QString &deviceName = {});
+    Q_INVOKABLE void cancelCloudAuth();
+    Q_INVOKABLE void signOutCloud(bool allDevices = false);
+    Q_INVOKABLE void refreshCloudAccount();
+    Q_INVOKABLE void startCloudCheckout(const QString &plan);
+    Q_INVOKABLE void openCloudBillingPortal();
+    Q_INVOKABLE void clearCloudRecoveryKeyDisplay();
+    Q_INVOKABLE void setupCloudSyncVault(const QString &customPassphrase = {});
+    Q_INVOKABLE void unlockCloudSyncVault(const QString &keyOrPassphrase);
+    Q_INVOKABLE void syncCloudNow();
+    Q_INVOKABLE void rotateCloudSyncKey(const QString &newPassphrase = {});
+    Q_INVOKABLE void resetCloudSyncVault(bool reuploadFromLocal = true);
+
     SyncEngine *syncEngine() const { return m_syncEngine; }
     DbStore *db() const { return m_db; }
     McpServer *mcpServer() const { return m_mcpServer; }
     ScamShield *scamShield() const { return m_scamShield; }
+    CloudClient *cloudClient() const { return m_cloudClient; }
+    CloudSyncManager *cloudSyncManager() const { return m_cloudSync; }
     void startMcpTransports(const QString &socketName = {});
 
 signals:
@@ -451,6 +529,9 @@ signals:
     void accountTestChanged();
     void mcpChanged();
     void scamShieldChanged();
+    void cloudAuthChanged();
+    void cloudAccountChanged();
+    void cloudSyncChanged();
 
 private:
     void refreshSidebar();
@@ -473,6 +554,7 @@ private:
     void refreshSelectedThreadScam();
     void handleNotificationOtpCopyAndTrash(const QString &code, const QString &threadId);
     void handleNotificationOpenThread(const QString &threadId);
+    void reloadMergedCloudState();
 
     Theme *m_theme = nullptr;
     DbStore *m_db = nullptr;
@@ -483,6 +565,8 @@ private:
     bool m_ownsPicker = false;
     SyncEngine *m_syncEngine = nullptr;
     Phase2Manager *m_phase2 = nullptr;
+    CloudClient *m_cloudClient = nullptr;
+    CloudSyncManager *m_cloudSync = nullptr;
     ScamShield *m_scamShield = nullptr;
     McpServer *m_mcpServer = nullptr;
     McpLocalSocketServer *m_mcpSocketServer = nullptr;
@@ -580,4 +664,14 @@ private:
     bool m_scamAiTestOk = false;
     QString m_scamAiTestResult;
     QTimer m_scamScanTimer;
+
+    bool m_cloudAuthBusy = false;
+    QString m_cloudAuthStatus;
+    QString m_cloudAuthError;
+    QString m_cloudChallengeId;
+    bool m_cloudBillingBusy = false;
+    bool m_cloudVaultBusy = false;
+    QString m_cloudSyncUiError;
+    QString m_cloudRecoveryKeyDisplay;
+    std::atomic<bool> m_applyingRemoteState{false};
 };

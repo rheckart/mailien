@@ -17,9 +17,11 @@
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QUuid>
 #include <QWindow>
 #include <QtWebEngineQuick/QQuickWebEngineProfile>
@@ -146,7 +148,22 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
     m_syncEngine->setNotificationsEnabled(m_notificationsEnabled);
 
     m_phase2 = new Phase2Manager(m_db, m_secrets, m_syncEngine, m_demoMode, this);
+    m_cloudClient = new CloudClient(m_db, m_secrets, this);
+    m_cloudSync = new CloudSyncManager(m_db, m_cloudClient, this);
+    if (m_db) {
+        QPointer<Backend> self(this);
+        QPointer<CloudSyncManager> sync(m_cloudSync);
+        m_db->setSyncableMutationCallback([self, sync]() {
+            if (!self || self->m_applyingRemoteState || !sync)
+                return;
+            QMetaObject::invokeMethod(sync, [sync]() {
+                if (sync)
+                    sync->notifyLocalMutation();
+            }, Qt::QueuedConnection);
+        });
+    }
     m_scamShield = new ScamShield(m_db, m_secrets, m_syncEngine, m_demoMode, this);
+    m_scamShield->setCloudClient(m_cloudClient);
     m_mcpServer = new McpServer(m_db, m_syncEngine, m_phase2, m_demoMode, this, m_scamShield);
     m_mcpServer->setPolicy(McpPolicy{m_mcpEnabled, m_mcpAllowSend, m_mcpAllowPermanentDelete});
     m_mcpSocketServer = new McpLocalSocketServer(m_mcpServer, this);
@@ -168,6 +185,39 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
     });
     connect(m_scamShield, &ScamShield::configChanged, this, &Backend::scamShieldChanged);
     connect(m_scamShield, &ScamShield::trustedSendersChanged, this, &Backend::scamShieldChanged);
+    connect(m_cloudClient, &CloudClient::authChanged, this, [this]() {
+        emit cloudAuthChanged();
+        emit cloudAccountChanged();
+        emit scamShieldChanged();
+    });
+    connect(m_cloudClient, &CloudClient::accountStateChanged, this, [this]() {
+        emit cloudAccountChanged();
+        emit cloudSyncChanged();
+    });
+    connect(m_cloudClient, &CloudClient::sessionExpired, this, [this]() {
+        m_cloudAuthBusy = false;
+        m_cloudAuthStatus.clear();
+        m_cloudAuthError = tr("Your Mailien Cloud session expired. Please sign in again.");
+        emit cloudAuthChanged();
+        emit cloudAccountChanged();
+        emit cloudSyncChanged();
+    });
+    connect(m_cloudClient, &CloudClient::checkoutCompleted, this, [this]() {
+        m_cloudBillingBusy = false;
+        emit cloudAccountChanged();
+        showToast(tr("Mailien Pro subscription active"));
+    });
+    connect(m_cloudSync, &CloudSyncManager::remoteStateMerged, this, &Backend::reloadMergedCloudState);
+    connect(m_cloudSync, &CloudSyncManager::vaultStateChanged, this, &Backend::cloudSyncChanged);
+    connect(m_cloudSync, &CloudSyncManager::syncPaused, this, [this](const QString &) {
+        emit cloudSyncChanged();
+    });
+    connect(m_cloudSync, &CloudSyncManager::syncFailed, this, [this](const QString &) {
+        emit cloudSyncChanged();
+    });
+    connect(m_cloudSync, &CloudSyncManager::syncSucceeded, this, [this](qint64) {
+        emit cloudSyncChanged();
+    });
     connect(m_phase2, &Phase2Manager::calendarViewChanged, this, &Backend::calendarViewChanged);
     connect(m_phase2, &Phase2Manager::calendarSyncChanged, this, &Backend::calendarSyncChanged);
     connect(m_phase2, &Phase2Manager::eventEditorChanged, this, &Backend::eventEditorChanged);
@@ -287,10 +337,25 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
             if (m_phase2)
                 m_phase2->syncAll();
         });
+        if (m_cloudClient && m_cloudClient->isSignedIn()) {
+            QPointer<Backend> self(this);
+            QTimer::singleShot(0, this, [self]() {
+                if (!self || !self->m_cloudClient || !self->m_cloudClient->isSignedIn())
+                    return;
+                self->m_cloudClient->fetchMe([self](bool ok, const CloudApiError &) {
+                    if (!self || !ok)
+                        return;
+                    if (self->m_cloudSync && self->m_cloudClient->hasSyncMasterKey() && !self->m_cloudSync->isSyncing())
+                        self->m_cloudSync->syncNow(nullptr);
+                });
+            });
+        }
     }
 }
 
 Backend::~Backend() {
+    if (m_db)
+        m_db->setSyncableMutationCallback(nullptr);
     if (m_ownsDb)
         delete m_db;
     if (m_ownsSecrets)
@@ -2613,4 +2678,383 @@ QString Backend::scamDefaultModelForProvider(const QString &provider) const {
 
 QString Backend::scamDefaultBaseUrlForProvider(const QString &provider) const {
     return ScamShield::defaultBaseUrlForProvider(provider);
+}
+
+QString Backend::cloudSyncError() const {
+    if (!m_cloudSyncUiError.isEmpty())
+        return m_cloudSyncUiError;
+    return m_cloudSync ? m_cloudSync->lastError() : QString();
+}
+
+void Backend::startCloudAuth(const QString &email) {
+    if (!m_cloudClient)
+        return;
+    const QString trimmed = email.trimmed();
+    if (trimmed.isEmpty() || !trimmed.contains(QLatin1Char('@'))) {
+        m_cloudAuthError = tr("Enter a valid email address.");
+        m_cloudAuthStatus.clear();
+        emit cloudAuthChanged();
+        return;
+    }
+
+    m_cloudAuthBusy = true;
+    m_cloudAuthError.clear();
+    m_cloudAuthStatus = tr("Sending login code...");
+    emit cloudAuthChanged();
+
+    QPointer<Backend> self(this);
+    m_cloudClient->startAuth(trimmed, [self, trimmed](bool ok, const QString &challengeId, int expiresInSec, const CloudApiError &err) {
+        if (!self)
+            return;
+        self->m_cloudAuthBusy = false;
+        if (!ok) {
+            self->m_cloudAuthStatus.clear();
+            self->m_cloudAuthError = err.message.isEmpty() ? tr("Failed to start Mailien Cloud sign-in.") : err.message;
+        } else {
+            self->m_cloudChallengeId = challengeId;
+            self->m_cloudAuthError.clear();
+            const int mins = std::max(1, expiresInSec / 60);
+            self->m_cloudAuthStatus = tr("Sent a 6-digit login code to %1 (valid for %2 min).").arg(trimmed).arg(mins);
+        }
+        emit self->cloudAuthChanged();
+    });
+}
+
+void Backend::verifyCloudAuth(const QString &codeOrToken, const QString &deviceName) {
+    if (!m_cloudClient)
+        return;
+    QString raw = codeOrToken.trimmed();
+    QString effectiveChallengeId = m_cloudChallengeId;
+    bool isMagicToken = false;
+
+    if (raw.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive)
+        || raw.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)) {
+        const QUrl u(raw);
+        const QUrlQuery q(u);
+        const QString qChallenge = q.queryItemValue(QStringLiteral("challenge_id")).trimmed();
+        const QString qToken = q.queryItemValue(QStringLiteral("token")).trimmed();
+        if (!qChallenge.isEmpty())
+            effectiveChallengeId = qChallenge;
+        if (!qToken.isEmpty()) {
+            raw = qToken;
+            isMagicToken = true;
+        }
+    }
+
+    if (!isMagicToken) {
+        QString digitsOnly = raw;
+        digitsOnly.remove(QLatin1Char(' '));
+        digitsOnly.remove(QLatin1Char('-'));
+        static const QRegularExpression sixDigitsRe(QStringLiteral("^\\d{6}$"));
+        if (sixDigitsRe.match(digitsOnly).hasMatch()) {
+            raw = digitsOnly;
+            isMagicToken = false;
+        } else {
+            isMagicToken = true;
+        }
+    }
+
+    if (effectiveChallengeId.isEmpty()) {
+        m_cloudAuthError = tr("Request a login code first.");
+        emit cloudAuthChanged();
+        return;
+    }
+    if (raw.isEmpty()) {
+        m_cloudAuthError = tr("Enter your 6-digit login code or verification token.");
+        emit cloudAuthChanged();
+        return;
+    }
+
+    m_cloudAuthBusy = true;
+    m_cloudAuthError.clear();
+    m_cloudAuthStatus = tr("Verifying login code...");
+    emit cloudAuthChanged();
+
+    QPointer<Backend> self(this);
+    m_cloudClient->verifyAuth(effectiveChallengeId, raw, deviceName, [self](bool ok, const CloudApiError &err) {
+        if (!self)
+            return;
+        self->m_cloudAuthBusy = false;
+        if (!ok) {
+            self->m_cloudAuthStatus.clear();
+            self->m_cloudAuthError = err.message.isEmpty() ? tr("Verification failed.") : err.message;
+            emit self->cloudAuthChanged();
+            return;
+        }
+        self->m_cloudChallengeId.clear();
+        self->m_cloudAuthError.clear();
+        self->m_cloudAuthStatus.clear();
+        emit self->cloudAuthChanged();
+        emit self->cloudAccountChanged();
+        emit self->cloudSyncChanged();
+        self->showToast(tr("Signed in to Mailien Cloud"));
+
+        if (self->m_cloudClient) {
+            self->m_cloudClient->fetchMe([self](bool meOk, const CloudApiError &) {
+                if (!self || !meOk)
+                    return;
+                if (self->m_cloudSync && self->m_cloudClient->hasSyncMasterKey() && !self->m_cloudSync->isSyncing())
+                    self->m_cloudSync->syncNow(nullptr);
+            });
+        }
+    }, isMagicToken);
+}
+
+void Backend::cancelCloudAuth() {
+    m_cloudAuthBusy = false;
+    m_cloudChallengeId.clear();
+    m_cloudAuthStatus.clear();
+    m_cloudAuthError.clear();
+    emit cloudAuthChanged();
+}
+
+void Backend::signOutCloud(bool allDevices) {
+    m_cloudAuthBusy = false;
+    m_cloudChallengeId.clear();
+    m_cloudAuthStatus.clear();
+    m_cloudAuthError.clear();
+    m_cloudBillingBusy = false;
+    m_cloudVaultBusy = false;
+    m_cloudSyncUiError.clear();
+    m_cloudRecoveryKeyDisplay.clear();
+
+    if (m_cloudClient) {
+        QPointer<Backend> self(this);
+        m_cloudClient->logout(allDevices, [self](bool, const CloudApiError &) {
+            if (!self)
+                return;
+            emit self->cloudAuthChanged();
+            emit self->cloudAccountChanged();
+            emit self->cloudSyncChanged();
+        });
+    }
+    emit cloudAuthChanged();
+    emit cloudAccountChanged();
+    emit cloudSyncChanged();
+    showToast(tr("Signed out of Mailien Cloud"));
+}
+
+void Backend::refreshCloudAccount() {
+    if (!m_cloudClient || !m_cloudClient->isSignedIn())
+        return;
+    QPointer<Backend> self(this);
+    m_cloudClient->fetchMe([self](bool ok, const CloudApiError &err) {
+        if (!self)
+            return;
+        if (!ok && !err.message.isEmpty())
+            self->showToast(err.message);
+        emit self->cloudAccountChanged();
+        emit self->cloudSyncChanged();
+    });
+}
+
+void Backend::startCloudCheckout(const QString &plan) {
+    if (!m_cloudClient || !m_cloudClient->isSignedIn())
+        return;
+    const QString targetPlan = plan.trimmed().isEmpty() ? QStringLiteral("pro_monthly") : plan.trimmed();
+    m_cloudBillingBusy = true;
+    emit cloudAccountChanged();
+
+    QPointer<Backend> self(this);
+    m_cloudClient->createCheckoutSession(targetPlan, [self](bool ok, const QString &checkoutUrl, const CloudApiError &err) {
+        if (!self)
+            return;
+        self->m_cloudBillingBusy = false;
+        if (!ok) {
+            emit self->cloudAccountChanged();
+            self->showToast(err.message.isEmpty() ? tr("Failed to start checkout.") : err.message);
+            return;
+        }
+        QDesktopServices::openUrl(QUrl(checkoutUrl));
+        if (self->m_cloudClient)
+            self->m_cloudClient->startCheckoutPolling();
+        emit self->cloudAccountChanged();
+    });
+}
+
+void Backend::openCloudBillingPortal() {
+    if (!m_cloudClient || !m_cloudClient->isSignedIn())
+        return;
+    m_cloudBillingBusy = true;
+    emit cloudAccountChanged();
+
+    QPointer<Backend> self(this);
+    m_cloudClient->createPortalSession([self](bool ok, const QString &portalUrl, const CloudApiError &err) {
+        if (!self)
+            return;
+        self->m_cloudBillingBusy = false;
+        if (!ok) {
+            emit self->cloudAccountChanged();
+            self->showToast(err.message.isEmpty() ? tr("Failed to open billing portal.") : err.message);
+            return;
+        }
+        QDesktopServices::openUrl(QUrl(portalUrl));
+        emit self->cloudAccountChanged();
+    });
+}
+
+void Backend::clearCloudRecoveryKeyDisplay() {
+    if (m_cloudRecoveryKeyDisplay.isEmpty())
+        return;
+    m_cloudRecoveryKeyDisplay.clear();
+    emit cloudSyncChanged();
+}
+
+void Backend::setupCloudSyncVault(const QString &customPassphrase) {
+    if (!m_cloudSync)
+        return;
+    m_cloudVaultBusy = true;
+    m_cloudSyncUiError.clear();
+    m_cloudRecoveryKeyDisplay.clear();
+    emit cloudSyncChanged();
+
+    QPointer<Backend> self(this);
+    m_cloudSync->setupNewVault(customPassphrase, [self](bool ok, const QString &recoveryKey, const QString &error) {
+        if (!self)
+            return;
+        self->m_cloudVaultBusy = false;
+        if (ok) {
+            self->m_cloudRecoveryKeyDisplay = recoveryKey;
+            self->m_cloudSyncUiError.clear();
+            self->showToast(tr("Encrypted sync vault initialized"));
+        } else {
+            self->m_cloudSyncUiError = error;
+        }
+        emit self->cloudSyncChanged();
+    });
+}
+
+void Backend::unlockCloudSyncVault(const QString &keyOrPassphrase) {
+    if (!m_cloudSync)
+        return;
+    m_cloudVaultBusy = true;
+    m_cloudSyncUiError.clear();
+    emit cloudSyncChanged();
+
+    QPointer<Backend> self(this);
+    m_cloudSync->unlockWithRecoveryKey(keyOrPassphrase, [self](bool ok, const QString &error) {
+        if (!self)
+            return;
+        self->m_cloudVaultBusy = false;
+        if (ok) {
+            self->m_cloudSyncUiError.clear();
+            self->showToast(tr("Encrypted sync vault unlocked"));
+        } else {
+            self->m_cloudSyncUiError = error;
+        }
+        emit self->cloudSyncChanged();
+    });
+}
+
+void Backend::syncCloudNow() {
+    if (!m_cloudSync)
+        return;
+    m_cloudSyncUiError.clear();
+    QPointer<Backend> self(this);
+    m_cloudSync->syncNow([self](bool ok, const QString &error) {
+        if (!self)
+            return;
+        if (ok) {
+            self->m_cloudSyncUiError.clear();
+            self->showToast(tr("Cloud sync complete"));
+        } else {
+            self->m_cloudSyncUiError = error;
+        }
+        emit self->cloudSyncChanged();
+    });
+    emit cloudSyncChanged();
+}
+
+void Backend::rotateCloudSyncKey(const QString &newPassphrase) {
+    if (!m_cloudSync)
+        return;
+    m_cloudVaultBusy = true;
+    m_cloudSyncUiError.clear();
+    m_cloudRecoveryKeyDisplay.clear();
+    emit cloudSyncChanged();
+
+    QPointer<Backend> self(this);
+    m_cloudSync->rotateSyncKey(newPassphrase, [self](bool ok, const QString &newRecoveryKey, const QString &error) {
+        if (!self)
+            return;
+        self->m_cloudVaultBusy = false;
+        if (ok) {
+            self->m_cloudRecoveryKeyDisplay = newRecoveryKey;
+            self->m_cloudSyncUiError.clear();
+            self->showToast(tr("Sync recovery key rotated"));
+        } else {
+            self->m_cloudSyncUiError = error;
+        }
+        emit self->cloudSyncChanged();
+    });
+}
+
+void Backend::resetCloudSyncVault(bool reuploadFromLocal) {
+    if (!m_cloudSync)
+        return;
+    m_cloudVaultBusy = true;
+    m_cloudSyncUiError.clear();
+    m_cloudRecoveryKeyDisplay.clear();
+    emit cloudSyncChanged();
+
+    QPointer<Backend> self(this);
+    m_cloudSync->resetSyncVault(reuploadFromLocal, [self, reuploadFromLocal](bool ok, const QString &newRecoveryKey, const QString &error) {
+        if (!self)
+            return;
+        self->m_cloudVaultBusy = false;
+        if (ok) {
+            self->m_cloudRecoveryKeyDisplay = newRecoveryKey;
+            self->m_cloudSyncUiError.clear();
+            self->showToast(reuploadFromLocal
+                                ? tr("Cloud sync vault reset and re-uploaded")
+                                : tr("Cloud sync vault cleared"));
+        } else {
+            self->m_cloudSyncUiError = error;
+        }
+        emit self->cloudSyncChanged();
+    });
+}
+
+void Backend::reloadMergedCloudState() {
+    if (!m_db)
+        return;
+    m_applyingRemoteState = true;
+
+    if (m_theme) {
+        const QString savedTheme = m_db->setting(QStringLiteral("theme_mode"), QStringLiteral("omarchy"));
+        m_theme->setThemeMode(savedTheme);
+    }
+
+    m_remoteImagesDefault = m_db->setting(QStringLiteral("remote_images_default"), QStringLiteral("block"));
+    m_allowedRemoteThreads = m_db->allowedRemoteImages(QStringLiteral("thread"));
+    m_allowedRemoteSenders = m_db->allowedRemoteImages(QStringLiteral("sender"));
+    updateInterceptorRemotePolicy();
+
+    m_notificationsEnabled = m_db->setting(QStringLiteral("notifications_enabled"), QStringLiteral("1")) == QLatin1String("1");
+    if (m_syncEngine)
+        m_syncEngine->setNotificationsEnabled(m_notificationsEnabled);
+
+    if (m_scamShield)
+        m_scamShield->loadConfig();
+    m_threadListModel.setScamRiskMap(m_db->threadScamRiskMap());
+    refreshSelectedThreadScam();
+
+    m_mcpAllowSend = m_db->setting(QStringLiteral("mcp_allow_send"), QStringLiteral("1")) == QLatin1String("1");
+    m_mcpAllowPermanentDelete = m_db->setting(QStringLiteral("mcp_allow_permanent_delete"), QStringLiteral("1")) == QLatin1String("1");
+    applyMcpPolicyAndTransports();
+
+    if (m_phase2) {
+        m_phase2->setKeepInTray(m_db->setting(QStringLiteral("keep_in_tray"), QStringLiteral("1")) == QLatin1String("1"));
+        m_phase2->setEventRemindersEnabled(m_db->setting(QStringLiteral("event_reminders_enabled"), QStringLiteral("1")) == QLatin1String("1"));
+        m_phase2->setCalendarDeduplicateEvents(m_db->setting(QStringLiteral("calendar_dedupe_events"), QStringLiteral("0")) == QLatin1String("1"));
+    }
+
+    m_applyingRemoteState = false;
+
+    refreshSelectedThread();
+    emit settingsChanged();
+    emit remoteImagesChanged();
+    emit scamShieldChanged();
+    emit mcpChanged();
+    emit calendarViewChanged();
 }
