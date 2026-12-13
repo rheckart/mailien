@@ -2,6 +2,10 @@
   "%1  •  Organizer: %2": "%1  •  Organizer: %2",
   "%1  •  Status: %2  •  Last sync: %3": "%1  •  Status: %2  •  Last sync: %3",
   "%1 — Phase 2": "%1 — Phase 2",
+  "%Ln conversations selected": {
+    "one": "%Ln conversation selected",
+    "other": "%Ln conversations selected"
+  },
   "%Ln new emails": {
     "one": "%Ln new email",
     "other": "%Ln new emails"
@@ -9,6 +13,10 @@
   "%Ln pending": {
     "one": "%Ln pending",
     "other": "%Ln pending"
+  },
+  "%Ln selected": {
+    "one": "%Ln selected",
+    "other": "%Ln selected"
   },
   "(No name)": "(No name)",
   "(no recipients)": "(no recipients)",
@@ -58,6 +66,10 @@
   "Apply or remove labels": "Apply or remove labels",
   "Archive": "Archive",
   "Archive conversation (keeps custom labels)": "Archive conversation (keeps custom labels)",
+  "Archived %Ln conversations": {
+    "one": "Archived %Ln conversation",
+    "other": "Archived %Ln conversations"
+  },
   "At start": "At start",
   "Attach File": "Attach File",
   "Attach Files": "Attach Files",
@@ -82,6 +94,7 @@
   "Cc": "Cc",
   "Cc / Bcc": "Cc / Bcc",
   "Clear": "Clear",
+  "Clear Selection": "Clear Selection",
   "Clear formatting": "Clear formatting",
   "Clear search": "Clear search",
   "Client Secret": "Client Secret",
@@ -113,6 +126,10 @@
   "Default mail client restored": "Default mail client restored",
   "Delete": "Delete",
   "Delete Forever": "Delete Forever",
+  "Deleted %Ln conversations forever": {
+    "one": "Deleted %Ln conversation forever",
+    "other": "Deleted %Ln conversations forever"
+  },
   "Demo accounts up to date": "Demo accounts up to date",
   "Description": "Description",
   "Desktop": "Desktop",
@@ -145,6 +162,7 @@
   "Event title": "Event title",
   "Event title is required.": "Event title is required.",
   "Events": "Events",
+  "Extend selection": "Extend selection",
   "Failed to fetch JMAP messages.": "Failed to fetch JMAP messages.",
   "Failed to start OAuth callback listener: %1": "Failed to start OAuth callback listener: %1",
   "Fastmail (JMAP)": "Fastmail (JMAP)",
@@ -203,6 +221,7 @@
   "Keep running in Omarchy system tray on close": "Keep running in Omarchy system tray on close",
   "Keyboard Shortcuts": "Keyboard Shortcuts",
   "Labels": "Labels",
+  "Labels (%1 selected)": "Labels (%1 selected)",
   "Last name": "Last name",
   "Link": "Link",
   "Link text": "Link text",
@@ -220,6 +239,24 @@
   "Mail": "Mail",
   "Mailien set as default mail client": "Mailien set as default mail client",
   "Malformed JMAP method response.": "Malformed JMAP method response.",
+  "Mark Read": "Mark Read",
+  "Mark Unread": "Mark Unread",
+  "Mark all as read": "Mark all as read",
+  "Mark as read": "Mark as read",
+  "Mark as unread": "Mark as unread",
+  "Marked %Ln conversations as read": {
+    "one": "Marked %Ln conversation as read",
+    "other": "Marked %Ln conversations as read"
+  },
+  "Marked %Ln conversations as spam": {
+    "one": "Marked %Ln conversation as spam",
+    "other": "Marked %Ln conversations as spam"
+  },
+  "Marked %Ln conversations as unread": {
+    "one": "Marked %Ln conversation as unread",
+    "other": "Marked %Ln conversations as unread"
+  },
+  "Marked all in %1 as read": "Marked all in %1 as read",
   "Maybe": "Maybe",
   "Message not found.": "Message not found.",
   "Message sent": "Message sent",
@@ -232,6 +269,10 @@
   "Month": "Month",
   "Monthly": "Monthly",
   "Move to Trash (Delete forever when in Trash)": "Move to Trash (Delete forever when in Trash)",
+  "Moved %Ln conversations to Trash": {
+    "one": "Moved %Ln conversation to Trash",
+    "other": "Moved %Ln conversations to Trash"
+  },
   "Name": "Name",
   "Never": "Never",
   "New Contact": "New Contact",
@@ -284,11 +325,19 @@
   "Remote images are blocked to protect your privacy.": "Remote images are blocked to protect your privacy.",
   "Remove": "Remove",
   "Remove allowed sender": "Remove allowed sender",
+  "Removed star from %Ln conversations": {
+    "one": "Removed star from %Ln conversation",
+    "other": "Removed star from %Ln conversations"
+  },
   "Repeat": "Repeat",
   "Reply": "Reply",
   "Reply / Reply All / Forward": "Reply / Reply All / Forward",
   "Reply All": "Reply All",
   "Restore": "Restore",
+  "Restored %Ln conversations": {
+    "one": "Restored %Ln conversation",
+    "other": "Restored %Ln conversations"
+  },
   "Retry": "Retry",
   "Room, address, or video link": "Room, address, or video link",
   "Runs via 'mailien --mcp'. Automatically bridges to the running Mailien window, or runs headless when Mailien is closed.": "Runs via 'mailien --mcp'. Automatically bridges to the running Mailien window, or runs headless when Mailien is closed.",
@@ -301,10 +350,13 @@
   "Search mail": "Search mail",
   "Search mail (/)": "Search mail (/)",
   "Secondary Email": "Secondary Email",
+  "Select All": "Select All",
   "Select Google OAuth Client JSON": "Select Google OAuth Client JSON",
   "Select a contact to view details": "Select a contact to view details",
   "Select a conversation first.": "Select a conversation first.",
   "Select a conversation to read": "Select a conversation to read",
+  "Select all conversations": "Select all conversations",
+  "Select conversations from one account to edit labels": "Select conversations from one account to edit labels",
   "Send (Ctrl+Enter)": "Send (Ctrl+Enter)",
   "Send an OS notification when new Inbox mail arrives.": "Send an OS notification when new Inbox mail arrives.",
   "Send an urgent OS notification before upcoming calendar events.": "Send an urgent OS notification before upcoming calendar events.",
@@ -321,9 +373,14 @@
   "Signed in to %1.": "Signed in to %1.",
   "Signed in to Google. You can close this browser tab and return to Mailien.": "Signed in to Google. You can close this browser tab and return to Mailien.",
   "Spam": "Spam",
+  "Star": "Star",
   "Star (s)": "Star (s)",
   "Star / toggle unread": "Star / toggle unread",
   "Starred": "Starred",
+  "Starred %Ln conversations": {
+    "one": "Starred %Ln conversation",
+    "other": "Starred %Ln conversations"
+  },
   "Starts": "Starts",
   "Stdio Client Config (Recommended)": "Stdio Client Config (Recommended)",
   "Strikethrough": "Strikethrough",
@@ -350,7 +407,9 @@
   "Underline (Ctrl+U)": "Underline (Ctrl+U)",
   "Unified": "Unified",
   "Unread": "Unread",
+  "Unstar": "Unstar",
   "Untitled Event": "Untitled Event",
+  "Use Ctrl+Click or Shift+Click to adjust selection, or press Esc to clear.": "Use Ctrl+Click or Shift+Click to adjust selection, or press Esc to clear.",
   "Use your own Google Cloud Desktop OAuth client JSON so Google never blocks sign-in. Enable Gmail API (and Calendar/People APIs if checked).": "Use your own Google Cloud Desktop OAuth client JSON so Google never blocks sign-in. Enable Gmail API (and Calendar/People APIs if checked).",
   "Uses a Fastmail API Token (Settings → Privacy & Security → Manage API tokens) for full labels and instant JMAP push. Add an optional App Password for Phase 2 Calendar/Contacts.": "Uses a Fastmail API Token (Settings → Privacy & Security → Manage API tokens) for full labels and instant JMAP push. Add an optional App Password for Phase 2 Calendar/Contacts.",
   "View": "View",

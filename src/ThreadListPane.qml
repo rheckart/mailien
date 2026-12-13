@@ -7,6 +7,33 @@ Rectangle {
     id: root
     color: theme.background
     property alias listView: threadList
+    signal requestOpenLabelPicker()
+
+    component ThemedMenuItem: MenuItem {
+        id: menuItem
+        property bool itemVisible: true
+        visible: itemVisible
+        implicitWidth: 220
+        implicitHeight: itemVisible ? 32 : 0
+        height: itemVisible ? 32 : 0
+        leftPadding: 12
+        rightPadding: 12
+        topPadding: 0
+        bottomPadding: 0
+
+        contentItem: Label {
+            text: menuItem.text
+            font.pixelSize: theme.textSize
+            color: menuItem.enabled ? theme.foreground : theme.textFaint
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+
+        background: Rectangle {
+            color: (menuItem.hovered || menuItem.highlighted) && menuItem.enabled ? theme.selectionBg : "transparent"
+            radius: Math.min(3, theme.radius)
+        }
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -78,6 +105,56 @@ Rectangle {
             }
         }
 
+        // Compact Multi-Selection Bar
+        Rectangle {
+            id: selectionBar
+            objectName: "selectionBar"
+            Layout.fillWidth: true
+            Layout.preferredHeight: 34
+            visible: backend.hasMultiSelection
+            color: theme.surfaceRaised
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 14
+                anchors.rightMargin: 12
+                spacing: 6
+
+                Label {
+                    text: qsTr("%Ln selected", "", backend.selectedThreadCount)
+                    font.pixelSize: Math.max(11, theme.textSize - 1)
+                    font.bold: true
+                    color: theme.accent
+                }
+
+                Item { Layout.fillWidth: true }
+
+                AccentButton {
+                    objectName: "selectAllBtn"
+                    flat: true
+                    text: qsTr("Select All")
+                    implicitHeight: 24
+                    onClicked: backend.selectAllVisibleThreads()
+                }
+
+                AccentButton {
+                    objectName: "clearSelectionBtn"
+                    flat: true
+                    text: qsTr("Clear")
+                    implicitHeight: 24
+                    onClicked: backend.clearMultiSelection()
+                }
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 1
+                color: theme.borderColor
+            }
+        }
+
         // Thread ListView
         Item {
             Layout.fillWidth: true
@@ -106,8 +183,10 @@ Rectangle {
                     required property bool hasAttachments
                     required property bool hasDraft
                     required property var labels
+                    required property bool isSelected
 
-                    readonly property bool selected: backend.selectedThreadId === threadId
+                    readonly property bool focusedRow: backend.selectedThreadId === threadId
+                    readonly property bool selected: isSelected || (!backend.hasMultiSelection && focusedRow)
                     readonly property bool unread: unreadCount > 0
 
                     width: ListView.view.width
@@ -115,6 +194,15 @@ Rectangle {
                     color: selected
                            ? theme.selectionBg
                            : (rowMouse.containsMouse ? theme.surfaceRaised : "transparent")
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        width: 3
+                        visible: row.selected && backend.hasMultiSelection
+                        color: theme.accent
+                    }
 
                     ColumnLayout {
                         id: col
@@ -126,10 +214,29 @@ Rectangle {
                         anchors.topMargin: 8
                         spacing: 3
 
-                        // Line 1: unread dot, sender, star/att/count, mono timestamp
+                        // Line 1: selection indicator (multi), unread dot, sender, star/att/count, mono timestamp
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 6
+
+                            Rectangle {
+                                visible: backend.hasMultiSelection
+                                Layout.preferredWidth: 14
+                                Layout.preferredHeight: 14
+                                radius: Math.min(3, theme.radius)
+                                color: row.selected ? theme.accent : "transparent"
+                                border.color: row.selected ? theme.accent : theme.borderStrong
+                                border.width: 1
+
+                                Label {
+                                    anchors.centerIn: parent
+                                    visible: row.selected
+                                    text: "✓"
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    color: theme.accentForeground
+                                }
+                            }
 
                             Rectangle {
                                 visible: row.unread
@@ -305,12 +412,31 @@ Rectangle {
                         id: rowMouse
                         anchors.fill: parent
                         hoverEnabled: true
-                        onClicked: {
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        onClicked: function(mouse) {
                             threadList.currentIndex = row.index
                             threadList.forceActiveFocus()
-                            backend.selectThread(row.threadId)
+                            if (mouse.button === Qt.RightButton) {
+                                if (!row.isSelected)
+                                    backend.focusThreadWithoutRead(row.threadId)
+                                threadContextMenu.popup(rowMouse, mouse.x, mouse.y)
+                                return
+                            }
+                            if (mouse.button === Qt.LeftButton) {
+                                if (mouse.modifiers & Qt.ShiftModifier) {
+                                    backend.selectThreadRangeTo(row.threadId, (mouse.modifiers & Qt.ControlModifier) !== 0)
+                                } else if (mouse.modifiers & Qt.ControlModifier) {
+                                    backend.toggleThreadSelection(row.threadId)
+                                } else {
+                                    backend.selectThread(row.threadId)
+                                }
+                            }
                         }
-                        onDoubleClicked: {
+                        onDoubleClicked: function(mouse) {
+                            if (mouse.button !== Qt.LeftButton)
+                                return
+                            if ((mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0)
+                                return
                             threadList.currentIndex = row.index
                             threadList.forceActiveFocus()
                             if (row.hasDraft)
@@ -372,5 +498,63 @@ Rectangle {
         anchors.right: parent.right
         width: 1
         color: theme.borderColor
+    }
+
+    Menu {
+        id: threadContextMenu
+        objectName: "threadContextMenu"
+        padding: 4
+
+        background: Rectangle {
+            implicitWidth: 228
+            color: theme.surfaceRaised
+            border.color: theme.borderStrong
+            border.width: 1
+            radius: theme.radius
+        }
+
+        ThemedMenuItem {
+            itemVisible: !backend.selectedThreadsAllInTrash
+            text: qsTr("Archive")
+            onTriggered: backend.archiveSelected()
+        }
+        ThemedMenuItem {
+            itemVisible: backend.selectedThreadsAnyInTrash
+            text: qsTr("Restore")
+            onTriggered: backend.untrashSelected()
+        }
+        ThemedMenuItem {
+            text: backend.selectedThreadsAllInTrash ? qsTr("Delete Forever") : qsTr("Trash")
+            onTriggered: backend.trashSelected()
+        }
+        ThemedMenuItem {
+            itemVisible: backend.selectedThreadsAnyUnread
+            text: qsTr("Mark as read")
+            onTriggered: backend.markSelectedRead()
+        }
+        ThemedMenuItem {
+            itemVisible: backend.selectedThreadsAnyRead
+            text: qsTr("Mark as unread")
+            onTriggered: backend.markSelectedUnread()
+        }
+        ThemedMenuItem {
+            itemVisible: backend.selectedThreadsAnyUnstarred
+            text: qsTr("Star")
+            onTriggered: backend.starSelected(true)
+        }
+        ThemedMenuItem {
+            itemVisible: backend.selectedThreadsAnyStarred
+            text: qsTr("Unstar")
+            onTriggered: backend.starSelected(false)
+        }
+        ThemedMenuItem {
+            enabled: backend.selectedThreadsSameAccount
+            text: qsTr("Labels")
+            onTriggered: root.requestOpenLabelPicker()
+        }
+        ThemedMenuItem {
+            text: qsTr("Spam")
+            onTriggered: backend.markSpamSelected()
+        }
     }
 }

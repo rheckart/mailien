@@ -59,12 +59,17 @@ ApplicationWindow {
     Shortcut { sequence: "l"; enabled: !win.typing && backend.activeModule === 0; onActivated: labelPicker.open() }
     Shortcut { sequence: "s"; enabled: !win.typing && backend.activeModule === 0; onActivated: backend.toggleStarSelected() }
     Shortcut { sequence: "u"; enabled: !win.typing && backend.activeModule === 0; onActivated: backend.toggleReadSelected() }
-    Shortcut { sequence: "r"; enabled: !win.typing && backend.activeModule === 0; onActivated: backend.openReply(false) }
-    Shortcut { sequence: "a"; enabled: !win.typing && backend.activeModule === 0; onActivated: backend.openReply(true) }
-    Shortcut { sequence: "f"; enabled: !win.typing && backend.activeModule === 0; onActivated: backend.openForward() }
+    Shortcut { sequence: "r"; enabled: !win.typing && backend.activeModule === 0 && !backend.hasMultiSelection; onActivated: backend.openReply(false) }
+    Shortcut { sequence: "a"; enabled: !win.typing && backend.activeModule === 0 && !backend.hasMultiSelection; onActivated: backend.openReply(true) }
+    Shortcut { sequence: "f"; enabled: !win.typing && backend.activeModule === 0 && !backend.hasMultiSelection; onActivated: backend.openForward() }
     Shortcut { sequence: "c"; enabled: !win.typing; onActivated: backend.openNewCompose() }
-    Shortcut { sequence: "Return"; enabled: !win.typing && backend.activeModule === 0 && backend.selectedThreadHasDraft; onActivated: backend.openSelectedDraft() }
-    Shortcut { sequence: "Enter"; enabled: !win.typing && backend.activeModule === 0 && backend.selectedThreadHasDraft; onActivated: backend.openSelectedDraft() }
+    Shortcut { sequence: "Return"; enabled: !win.typing && backend.activeModule === 0 && !backend.hasMultiSelection && backend.selectedThreadHasDraft; onActivated: backend.openSelectedDraft() }
+    Shortcut { sequence: "Enter"; enabled: !win.typing && backend.activeModule === 0 && !backend.hasMultiSelection && backend.selectedThreadHasDraft; onActivated: backend.openSelectedDraft() }
+    Shortcut { sequence: "Ctrl+A"; enabled: !win.typing && backend.activeModule === 0; onActivated: backend.selectAllVisibleThreads() }
+    Shortcut { sequence: "Shift+J"; enabled: !win.typing && backend.activeModule === 0; onActivated: extendThreadSelection(1) }
+    Shortcut { sequence: "Shift+K"; enabled: !win.typing && backend.activeModule === 0; onActivated: extendThreadSelection(-1) }
+    Shortcut { sequence: "Shift+Down"; enabled: !win.typing && backend.activeModule === 0; onActivated: extendThreadSelection(1) }
+    Shortcut { sequence: "Shift+Up"; enabled: !win.typing && backend.activeModule === 0; onActivated: extendThreadSelection(-1) }
     Shortcut { sequence: "/"; enabled: !win.typing && backend.activeModule === 0; onActivated: searchField.forceActiveFocus() }
     Shortcut { sequence: "["; enabled: !win.typing && backend.activeModule === 0; onActivated: win.sidebarVisible = !win.sidebarVisible }
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: help.opened ? help.close() : help.open() }
@@ -86,24 +91,30 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+2"; onActivated: backend.setActiveModule(1) }
     Shortcut { sequence: "Ctrl+3"; onActivated: backend.setActiveModule(2) }
     Shortcut { sequence: "Ctrl+N"; onActivated: backend.openNewCompose() }
-    Shortcut { sequence: "Ctrl+R"; enabled: !backend.composeOpen; onActivated: backend.openReply(false) }
-    Shortcut { sequence: "Ctrl+Shift+R"; enabled: !backend.composeOpen; onActivated: backend.openReply(true) }
-    Shortcut { sequence: "Ctrl+F"; enabled: !backend.composeOpen; onActivated: backend.openForward() }
+    Shortcut { sequence: "Ctrl+R"; enabled: !backend.composeOpen && !backend.hasMultiSelection; onActivated: backend.openReply(false) }
+    Shortcut { sequence: "Ctrl+Shift+R"; enabled: !backend.composeOpen && !backend.hasMultiSelection; onActivated: backend.openReply(true) }
+    Shortcut { sequence: "Ctrl+F"; enabled: !backend.composeOpen && !backend.hasMultiSelection; onActivated: backend.openForward() }
     Shortcut { sequence: "Ctrl+E"; onActivated: { backend.setActiveModule(0); searchField.forceActiveFocus() } }
     Shortcut { sequence: "Ctrl+,"; onActivated: backend.setSettingsOpen(!backend.settingsOpen) }
     Shortcut { sequence: "Ctrl+Q"; context: Qt.ApplicationShortcut; onActivated: { win.forceQuitRequested = true; Qt.quit() } }
     Shortcut { sequence: "Delete"; enabled: !win.typing && backend.activeModule === 0; onActivated: backend.trashSelected() }
     Shortcut { sequence: "Shift+Delete"; enabled: !win.typing && backend.activeModule === 0; onActivated: backend.purgeSelected() }
-    Shortcut { sequence: "PgDown"; enabled: !win.typing && backend.activeModule === 0 && backend.selectedThreadId.length > 0; onActivated: readerPane.scrollByPage(1) }
-    Shortcut { sequence: "PgUp"; enabled: !win.typing && backend.activeModule === 0 && backend.selectedThreadId.length > 0; onActivated: readerPane.scrollByPage(-1) }
+    Shortcut { sequence: "PgDown"; enabled: !win.typing && backend.activeModule === 0 && !backend.hasMultiSelection && backend.selectedThreadId.length > 0; onActivated: readerPane.scrollByPage(1) }
+    Shortcut { sequence: "PgUp"; enabled: !win.typing && backend.activeModule === 0 && !backend.hasMultiSelection && backend.selectedThreadId.length > 0; onActivated: readerPane.scrollByPage(-1) }
     Shortcut {
         sequence: "Escape"
         enabled: !help.opened && !labelPicker.opened && !backend.composeOpen && !backend.settingsOpen && !Boolean(backend.eventEditorOpen)
-                 && (searchField.activeFocus || (!win.typing && backend.activeModule === 0 && backend.searchQuery.length > 0))
+                 && (searchField.activeFocus
+                     || (!win.typing && backend.activeModule === 0 && (backend.hasMultiSelection || backend.searchQuery.length > 0)))
         onActivated: {
-            searchField.text = ""
-            backend.setSearchQuery("")
-            mainRoot.forceActiveFocus()
+            if (!searchField.activeFocus && backend.hasMultiSelection) {
+                backend.clearMultiSelection()
+                mainRoot.forceActiveFocus()
+            } else {
+                searchField.text = ""
+                backend.setSearchQuery("")
+                mainRoot.forceActiveFocus()
+            }
         }
     }
 
@@ -122,6 +133,25 @@ ApplicationWindow {
         let next = Math.max(0, Math.min(count - 1, cur + delta))
         list.currentIndex = next
         backend.selectThreadByIndex(next)
+    }
+
+    function extendThreadSelection(delta) {
+        let list = threadPane.listView
+        if (!list) return
+        let count = list.count
+        if (count <= 0) return
+        let cur = -1
+        if (backend.selectedThreadId.length > 0) {
+            for (let i = 0; i < count; ++i) {
+                let itemId = backend.threadListModel.data(backend.threadListModel.index(i, 0), Qt.UserRole + 1)
+                if (itemId === backend.selectedThreadId) { cur = i; break }
+            }
+        }
+        if (cur < 0)
+            cur = list.currentIndex
+        let next = Math.max(0, Math.min(count - 1, cur + delta))
+        list.currentIndex = next
+        backend.selectThreadRangeToIndex(next, false)
     }
 
     Item {
@@ -354,6 +384,7 @@ ApplicationWindow {
                             Layout.preferredWidth: mailPanes.listWidth
                             Layout.minimumWidth: 260
                             Layout.fillHeight: true
+                            onRequestOpenLabelPicker: labelPicker.open()
                         }
 
                         // Resizable handle between thread list and reader
@@ -543,6 +574,8 @@ ApplicationWindow {
             Repeater {
                 model: [
                     { keys: "j / k", action: qsTr("Next / previous conversation") },
+                    { keys: "Shift+J / K", action: qsTr("Extend selection") },
+                    { keys: "Ctrl+A", action: qsTr("Select all conversations") },
                     { keys: "e", action: qsTr("Archive conversation (keeps custom labels)") },
                     { keys: "# / Del", action: qsTr("Move to Trash (Delete forever when in Trash)") },
                     { keys: "l", action: qsTr("Apply or remove labels") },
@@ -561,7 +594,7 @@ ApplicationWindow {
                     spacing: 20
 
                     Rectangle {
-                        Layout.preferredWidth: 88
+                        Layout.preferredWidth: 104
                         implicitHeight: 22
                         radius: Math.min(3, theme.radius)
                         color: theme.surfaceRaised
