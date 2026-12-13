@@ -141,11 +141,9 @@ jobs:
           name: pacman-repo
           path: _site
 
-      - name: Assemble landing page and assets
+      - name: Assemble GitHub Pages canonical redirect and pacman repo
         env:
           TAG: ${{ needs.build-repo.outputs.tag }}
-          PKG_URL: ${{ needs.build-repo.outputs.pkg_url }}
-          SUMS_URL: ${{ needs.build-repo.outputs.sums_url }}
         run: |
           set -euo pipefail
           cp -r site/. _site/
@@ -154,27 +152,48 @@ jobs:
           touch _site/.nojekyll
 
           python3 - <<'PY'
-          import os, pathlib, re
+          import html, os, pathlib, textwrap
 
-          html_path = pathlib.Path("_site/index.html")
-          html = html_path.read_text(encoding="utf-8")
-          tag = os.environ["TAG"]
-          pkg_url = os.environ["PKG_URL"]
-          sums_url = os.environ.get("SUMS_URL", "")
+          tag = html.escape(os.environ.get("TAG", "").strip())
+          release_note = f" (current release: <strong>{tag}</strong>)" if tag else ""
 
-          html = re.sub(
-              r"https://github\.com/rheckart/mailien/releases/download/v[^/\"'\s]+/mailien-[^\"'\s]+\.pkg\.tar\.zst",
-              pkg_url,
-              html,
-          )
-          if sums_url:
-              html = re.sub(
-                  r"https://github\.com/rheckart/mailien/releases/download/v[^/\"'\s]+/SHA256SUMS",
-                  sums_url,
-                  html,
-              )
-          html = re.sub(r"(<(?:strong|span)[^>]*data-version[^>]*>)v[^<]+(</(?:strong|span)>)", rf"\g<1>{tag}\g<2>", html)
-          html_path.write_text(html, encoding="utf-8")
+          redirect_html = textwrap.dedent(f"""\
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Mailien — Moved to mailien.caballus.tech</title>
+            <meta http-equiv="refresh" content="0;url=https://mailien.caballus.tech/">
+            <link rel="canonical" href="https://mailien.caballus.tech/">
+            <link rel="icon" type="image/png" href="assets/icon.png">
+            <style>
+              body {{ margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #0b1210; color: #e6f0ec; font-family: system-ui, -apple-system, sans-serif; line-height: 1.6; }}
+              main {{ max-width: 560px; padding: 28px; border: 1px solid #2e493e; border-radius: 10px; background: #13201c; }}
+              h1 {{ margin: 0 0 10px; font-size: 1.35rem; }}
+              p {{ margin: 0 0 14px; color: #93aba1; }}
+              a {{ color: #8fd5b6; text-decoration: none; font-weight: 600; }}
+              a:hover {{ text-decoration: underline; }}
+              code {{ font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.88em; color: #e6f0ec; }}
+              .meta {{ margin-top: 16px; padding-top: 14px; border-top: 1px solid #21342c; font-size: 0.9rem; }}
+            </style>
+          </head>
+          <body>
+            <main>
+              <h1>Mailien has moved to mailien.caballus.tech</h1>
+              <p>Redirecting to the canonical Mailien website: <a href="https://mailien.caballus.tech/">https://mailien.caballus.tech/</a></p>
+              <div class="meta">
+                <p><strong>Arch &amp; Omarchy Linux Pacman Repo:</strong><br>
+                <code>Server = https://rheckart.github.io/mailien/$arch</code> remains active here{release_note}.</p>
+                <p style="margin-bottom:0;"><a href="./x86_64/">Browse ./x86_64/ pacman repository &rarr;</a></p>
+              </div>
+            </main>
+          </body>
+          </html>
+          """)
+
+          # Replace only _site/index.html so _site/x86_64/ stays intact.
+          pathlib.Path("_site/index.html").write_text(redirect_html, encoding="utf-8")
           PY
 
       - name: Configure GitHub Pages

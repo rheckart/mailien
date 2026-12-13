@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy Policy — Mailien</title>
+  <meta name="description" content="Mailien Privacy Policy: zero stored email bodies or headers, zero provider credentials on Tier 1 servers, stateless zero-training AI proxy, client-side E2EE sync, and Stripe billing.">
+  <link rel="canonical" href="https://mailien.caballus.tech/privacy/">
+  <meta property="og:title" content="Privacy Policy — Mailien">
+  <meta property="og:description" content="How Mailien Desktop and Mailien Cloud protect your privacy with zero stored email bodies, stateless zero-training AI, and client-side E2EE sync.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://mailien.caballus.tech/privacy/">
+  <link rel="icon" type="image/png" href="../assets/icon.png">
+  <script>
+    (function () {
+      var t = localStorage.getItem('mailien-site-theme');
+      if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    })();
+  </script>
+  <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../">
+        <img src="../assets/icon.png" alt="Mailien icon">
+        <span>Mailien</span>
+      </a>
+      <nav class="nav-links" id="primaryNav" aria-label="Primary">
+        <a href="../#install">Install</a>
+        <a href="../#features">Capabilities</a>
+        <a href="../pricing/">Pricing</a>
+        <a href="./" aria-current="page">Privacy</a>
+        <a href="../terms/">Terms</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="btn btn-icon nav-toggle" id="navToggle" type="button" aria-controls="primaryNav" aria-expanded="false" aria-label="Toggle navigation menu">Menu</button>
+        <button class="btn btn-icon" id="themeToggle" type="button" aria-label="Toggle color theme">Light</button>
+        <a class="btn btn-sm btn-primary" href="https://github.com/rheckart/mailien" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-hero">
+      <div class="container-narrow">
+        <div class="page-head">
+          <span class="eyebrow">Privacy Policy</span>
+          <h1>Minimal data by architecture.</h1>
+          <p>
+            This policy explains what Mailien Desktop and Mailien Cloud (<code>mailien.caballus.tech</code> and
+            <code>mailien-api.caballus.tech</code>) process, what is never stored, and how you control your data.
+          </p>
+          <div class="page-meta">Effective December 13, 2026 · Applies to Mailien Desktop &amp; Mailien Cloud Tier 1</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="container-narrow prose-stack">
+        <article class="card prose-card">
+          <h2>1. Mailien Desktop (Local MIT Client)</h2>
+          <p>
+            When you use Mailien Desktop without signing into Mailien Pro, Mailien sends <strong>zero telemetry</strong>
+            and communicates directly with the email, calendar, contact, and BYOK AI providers you configure.
+          </p>
+          <ul>
+            <li>Fastmail API tokens, Gmail OAuth tokens, IMAP passwords, and BYOK API keys are stored locally in your OS Secret Service (<code>libsecret</code>).</li>
+            <li>Message caches, local outbox operations, and preferences reside solely on your machine in SQLite.</li>
+          </ul>
+        </article>
+
+        <article class="card prose-card">
+          <h2>2. Zero Stored Email Bodies, Headers, or Provider Credentials</h2>
+          <p>
+            Mailien Cloud Tier 1 is designed around a zero-email-credentials trust boundary:
+          </p>
+          <ul>
+            <li><strong>No email content in our database:</strong> The <code>mailien_cloud</code> PostgreSQL database stores zero email bodies, zero email subjects or headers, and zero plaintext sync records.</li>
+            <li><strong>No provider tokens:</strong> Mailien Cloud never requests, receives, or stores Fastmail tokens, Gmail OAuth refresh tokens, IMAP passwords, or your personal BYOK API keys.</li>
+          </ul>
+        </article>
+
+        <article class="card prose-card">
+          <h2>3. Account &amp; Passwordless Authentication Data</h2>
+          <p>
+            When you sign in via <strong>Settings → Mailien Pro</strong>, Mailien Cloud processes only the data required to authenticate your device:
+          </p>
+          <ul>
+            <li><strong>Account identifier:</strong> Your email address (<code>users.email</code>) and internal user UUID.</li>
+            <li><strong>Short-lived verification challenges:</strong> 6-digit OTP codes and magic-link tokens are hashed with SHA-256 before storage, expire in 10 minutes (max 5 attempts), and are purged automatically within 1 day of expiry.</li>
+            <li><strong>Device refresh sessions:</strong> A client-generated <code>device_id</code> UUID, optional <code>device_name</code> (e.g., hostname), and the SHA-256 hash of a rotating opaque refresh token (90-day sliding TTL). Reusing a rotated token automatically revokes the entire token family.</li>
+            <li><strong>Transactional delivery:</strong> One-time login codes and magic links are sent via our transactional SMTP provider solely to deliver authentication emails.</li>
+            <li><strong>Referrer protection:</strong> The web verification page (<code>/auth/verify/</code>) sends <code>&lt;meta name="referrer" content="no-referrer"&gt;</code> and loads zero third-party scripts so link tokens are never leaked in HTTP <code>Referer</code> headers.</li>
+          </ul>
+        </article>
+
+        <article class="card prose-card">
+          <h2>4. Stateless, Zero-Training AI Proxy (<code>/v1/ai/scam-check</code>)</h2>
+          <p>
+            If you enable <strong>Mailien Cloud</strong> as your Scam Shield AI provider, locally flagged messages
+            (heuristic score &ge; 25) send a sanitized inspection payload (sender metadata, local heuristic flags, link hosts,
+            and plain-text excerpt truncated defensively to 3,500 characters; total request capped at 16 KB) over TLS to
+            <code>mailien-api.caballus.tech</code>.
+          </p>
+          <ul>
+            <li><strong>Zero content persistence or logging:</strong> Request and response bodies on <code>/v1/ai/scam-check</code> are never written to PostgreSQL, disk, or application logs. Structured server logs record only operational metadata (<code>user_id</code>, <code>latency_ms</code>, <code>status_code</code>, <code>model</code>, token counts, and cache hit status).</li>
+            <li><strong>Zero-training AI upstreams:</strong> Inference uses paid, zero-training API tiers — primary <strong>Google Gemini Paid API</strong> (<code>gemini-2.5-flash</code>, whose paid terms prohibit training on prompts or responses) and fallback <strong>OpenRouter</strong> configured with <code>provider: { data_collection: "deny" }</code>.</li>
+            <li><strong>Quota metering:</strong> Monthly usage records (<code>ai_usage_monthly</code>) store only aggregate request counts, token counts, and estimated micro-cost counters per user and month.</li>
+          </ul>
+        </article>
+
+        <article class="card prose-card">
+          <h2>5. 24-Hour Verdict Hash Deduplication Cache</h2>
+          <p>
+            To prevent multiple laptops from spending duplicate AI quota on the same message before labels propagate,
+            Mailien Desktop sends an optional client-computed <code>message_fingerprint</code>
+            (<code>SHA-256(user_id + ":" + rfc_message_id)</code>).
+          </p>
+          <ul>
+            <li>When enabled (and unless <code>force_fresh</code> is requested), Mailien Cloud caches only the structured verdict JSON (<code>verdict</code>, <code>confidence</code>, <code>red_flags</code>, <code>summary</code>, <code>model</code>) keyed by <code>(user_id, message_fingerprint)</code> for <strong>24 hours</strong>.</li>
+            <li>Zero email bodies, subjects, or sender addresses are stored in the deduplication cache, and expired entries are purged hourly.</li>
+          </ul>
+        </article>
+
+        <article class="card prose-card">
+          <h2>6. Client-Side End-to-End Encrypted (E2EE) Sync Blobs</h2>
+          <p>
+            Cross-device state sync (<code>/v1/sync</code>) treats Mailien Cloud strictly as an untrusted ciphertext store:
+          </p>
+          <ul>
+            <li><strong>Client-side encryption:</strong> Before leaving your computer, syncable records (trusted senders, remote-image allowlist, user scam verdicts, and 14 whitelisted non-secret preferences) are gzipped and authenticated-encrypted with <strong>XChaCha20-Poly1305</strong> using keys derived locally via <strong>Argon2id</strong> (<code>64 MiB</code>) and <strong>HKDF-SHA256</strong>, with Associated Data binding your user ID, schema version, key version, and payload kind.</li>
+            <li><strong>Server storage:</strong> PostgreSQL stores only opaque ciphertext blobs (<code>sync_snapshots</code>, <code>sync_deltas</code>), random 24-byte nonces, version integers, and the non-secret 16-byte Argon2id salt. Mailien cannot decrypt your sync data.</li>
+            <li><strong>Strict exclusion of secrets:</strong> Local secrets such as <code>mcp_http_token</code>, <code>scam_shield_api_key_*</code>, <code>scam_shield_ai_base_url</code>, OAuth tokens, and IMAP/JMAP credentials are never exported and are rejected by local merge routines.</li>
+          </ul>
+        </article>
+
+        <article class="card prose-card">
+          <h2>7. Stripe Billing &amp; Tax Processing</h2>
+          <p>
+            Mailien Pro subscriptions are processed by <strong>Stripe</strong> with <strong>Stripe Tax</strong> enabled for VAT, GST, and sales tax compliance:
+          </p>
+          <ul>
+            <li>Payment cards, billing addresses, tax IDs, and PDF VAT invoices are collected and stored directly by Stripe under Stripe's privacy policy.</li>
+            <li>Mailien Cloud stores only your <code>stripe_customer_id</code>, <code>stripe_subscription_id</code>, <code>stripe_price_id</code>, plan tier, subscription status, billing period timestamps, grace deadline, and processed Stripe webhook event IDs (purged after 90 days).</li>
+            <li>Checkout and Billing Portal return pages (<code>/billing/success</code>, <code>/billing/cancel</code>, <code>/billing/done</code>) are static confirmation views with no tracking pixels or ad analytics.</li>
+          </ul>
+        </article>
+
+        <article class="card prose-card">
+          <h2>8. Retention, Vault Reset &amp; Account Deletion</h2>
+          <ul>
+            <li><strong>Immediate E2EE Vault Reset:</strong> At any time, run <strong>Settings → Reset Cloud Sync Vault</strong> in Mailien Desktop (<code>DELETE /v1/sync</code>) to permanently delete all stored sync snapshots and deltas for your account.</li>
+            <li><strong>Session Revocation:</strong> Sign out of one device or all devices anytime (<code>POST /v1/auth/logout</code>).</li>
+            <li><strong>Canceled Subscriptions:</strong> Encrypted sync blobs remain available in read-only mode for <strong>30 days</strong> after subscription expiration/cancellation before archival and removal.</li>
+            <li><strong>Encrypted Backups:</strong> Daily PostgreSQL backups are encrypted with <code>age</code> and retained up to 14 days locally and 30 days off-box for disaster recovery.</li>
+            <li><strong>Account Deletion Requests:</strong> To request full account deletion or privacy inquiries, open a request via the maintainer channels on <a href="https://github.com/rheckart/mailien" target="_blank" rel="noopener noreferrer">GitHub</a> or reply to your Mailien billing/verification correspondence.</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>Mailien · MIT License · Built for Omarchy &amp; Arch Linux</div>
+      <div class="footer-links">
+        <a href="../">Home</a>
+        <a href="../pricing/">Pricing</a>
+        <a href="./">Privacy</a>
+        <a href="../terms/">Terms</a>
+        <a href="https://rheckart.github.io/mailien/x86_64/">Pacman Repo (x86_64)</a>
+        <a href="https://github.com/rheckart/mailien" target="_blank" rel="noopener noreferrer">Source</a>
+        <a href="https://github.com/rheckart/mailien/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">License</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../site.js"></script>
+</body>
+</html>

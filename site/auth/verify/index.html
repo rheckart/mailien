@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Verify Sign-In — Mailien Pro</title>
+  <meta name="description" content="Complete Mailien Pro magic-link verification for your Mailien desktop app.">
+  <link rel="canonical" href="https://mailien.caballus.tech/auth/verify/">
+  <link rel="icon" type="image/png" href="../../assets/icon.png">
+  <script>
+    (function () {
+      var t = localStorage.getItem('mailien-site-theme');
+      if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    })();
+  </script>
+  <link rel="stylesheet" href="../../styles.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../../">
+        <img src="../../assets/icon.png" alt="Mailien icon">
+        <span>Mailien</span>
+      </a>
+      <nav class="nav-links" id="primaryNav" aria-label="Primary">
+        <a href="../../#install">Install</a>
+        <a href="../../pricing/">Pricing</a>
+        <a href="../../privacy/">Privacy</a>
+        <a href="../../terms/">Terms</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="btn btn-icon nav-toggle" id="navToggle" type="button" aria-controls="primaryNav" aria-expanded="false" aria-label="Toggle navigation menu">Menu</button>
+        <button class="btn btn-icon" id="themeToggle" type="button" aria-label="Toggle color theme">Light</button>
+        <a class="btn btn-sm btn-primary" href="https://github.com/rheckart/mailien" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="container status-shell">
+      <article class="status-card" id="verifyReadyCard">
+        <span class="badge">Magic-Link Verification</span>
+        <h1>Finish signing in on Mailien Desktop.</h1>
+        <p class="lead">
+          Mailien keeps session tokens inside your OS keyring (<code>libsecret</code>) rather than browser cookies.
+          Use the <strong>6-digit code</strong> from your sign-in email, or copy the link verification credentials below into
+          <strong>Mailien → Settings → Mailien Pro</strong>.
+        </p>
+
+        <span class="step-label">Verification Token (<code>token</code>)</span>
+        <div class="code-block">
+          <pre><code id="verifyToken"></code></pre>
+          <button class="copy-btn" type="button" data-copy-target="verifyToken">Copy</button>
+        </div>
+
+        <span class="step-label">Challenge ID (<code>challenge_id</code>)</span>
+        <div class="code-block">
+          <pre><code id="verifyChallengeId"></code></pre>
+          <button class="copy-btn" type="button" data-copy-target="verifyChallengeId">Copy</button>
+        </div>
+
+        <span class="step-label">Combined JSON Payload (for API / CLI verification)</span>
+        <div class="code-block">
+          <pre><code id="verifyPayload"></code></pre>
+          <button class="copy-btn" type="button" data-copy-target="verifyPayload">Copy</button>
+        </div>
+
+        <div class="note">
+          <strong>Security details:</strong> Verification codes and tokens are single-use, expire in 10 minutes (max 5 attempts),
+          and this page enforces <code>Referrer-Policy: no-referrer</code> so URL query tokens are never sent in HTTP
+          <code>Referer</code> headers. Once signed in on Mailien Desktop, you can close this tab.
+        </div>
+      </article>
+
+      <article class="status-card hidden" id="verifyMissingCard">
+        <span class="badge badge-warn">Missing Link Parameters</span>
+        <h1>No verification token found in this URL.</h1>
+        <p class="lead">
+          This page expects both <code>challenge_id</code> and <code>token</code> query parameters from a Mailien Pro
+          sign-in email link.
+        </p>
+        <ol class="steps-list">
+          <li>Open <strong>Mailien → Settings → Mailien Pro</strong> and enter your email address to request a fresh 6-digit code and verification link.</li>
+          <li>If you already received the email, paste the <strong>6-digit OTP code</strong> directly into Mailien Desktop — no browser step is required.</li>
+        </ol>
+        <div class="card-actions">
+          <a class="btn btn-primary" href="../../">Back to Mailien Home</a>
+          <a class="btn" href="../../privacy/">Privacy Policy</a>
+        </div>
+      </article>
+    </div>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>Mailien · MIT License · Built for Omarchy &amp; Arch Linux</div>
+      <div class="footer-links">
+        <a href="../../">Home</a>
+        <a href="../../pricing/">Pricing</a>
+        <a href="../../privacy/">Privacy</a>
+        <a href="../../terms/">Terms</a>
+        <a href="https://rheckart.github.io/mailien/x86_64/">Pacman Repo (x86_64)</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var challengeId = (params.get('challenge_id') || '').trim();
+      var token = (params.get('token') || '').trim();
+      var readyCard = document.getElementById('verifyReadyCard');
+      var missingCard = document.getElementById('verifyMissingCard');
+
+      if (!challengeId || !token) {
+        readyCard.classList.add('hidden');
+        missingCard.classList.remove('hidden');
+        return;
+      }
+
+      document.getElementById('verifyToken').textContent = token;
+      document.getElementById('verifyChallengeId').textContent = challengeId;
+      document.getElementById('verifyPayload').textContent = JSON.stringify({
+        challenge_id: challengeId,
+        token: token
+      }, null, 2);
+    })();
+  </script>
+  <script src="../../site.js"></script>
+</body>
+</html>

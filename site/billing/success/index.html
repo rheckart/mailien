@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Subscription Activated — Mailien Pro</title>
+  <meta name="description" content="Your Mailien Pro checkout completed. Return to the Mailien desktop app.">
+  <link rel="canonical" href="https://mailien.caballus.tech/billing/success/">
+  <link rel="icon" type="image/png" href="../../assets/icon.png">
+  <script>
+    (function () {
+      var t = localStorage.getItem('mailien-site-theme');
+      if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    })();
+  </script>
+  <link rel="stylesheet" href="../../styles.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../../">
+        <img src="../../assets/icon.png" alt="Mailien icon">
+        <span>Mailien</span>
+      </a>
+      <nav class="nav-links" id="primaryNav" aria-label="Primary">
+        <a href="../../#install">Install</a>
+        <a href="../../pricing/">Pricing</a>
+        <a href="../../privacy/">Privacy</a>
+        <a href="../../terms/">Terms</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="btn btn-icon nav-toggle" id="navToggle" type="button" aria-controls="primaryNav" aria-expanded="false" aria-label="Toggle navigation menu">Menu</button>
+        <button class="btn btn-icon" id="themeToggle" type="button" aria-label="Toggle color theme">Light</button>
+        <a class="btn btn-sm btn-primary" href="https://github.com/rheckart/mailien" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="container status-shell">
+      <article class="status-card">
+        <span class="badge">Checkout Complete</span>
+        <h1>Welcome to Mailien Pro.</h1>
+        <p class="lead">
+          Your Stripe payment succeeded. You can close this browser tab and return to the <strong>Mailien</strong> desktop app.
+        </p>
+
+        <ol class="steps-list">
+          <li><strong>Automatic sync:</strong> Mailien checks your entitlement in the background and turns on the green <strong>Pro Active</strong> badge automatically.</li>
+          <li><strong>Next step in Settings:</strong> In <strong>Settings → Mailien Pro</strong>, generate or save your <strong>E2EE Sync Recovery Key</strong> to enable encrypted cross-device sync.</li>
+          <li><strong>Taking longer than 15 seconds?</strong> Click <strong>Refresh Status</strong> in <strong>Settings → Mailien Pro</strong> once Stripe finishes confirming the webhook.</li>
+        </ol>
+
+        <div class="card-actions">
+          <a class="btn btn-primary" href="../../pricing/">View Pro Capabilities</a>
+          <a class="btn" href="../../">Back to Mailien Home</a>
+        </div>
+      </article>
+    </div>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>Mailien · MIT License · Built for Omarchy &amp; Arch Linux</div>
+      <div class="footer-links">
+        <a href="../../">Home</a>
+        <a href="../../pricing/">Pricing</a>
+        <a href="../../privacy/">Privacy</a>
+        <a href="../../terms/">Terms</a>
+        <a href="https://rheckart.github.io/mailien/x86_64/">Pacman Repo (x86_64)</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../../site.js"></script>
+</body>
+</html>

@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Terms of Service — Mailien</title>
+  <meta name="description" content="Terms of Service for Mailien Desktop (MIT open-source software) and Mailien Pro cloud subscription (1,500 AI checks/mo, 7-day past_due grace, 30-day read-only sync window).">
+  <link rel="canonical" href="https://mailien.caballus.tech/terms/">
+  <meta property="og:title" content="Terms of Service — Mailien">
+  <meta property="og:description" content="Terms governing the optional Mailien Pro cloud service and how it pairs with the MIT-licensed Mailien Desktop application.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://mailien.caballus.tech/terms/">
+  <link rel="icon" type="image/png" href="../assets/icon.png">
+  <script>
+    (function () {
+      var t = localStorage.getItem('mailien-site-theme');
+      if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    })();
+  </script>
+  <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../">
+        <img src="../assets/icon.png" alt="Mailien icon">
+        <span>Mailien</span>
+      </a>
+      <nav class="nav-links" id="primaryNav" aria-label="Primary">
+        <a href="../#install">Install</a>
+        <a href="../#features">Capabilities</a>
+        <a href="../pricing/">Pricing</a>
+        <a href="../privacy/">Privacy</a>
+        <a href="./" aria-current="page">Terms</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="btn btn-icon nav-toggle" id="navToggle" type="button" aria-controls="primaryNav" aria-expanded="false" aria-label="Toggle navigation menu">Menu</button>
+        <button class="btn btn-icon" id="themeToggle" type="button" aria-label="Toggle color theme">Light</button>
+        <a class="btn btn-sm btn-primary" href="https://github.com/rheckart/mailien" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-hero">
+      <div class="container-narrow">
+        <div class="page-head">
+          <span class="eyebrow">Terms of Service</span>
+          <h1>Clear separation between open-source software and cloud service.</h1>
+          <p>
+            These Terms govern your use of the hosted Mailien Cloud service (<code>mailien.caballus.tech</code> and
+            <code>mailien-api.caballus.tech</code>). Mailien Desktop itself remains open-source under the MIT License.
+          </p>
+          <div class="page-meta">Effective December 13, 2026 · Mailien Desktop (MIT) &amp; Mailien Pro (Tier 1)</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="container-narrow prose-stack">
+        <article class="card prose-card">
+          <h2>1. MIT Desktop Software vs. Mailien Pro Cloud Service</h2>
+          <ul>
+            <li><strong>Mailien Desktop (MIT License):</strong> The Mailien desktop application source code and binaries are licensed under the <a href="https://github.com/rheckart/mailien/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>. You may run direct Fastmail/Gmail sync, local Scam Shield heuristics, BYOK AI verification, and the local MCP server without a Mailien Cloud account or fee.</li>
+            <li><strong>Mailien Pro Cloud Service:</strong> Mailien Pro is an optional paid subscription providing access to the hosted Managed AI Scam Shield proxy and End-to-End Encrypted (E2EE) Cross-Device State Sync API.</li>
+            <li><strong>Zero Lock-In Guarantee:</strong> Signing out of Mailien Cloud or canceling Mailien Pro never disables local desktop features or restricts access to your local SQLite data.</li>
+          </ul>
+        </article>
+
+        <article class="card prose-card">
+          <h2>2. Accounts &amp; Encryption Responsibility</h2>
+          <ul>
+            <li>Accounts authenticate via passwordless 6-digit email OTP codes or single-use magic links (10-minute expiration, maximum 5 attempts). You must provide an email address you control.</li>
+            <li>Because E2EE sync blobs are encrypted client-side with your Recovery Key / passphrase before upload, we cannot recover lost Recovery Keys or decrypt your vault. You may wipe your encrypted server vault anytime via <strong>Settings → Reset Cloud Sync Vault</strong>.</li>
+          </ul>
+        </article>
+
+        <article class="card prose-card">
+          <h2>3. Subscription Plans, Billing &amp; Taxes</h2>
+          <ul>
+            <li><strong>Pricing:</strong> Mailien Pro (Tier 1) is offered at <strong>$6.00 USD / month</strong> or <strong>$58.00 USD / year</strong> (unless otherwise displayed at Stripe Checkout).</li>
+            <li><strong>Stripe &amp; Taxes:</strong> Billing, renewals, payment methods, tax IDs, and applicable VAT/GST/sales taxes are handled through Stripe and Stripe Tax. Subscriptions renew automatically at the end of each billing period until canceled via the Stripe Billing Portal.</li>
+          </ul>
+        </article>
+
+        <article class="card prose-card">
+          <h2>4. Managed AI Quota &amp; Fair Use (1,500 Checks/Month)</h2>
+          <ul>
+            <li><strong>Monthly Quota:</strong> Active Mailien Pro subscriptions include up to <strong>1,500 managed AI scam checks per calendar month</strong>.</li>
+            <li><strong>Deduplication &amp; Fallback:</strong> Identical message fingerprints checked across your devices within 24 hours are served from the deduplication cache without consuming additional quota unless <code>force_fresh</code> is requested. Once the 1,500-check monthly quota is reached, the API returns <code>429 quota_exceeded</code> and Mailien Desktop falls back automatically to local heuristics or your own BYOK AI provider until the next billing month begins.</li>
+            <li><strong>Payload &amp; Rate Limits:</strong> AI check payloads are limited to 16 KB per request; sync deltas are limited to 256 KB and compacted snapshots to 2 MB. Automated abuse or attempts to circumvent rate/quota limits may result in throttling or suspension.</li>
+          </ul>
+        </article>
+
+        <article class="card prose-card">
+          <h2>5. Payment Failures, 7-Day Grace Period &amp; 30-Day Read-Only Sync Window</h2>
+          <ul>
+            <li><strong>7-Day <code>past_due</code> Grace Period:</strong> If a recurring renewal payment fails, your subscription enters <code>past_due</code> status and retains full Mailien Pro access (Managed AI checks and read/write E2EE sync) for a <strong>7-day grace period</strong> so you can update your payment method in the Stripe Billing Portal.</li>
+            <li><strong>Cancellation &amp; Expiration:</strong> You may cancel anytime via the Billing Portal; cancellation takes effect at the end of your current paid period.</li>
+            <li><strong>30-Day Read-Only Sync Window:</strong> When a subscription becomes <code>canceled</code>, <code>unpaid</code>, or passes its 7-day grace window, Managed AI requests return <code>402</code> (falling back to local/BYOK), writes to <code>/v1/sync</code> are disabled, and your encrypted sync vault remains accessible in <strong>read-only mode for 30 days</strong> so you can pull existing state onto a device. After 30 days, server sync blobs may be archived or deleted.</li>
+          </ul>
+        </article>
+
+        <article class="card prose-card">
+          <h2>6. Acceptable Use</h2>
+          <p>You agree not to:</p>
+          <ul>
+            <li>Probe, scrape, overload, or bypass authentication, quota, or rate controls on <code>mailien-api.caballus.tech</code>.</li>
+            <li>Use the Managed AI proxy as a general-purpose bulk LLM relay outside Mailien's scam-verification workflow.</li>
+            <li>Interfere with other subscribers' service availability or upload unlawful content to cloud endpoints.</li>
+          </ul>
+        </article>
+
+        <article class="card prose-card">
+          <h2>7. Advisory Disclaimers &amp; Limitation of Liability</h2>
+          <ul>
+            <li><strong>Scam Shield Verdicts:</strong> Both local heuristic scores and AI scam assessments are informational signals to assist your judgment. No automated tool guarantees detection of all phishing, social engineering, or malicious links.</li>
+            <li><strong>Service Warranty:</strong> To the maximum extent permitted by law, Mailien Pro is provided "as is" and "as available" without implied warranties of uninterrupted uptime or fitness for a particular purpose.</li>
+            <li><strong>Liability Cap:</strong> To the extent permitted by applicable law, total liability for claims arising out of the Mailien Pro cloud service is limited to the subscription fees you paid for Mailien Pro during the 12 months preceding the claim.</li>
+          </ul>
+        </article>
+
+        <article class="card prose-card">
+          <h2>8. Changes &amp; Contact</h2>
+          <p>
+            We may update these Terms as Mailien Cloud evolves (such as when optional Tier 2 Pro+ services launch). Material
+            changes will be reflected by updating the effective date above and in repository release notes. Questions may be
+            raised via the <a href="https://github.com/rheckart/mailien" target="_blank" rel="noopener noreferrer">Mailien GitHub repository</a>
+            or see our <a href="../privacy/">Privacy Policy</a>.
+          </p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>Mailien · MIT License · Built for Omarchy &amp; Arch Linux</div>
+      <div class="footer-links">
+        <a href="../">Home</a>
+        <a href="../pricing/">Pricing</a>
+        <a href="../privacy/">Privacy</a>
+        <a href="./">Terms</a>
+        <a href="https://rheckart.github.io/mailien/x86_64/">Pacman Repo (x86_64)</a>
+        <a href="https://github.com/rheckart/mailien" target="_blank" rel="noopener noreferrer">Source</a>
+        <a href="https://github.com/rheckart/mailien/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">License</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../site.js"></script>
+</body>
+</html>

@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pricing &amp; Open-Core Comparison — Mailien</title>
+  <meta name="description" content="Compare Mailien Desktop (100% MIT Open-Source, Free), Mailien Pro ($6/mo or $58/yr with Managed AI Scam Shield and E2EE Sync), and the Tier 2 Pro+ Roadmap.">
+  <link rel="canonical" href="https://mailien.caballus.tech/pricing/">
+  <meta property="og:title" content="Pricing &amp; Open-Core Comparison — Mailien">
+  <meta property="og:description" content="100% MIT desktop client with zero crippled local features. Optional Mailien Pro ($6/mo or $58/yr) for Managed AI Scam Shield and E2EE Cross-Device Sync.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://mailien.caballus.tech/pricing/">
+  <meta property="og:image" content="https://mailien.caballus.tech/assets/screenshots/mail-inbox.png">
+  <link rel="icon" type="image/png" href="../assets/icon.png">
+  <script>
+    (function () {
+      var t = localStorage.getItem('mailien-site-theme');
+      if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    })();
+  </script>
+  <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../">
+        <img src="../assets/icon.png" alt="Mailien icon">
+        <span>Mailien</span>
+      </a>
+      <nav class="nav-links" id="primaryNav" aria-label="Primary">
+        <a href="../#install">Install</a>
+        <a href="../#features">Capabilities</a>
+        <a href="./" aria-current="page">Pricing</a>
+        <a href="../privacy/">Privacy</a>
+        <a href="../terms/">Terms</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="btn btn-icon nav-toggle" id="navToggle" type="button" aria-controls="primaryNav" aria-expanded="false" aria-label="Toggle navigation menu">Menu</button>
+        <button class="btn btn-icon" id="themeToggle" type="button" aria-label="Toggle color theme">Light</button>
+        <a class="btn btn-sm btn-primary" href="https://github.com/rheckart/mailien" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-hero">
+      <div class="container">
+        <div class="page-head">
+          <span class="eyebrow">Open-Core Boundary</span>
+          <h1>Free MIT desktop forever. Optional Pro for cloud compute &amp; E2EE sync.</h1>
+          <p>
+            Mailien Desktop stays 100% MIT open-source with zero paywalled local features.
+            Mailien Pro funds only services that require ongoing cloud infrastructure or metered AI inference —
+            and Tier 1 never asks for your email passwords or provider tokens.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section id="plans">
+      <div class="container">
+        <div class="pricing-grid">
+          <article class="card pricing-card">
+            <div class="card-header">
+              <h2>Mailien Desktop</h2>
+              <span class="badge badge-muted">MIT Open-Source</span>
+            </div>
+            <div class="price-row">
+              <span class="price-amount">$0</span>
+              <span class="price-unit">forever · no sign-in</span>
+            </div>
+            <div class="price-alt">Runs 100% locally on Arch &amp; Omarchy Linux</div>
+            <ul class="check-list">
+              <li>Direct Fastmail (JMAP / CalDAV / CardDAV) &amp; Gmail (OAuth / IMAP) sync</li>
+              <li>Local Scam Shield heuristics &amp; <code>"Scam Check"</code> auto-labeling</li>
+              <li>BYOK AI verification (Gemini, OpenAI, OpenRouter, Anthropic, Ollama)</li>
+              <li>Local MCP server (28 tools via stdio UNIX socket &amp; localhost HTTP)</li>
+              <li>OS <code>libsecret</code> keyring &amp; local SQLite persistence</li>
+            </ul>
+            <div class="card-actions">
+              <a class="btn btn-primary" href="../#install">Install via Pacman</a>
+            </div>
+          </article>
+
+          <article class="card card-featured pricing-card">
+            <div class="card-header">
+              <h2>Mailien Pro</h2>
+              <span class="badge">Tier 1 · Available in App</span>
+            </div>
+            <div class="price-row">
+              <span class="price-amount">$6</span>
+              <span class="price-unit">/ month</span>
+            </div>
+            <div class="price-alt">or $58/year (~20% discount) · Stripe Tax &amp; VAT/GST ready</div>
+            <ul class="check-list">
+              <li>Everything in Mailien Desktop (MIT)</li>
+              <li><strong>1,500 Managed AI Scam Checks/mo</strong> (Gemini 2.5 Flash paid zero-training tier + OpenRouter zero-data-retention fallback)</li>
+              <li><strong>24h multi-machine verdict dedupe</strong> via client-hashed message fingerprint</li>
+              <li><strong>E2EE Cross-Device State Sync</strong> (Argon2id + HKDF-SHA256 + XChaCha20-Poly1305)</li>
+              <li><strong>Zero email credentials stored</strong> — email bodies &amp; provider tokens never touch Mailien servers</li>
+            </ul>
+            <div class="note">
+              Subscribe directly in <strong>Mailien → Settings → Mailien Pro</strong> using passwordless 6-digit email OTP and Stripe Checkout.
+            </div>
+          </article>
+
+          <article class="card pricing-card" id="roadmap">
+            <div class="card-header">
+              <h2>Mailien Pro+</h2>
+              <span class="badge badge-warn">Tier 2 · Roadmap</span>
+            </div>
+            <div class="price-row">
+              <span class="price-amount">$10–12</span>
+              <span class="price-unit">/ month (planned)</span>
+            </div>
+            <div class="price-alt">Separate opt-in credentialed cloud services</div>
+            <ul class="check-list muted">
+              <li>Everything in Mailien Pro + <strong>3,000 AI checks/mo</strong></li>
+              <li>24/7 Background Scam Guardian (labels mobile mail while desktop is closed)</li>
+              <li>Cloud Scheduled Send &amp; Snooze while laptop is offline</li>
+              <li>One-click Gmail OAuth (verified Google app, annual CASA Tier 2 audit)</li>
+              <li>Remote Hosted MCP (OAuth 2.1 Streamable HTTP for mobile/cloud agents)</li>
+            </ul>
+            <div class="note">
+              Isolated into a separate opt-in service after Tier 1 growth so Tier 1 remains strictly zero-credential.
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="compare">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Feature Matrix</span>
+          <h2>Full Open-Core Comparison</h2>
+          <p>Every local capability ships in the MIT desktop binary. Cloud tiers add only hosted AI, E2EE sync, or planned always-on workers.</p>
+        </div>
+
+        <div class="compare-wrap">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th class="tier-col">Desktop (MIT)<br>Free</th>
+                <th class="tier-col">Mailien Pro<br>$6/mo · $58/yr</th>
+                <th class="tier-col">Pro+ Roadmap<br>$10–$12/mo</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>
+                  <span class="cap-title">Fastmail (JMAP / CalDAV / CardDAV) &amp; Gmail (OAuth / IMAP) direct sync</span>
+                  <span class="cap-sub">Direct client-to-provider sync with server-verified SQLite outbox</span>
+                </td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
+              </tr>
+              <tr>
+                <td>
+                  <span class="cap-title">Local Scam Shield heuristics</span>
+                  <span class="cap-sub">Known-contact mismatch, display-name lookalikes, SPF/DKIM/DMARC, link host checks</span>
+                </td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
+              </tr>
+              <tr>
+                <td>
+                  <span class="cap-title">Scam Shield AI verification via BYOK</span>
+                  <span class="cap-sub">Bring your own key for Gemini, OpenAI, OpenRouter, Anthropic, or local Ollama</span>
+                </td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
+              </tr>
+              <tr>
+                <td>
+                  <span class="cap-title">Auto-labeling (<code>"Scam Check"</code>) &amp; duplicate-AI guard</span>
+                  <span class="cap-sub">Skips rescanning messages already labeled on another machine</span>
+                </td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
+              </tr>
+              <tr>
+                <td>
+                  <span class="cap-title">Local MCP server (28 tools)</span>
+                  <span class="cap-sub">Stdio UNIX socket bridge + optional localhost Streamable HTTP with safety toggles</span>
+                </td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
+              </tr>
+              <tr>
+                <td>
+                  <span class="cap-title">Zero-setup Managed AI Scam Shield</span>
+                  <span class="cap-sub">Stateless, zero-training Gemini 2.5 Flash + OpenRouter fallback; no API keys needed</span>
+                </td>
+                <td class="tier-col"><span class="status-no">—</span></td>
+                <td class="tier-col"><span class="status-yes">1,500 / mo</span></td>
+                <td class="tier-col"><span class="status-yes">3,000 / mo</span></td>
+              </tr>
+              <tr>
+                <td>
+                  <span class="cap-title">Encrypted Cross-Device State Sync</span>
+                  <span class="cap-sub">Client-side E2EE sync for trusted senders, image allowlist, verdicts &amp; 14 safe prefs</span>
+                </td>
+                <td class="tier-col"><span class="status-no">—</span></td>
+                <td class="tier-col"><span class="status-yes">Included (E2EE)</span></td>
+                <td class="tier-col"><span class="status-yes">Included (E2EE)</span></td>
+              </tr>
+              <tr>
+                <td>
+                  <span class="cap-title">24/7 Background Scam Guardian</span>
+                  <span class="cap-sub">Labels inbound mobile mail while your Linux desktop is offline</span>
+                </td>
+                <td class="tier-col"><span class="status-no">—</span></td>
+                <td class="tier-col"><span class="status-no">—</span></td>
+                <td class="tier-col"><span class="status-yes">Planned (Opt-in)</span></td>
+              </tr>
+              <tr>
+                <td>
+                  <span class="cap-title">Cloud Scheduled Send &amp; Snooze</span>
+                  <span class="cap-sub">Delivers scheduled messages and unsnoozes threads when your laptop is asleep</span>
+                </td>
+                <td class="tier-col"><span class="status-no">—</span></td>
+                <td class="tier-col"><span class="status-no">—</span></td>
+                <td class="tier-col"><span class="status-yes">Planned</span></td>
+              </tr>
+              <tr>
+                <td>
+                  <span class="cap-title">One-click Gmail OAuth</span>
+                  <span class="cap-sub">Verified Google OAuth client (annual CASA Tier 2 security assessment)</span>
+                </td>
+                <td class="tier-col"><span class="status-no">—</span></td>
+                <td class="tier-col"><span class="status-no">—</span></td>
+                <td class="tier-col"><span class="status-yes">Planned</span></td>
+              </tr>
+              <tr>
+                <td>
+                  <span class="cap-title">Remote Hosted MCP</span>
+                  <span class="cap-sub">OAuth 2.1 Streamable HTTP endpoint for mobile &amp; cloud AI agents</span>
+                </td>
+                <td class="tier-col"><span class="status-no">—</span></td>
+                <td class="tier-col"><span class="status-no">—</span></td>
+                <td class="tier-col"><span class="status-yes">Planned</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Frequently Asked Questions</span>
+          <h2>Trust boundary, encryption, and billing details.</h2>
+        </div>
+
+        <div class="faq-grid">
+          <article class="card prose-card">
+            <h3>Are my email credentials ever sent to Mailien servers?</h3>
+            <p>
+              <strong>No.</strong> Tier 1 Mailien Cloud never asks for, receives, or stores Fastmail API tokens,
+              Gmail OAuth refresh tokens, IMAP passwords, or user BYOK API keys. Your desktop app continues syncing
+              directly with Fastmail and Gmail.
+            </p>
+          </article>
+
+          <article class="card prose-card">
+            <h3>How does the E2EE Sync Recovery Key work?</h3>
+            <p>
+              On setup, your machine generates a high-entropy Recovery Key (or derives from a passphrase you enter) and
+              runs <strong>Argon2id</strong> (<code>64 MiB</code>) + <strong>HKDF-SHA256</strong> to derive your 256-bit Master Sync Key,
+              stored only in your OS Secret Service (<code>libsecret</code>). Payloads are gzipped and encrypted with
+              <strong>XChaCha20-Poly1305</strong> before upload. If you lose your Recovery Key across every device,
+              click <strong>Settings → Reset Cloud Sync Vault</strong> to wipe server ciphertext and re-upload from local SQLite.
+            </p>
+          </article>
+
+          <article class="card prose-card">
+            <h3>What does the MIT guarantee cover?</h3>
+            <p>
+              Mailien Desktop is licensed under the <a href="https://github.com/rheckart/mailien/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>.
+              Signing out or canceling Mailien Pro never disables local Fastmail/Gmail sync, local Scam Shield heuristics,
+              BYOK AI verification, or the 28-tool local MCP server.
+            </p>
+          </article>
+
+          <article class="card prose-card">
+            <h3>Does BYOK (Bring Your Own Key) stay free?</h3>
+            <p>
+              <strong>Yes, always.</strong> Using your own Gemini, OpenAI, OpenRouter, Anthropic, or local Ollama endpoint
+              is a core MIT desktop capability and requires no Mailien Cloud account or subscription.
+            </p>
+          </article>
+
+          <article class="card prose-card">
+            <h3>What happens if I cancel or a renewal payment fails?</h3>
+            <p>
+              If a payment fails (<code>past_due</code>), Pro features remain active for a <strong>7-day grace period</strong> while you update
+              your card in the Stripe Billing Portal. After cancellation or past-grace expiration, Managed AI returns <code>402</code> and
+              Mailien falls back cleanly to local heuristics or BYOK, while your E2EE sync vault remains <strong>read-only for 30 days</strong>
+              so you can pull your synced state before archival.
+            </p>
+          </article>
+
+          <article class="card prose-card">
+            <h3>What is synced — and what happens at 1,500 AI checks/mo?</h3>
+            <p>
+              E2EE Sync covers only trusted senders, remote-image allowlists, user scam verdicts, and 14 non-secret preferences
+              (API keys and OAuth/IMAP tokens are strictly excluded and rejected on merge). Only messages scoring &ge; 25 locally
+              are sent to Managed AI, with 24-hour fingerprint deduplication across machines. At 1,500 checks/mo, Mailien falls back
+              to local heuristics or BYOK until the next month resets.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>Mailien · MIT License · Built for Omarchy &amp; Arch Linux</div>
+      <div class="footer-links">
+        <a href="../">Home</a>
+        <a href="./">Pricing</a>
+        <a href="../privacy/">Privacy</a>
+        <a href="../terms/">Terms</a>
+        <a href="https://rheckart.github.io/mailien/x86_64/">Pacman Repo (x86_64)</a>
+        <a href="https://github.com/rheckart/mailien" target="_blank" rel="noopener noreferrer">Source</a>
+        <a href="https://github.com/rheckart/mailien/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">License</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../site.js"></script>
+</body>
+</html>

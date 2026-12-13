@@ -1,0 +1,43 @@
+name: Cloud API
+
+on:
+  pull_request:
+    paths:
+      - 'cloud/**'
+      - '.github/workflows/cloud-api.yml'
+  push:
+    branches: [main, master]
+    paths:
+      - 'cloud/**'
+      - '.github/workflows/cloud-api.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Go test & race detector
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloud
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache-dependency-path: cloud/go.sum
+
+      - name: Run Go tests with race detector
+        run: go test -race -v ./...
+
+  docker:
+    name: Build Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build mailien-cloud-api Docker image
+        run: docker build -t mailien-cloud-api:ci cloud/
