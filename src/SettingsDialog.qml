@@ -65,7 +65,7 @@ Popup {
                 Row {
                     spacing: 4
                     Repeater {
-                        model: [qsTr("Accounts"), qsTr("Signatures"), qsTr("Appearance"), qsTr("Desktop"), qsTr("MCP")]
+                        model: [qsTr("Accounts"), qsTr("Signatures"), qsTr("Appearance"), qsTr("Desktop"), qsTr("MCP"), qsTr("Scam Shield")]
                         delegate: AccentButton {
                             required property int index
                             required property string modelData
@@ -975,6 +975,266 @@ Popup {
                                     font.pixelSize: Math.max(11, theme.textSize - 2)
                                     color: theme.textMuted
                                     wrapMode: Text.WrapAnywhere
+                                }
+                            }
+                        }
+
+                        Item { Layout.fillHeight: true }
+                    }
+                }
+            }
+
+            // Tab 5: Scam Shield
+            Item {
+                ScrollView {
+                    anchors.fill: parent
+                    anchors.margins: 20
+                    contentWidth: availableWidth
+
+                    ColumnLayout {
+                        width: parent.width
+                        spacing: 16
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label { text: qsTr("Enable Mailien Scam Shield"); font.bold: true }
+                                Label {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    text: qsTr("Automatically inspects incoming mail for contact impersonation, lookalike addresses, failed SPF/DKIM/DMARC auth, gift-card/wire fraud, and deceptive links.")
+                                    color: theme.textMuted
+                                    font.pixelSize: Math.max(11, theme.textSize - 1)
+                                }
+                            }
+                            Switch {
+                                checked: Boolean(backend.scamShieldEnabled)
+                                onToggled: backend.setScamShieldEnabled(checked)
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            enabled: backend.scamShieldEnabled
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label { text: qsTr("Auto-apply label on server (Mobile visibility)"); font.bold: true }
+                                Label {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    text: qsTr("Automatically tags high-risk emails on Fastmail/Gmail so scam warnings also appear on your phone.")
+                                    color: theme.textMuted
+                                    font.pixelSize: Math.max(11, theme.textSize - 1)
+                                }
+                            }
+                            Switch {
+                                checked: Boolean(backend.scamShieldAutoLabel)
+                                onToggled: backend.setScamShieldAutoLabel(checked)
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            enabled: backend.scamShieldEnabled && backend.scamShieldAutoLabel
+                            spacing: 8
+                            Label { text: qsTr("Server label name:") }
+                            FlatTextField {
+                                Layout.preferredWidth: 220
+                                text: backend.scamShieldLabelName
+                                placeholderText: qsTr("Scam Check")
+                                onEditingFinished: backend.setScamShieldLabelName(text)
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            enabled: backend.scamShieldEnabled
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label { text: qsTr("Desktop notifications for likely scams"); font.bold: true }
+                                Label {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    text: qsTr("Send an OS alert when a high-confidence impersonation or scam email arrives.")
+                                    color: theme.textMuted
+                                    font.pixelSize: Math.max(11, theme.textSize - 1)
+                                }
+                            }
+                            Switch {
+                                checked: Boolean(backend.scamShieldNotifications)
+                                onToggled: backend.setScamShieldNotifications(checked)
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: scamAiCol.implicitHeight + 24
+                            color: theme.surfaceRaised
+                            border.color: theme.borderColor
+                            radius: theme.radius
+                            enabled: backend.scamShieldEnabled
+
+                            ColumnLayout {
+                                id: scamAiCol
+                                anchors.fill: parent
+                                anchors.margins: 12
+                                spacing: 10
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+                                        Label { text: qsTr("AI Verification (Optional escalation)"); font.bold: true }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.Wrap
+                                            text: qsTr("Escalate suspicious emails (or manual Scam Check clicks) to Google Gemini, OpenAI, OpenRouter, Anthropic, or a local Ollama / OpenAI-compatible endpoint.")
+                                            color: theme.textMuted
+                                            font.pixelSize: Math.max(11, theme.textSize - 1)
+                                        }
+                                    }
+                                    Switch {
+                                        checked: Boolean(backend.scamShieldAiEnabled)
+                                        onToggled: backend.setScamShieldAiEnabled(checked)
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Label { text: qsTr("Provider:") }
+                                    Repeater {
+                                        model: [
+                                            { id: "gemini", label: "Gemini" },
+                                            { id: "openai", label: "OpenAI" },
+                                            { id: "openrouter", label: "OpenRouter" },
+                                            { id: "anthropic", label: "Anthropic" },
+                                            { id: "custom", label: "Custom / Ollama" }
+                                        ]
+                                        delegate: AccentButton {
+                                            required property var modelData
+                                            text: modelData.label
+                                            highlighted: backend.scamShieldAiProvider === modelData.id
+                                            flat: backend.scamShieldAiProvider !== modelData.id
+                                            onClicked: backend.setScamShieldAiProvider(modelData.id)
+                                        }
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Label { text: qsTr("Model:") }
+                                    FlatTextField {
+                                        Layout.fillWidth: true
+                                        text: backend.scamShieldAiModel
+                                        placeholderText: backend.scamDefaultModelForProvider(backend.scamShieldAiProvider)
+                                        onEditingFinished: backend.setScamShieldAiModel(text)
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    visible: backend.scamShieldAiProvider === "custom"
+                                    spacing: 8
+                                    Label { text: qsTr("Base URL:") }
+                                    FlatTextField {
+                                        Layout.fillWidth: true
+                                        text: backend.scamShieldAiBaseUrl
+                                        placeholderText: backend.scamDefaultBaseUrlForProvider(backend.scamShieldAiProvider)
+                                        onEditingFinished: backend.setScamShieldAiBaseUrl(text)
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Label { text: qsTr("API Key:") }
+                                    FlatTextField {
+                                        id: scamApiKeyField
+                                        Layout.fillWidth: true
+                                        echoMode: TextInput.Password
+                                        placeholderText: backend.scamShieldHasApiKey
+                                                         ? qsTr("Saved securely in OS keyring (enter new key to replace)")
+                                                         : qsTr("Paste API key (optional for local Ollama)")
+                                    }
+                                    AccentButton {
+                                        text: qsTr("Save Key")
+                                        onClicked: {
+                                            backend.saveScamShieldApiKey(scamApiKeyField.text)
+                                            scamApiKeyField.text = ""
+                                        }
+                                    }
+                                    AccentButton {
+                                        text: backend.scamAiTestBusy ? qsTr("Testing...") : qsTr("Test AI")
+                                        enabled: !backend.scamAiTestBusy
+                                        onClicked: backend.testScamShieldAi()
+                                    }
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: backend.scamAiTestResult.length > 0
+                                    text: backend.scamAiTestResult
+                                    wrapMode: Text.Wrap
+                                    font.pixelSize: Math.max(11, theme.textSize - 1)
+                                    color: backend.scamAiTestOk ? theme.accent : theme.danger
+                                }
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            visible: backend.scamShieldTrustedSenders.length > 0
+                            spacing: 6
+
+                            Label {
+                                text: qsTr("Trusted senders (Scam Shield allowlist)")
+                                font.pixelSize: Math.max(11, theme.textSize - 1)
+                                color: theme.textMuted
+                            }
+
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Repeater {
+                                    model: backend.scamShieldTrustedSenders
+                                    delegate: Rectangle {
+                                        required property string modelData
+                                        implicitWidth: scamTrustedRow.implicitWidth + 12
+                                        implicitHeight: 26
+                                        radius: Math.min(4, theme.radius)
+                                        color: theme.surfaceRaised
+                                        border.color: theme.borderStrong
+
+                                        RowLayout {
+                                            id: scamTrustedRow
+                                            anchors.centerIn: parent
+                                            spacing: 6
+
+                                            Label {
+                                                text: modelData
+                                                font.pixelSize: Math.max(11, theme.textSize - 1)
+                                                color: theme.foreground
+                                            }
+                                            AccentButton {
+                                                text: "×"
+                                                flat: true
+                                                implicitWidth: 20
+                                                implicitHeight: 20
+                                                onClicked: backend.removeTrustedScamSender(modelData)
+                                                ToolTip.visible: hovered
+                                                ToolTip.text: qsTr("Remove trusted sender")
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

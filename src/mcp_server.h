@@ -2,6 +2,7 @@
 
 #include "db_store.h"
 #include "phase2_manager.h"
+#include "scam_shield.h"
 #include "sync_engine.h"
 
 #include <QByteArray>
@@ -21,7 +22,7 @@ class McpServer : public QObject {
     Q_OBJECT
 public:
     McpServer(DbStore *db, SyncEngine *syncEngine, Phase2Manager *phase2,
-              bool demoMode = false, QObject *parent = nullptr);
+              bool demoMode = false, QObject *parent = nullptr, ScamShield *scamShield = nullptr);
     ~McpServer() override = default;
 
     void setPolicy(const McpPolicy &policy) { m_policy = policy; }
@@ -88,9 +89,14 @@ private:
     void toolSaveContact(const QJsonObject &args, std::function<void(const QJsonObject &, bool)> cb);
     void toolDeleteContact(const QJsonObject &args, std::function<void(const QJsonObject &, bool)> cb);
 
+    // Scam Shield tool handlers
+    void toolCheckEmailScam(const QJsonObject &args, std::function<void(const QJsonObject &, bool)> cb);
+    void toolListScamAlerts(const QJsonObject &args, std::function<void(const QJsonObject &, bool)> cb);
+
     DbStore *m_db = nullptr;
     SyncEngine *m_syncEngine = nullptr;
     Phase2Manager *m_phase2 = nullptr;
+    ScamShield *m_scamShield = nullptr;
     bool m_demoMode = false;
     McpPolicy m_policy;
 };

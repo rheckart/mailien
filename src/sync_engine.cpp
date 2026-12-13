@@ -308,10 +308,15 @@ void SyncEngine::syncAccount(const QString &accountId) {
         if (!sum.ok && sum.authError)
             emit accountAuthRequired(accountId, sum.errorText);
         if (sum.ok && hadCursor && m_notificationsEnabled && sum.newInboxCount > 0) {
-            const QString title = sum.newInboxCount == 1
-                                      ? (sum.latestSender.isEmpty() ? tr("New email") : sum.latestSender)
-                                      : tr("%Ln new emails", "", sum.newInboxCount);
-            DesktopIntegration::notifyNewMail(title, sum.latestSubject);
+            if (!sum.otpCode.isEmpty()) {
+                const QString title = sum.otpSender.isEmpty() ? tr("One-time code") : sum.otpSender;
+                DesktopIntegration::notifyOneTimeCode(title, sum.otpSubject, sum.otpCode, sum.otpThreadId);
+            } else {
+                const QString title = sum.newInboxCount == 1
+                                          ? (sum.latestSender.isEmpty() ? tr("New email") : sum.latestSender)
+                                          : tr("%Ln new emails", "", sum.newInboxCount);
+                DesktopIntegration::notifyNewMail(title, sum.latestSubject, sum.latestThreadId);
+            }
         }
     };
 

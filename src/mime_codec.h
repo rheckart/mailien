@@ -27,6 +27,9 @@ struct ParsedMimeMessage {
     QString rfcMessageId;
     QString inReplyTo;
     QString referencesHdr;
+    QString replyToEmail;
+    QString returnPath;
+    QString authResults;
     QString fromName;
     QString fromEmail;
     QList<EmailAddress> to;

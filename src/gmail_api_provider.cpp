@@ -1,6 +1,7 @@
 #include "gmail_api_provider.h"
 #include "html_sanitizer.h"
 #include "mime_codec.h"
+#include "otp_detector.h"
 
 #include <QDateTime>
 #include <QJsonDocument>
@@ -383,6 +384,13 @@ MessageRecord GmailApiProvider::messageJsonToRecord(const QJsonObject &msgObj) c
     m.rfcMessageId = findHeader(headers, "Message-ID").trimmed();
     m.inReplyTo = findHeader(headers, "In-Reply-To").trimmed();
     m.referencesHdr = findHeader(headers, "References").trimmed();
+    const auto replyToList = MimeCodec::parseAddressList(findHeader(headers, "Reply-To"));
+    if (!replyToList.isEmpty())
+        m.replyToEmail = replyToList.first().email.trimmed();
+    const auto returnPathList = MimeCodec::parseAddressList(findHeader(headers, "Return-Path"));
+    if (!returnPathList.isEmpty())
+        m.returnPath = returnPathList.first().email.trimmed();
+    m.authResults = findHeader(headers, "Authentication-Results").trimmed();
     m.subject = MimeCodec::decodeRfc2047(findHeader(headers, "Subject"));
 
     const auto fromList = MimeCodec::parseAddressList(findHeader(headers, "From"));
@@ -725,12 +733,35 @@ void GmailApiProvider::syncChanges(std::function<void(const SyncSummary &summary
                                int newInbox = 0;
                                QString latestSender;
                                QString latestSubj;
+                               QString latestThreadId;
+                               qint64 latestInboxDateMs = -1;
+                               QString otpCode;
+                               QString otpSender;
+                               QString otpSubj;
+                               QString otpThreadId;
+                               qint64 latestOtpDateMs = -1;
                                for (const auto &m : msgs) {
                                    if (addedMsgIds.contains(m.remoteId) && !m.isRead
                                        && m.remoteMailboxIds.contains("INBOX")) {
                                        ++newInbox;
-                                       latestSender = m.fromName.isEmpty() ? m.fromEmail : m.fromName;
-                                       latestSubj = m.subject;
+                                       const QString sender = m.fromName.isEmpty() ? m.fromEmail : m.fromName;
+                                       const QString tid = !m.threadId.isEmpty()
+                                                               ? m.threadId
+                                                               : QString("%1::t::%2").arg(m_account.id, m.remoteThreadId.isEmpty() ? m.remoteId : m.remoteThreadId);
+                                       if (m.dateMs >= latestInboxDateMs) {
+                                           latestInboxDateMs = m.dateMs;
+                                           latestSender = sender;
+                                           latestSubj = m.subject;
+                                           latestThreadId = tid;
+                                       }
+                                       const QString foundOtp = OtpDetector::extractCode(m);
+                                       if (!foundOtp.isEmpty() && m.dateMs >= latestOtpDateMs) {
+                                           latestOtpDateMs = m.dateMs;
+                                           otpCode = foundOtp;
+                                           otpSender = sender;
+                                           otpSubj = m.subject;
+                                           otpThreadId = tid;
+                                       }
                                    }
                                }
                                if (!msgs.isEmpty() && m_db)
@@ -739,13 +770,16 @@ void GmailApiProvider::syncChanges(std::function<void(const SyncSummary &summary
                                    (*sharedCb)({false, batchAuthErr, 0, {}, {}, batchErr});
                                    return;
                                }
-                               refreshInboxLabelCount([this, newHistoryId, newInbox, latestSender, latestSubj, sharedCb]() mutable {
+                               refreshInboxLabelCount([this, newHistoryId, newInbox, latestSender, latestSubj,
+                                                       latestThreadId, otpCode, otpSender, otpSubj, otpThreadId,
+                                                       sharedCb]() mutable {
                                    if (m_db) {
                                        if (!newHistoryId.isEmpty())
                                            m_db->setSyncCursor(m_account.id, "gmail_history_id", newHistoryId);
                                        m_db->updateAccountStatus(m_account.id, "ok", {}, QDateTime::currentMSecsSinceEpoch());
                                    }
-                                   (*sharedCb)({true, false, newInbox, latestSender, latestSubj, {}});
+                                   (*sharedCb)({true, false, newInbox, latestSender, latestSubj, {},
+                                                latestThreadId, otpCode, otpSender, otpSubj, otpThreadId});
                                });
                            });
                        });

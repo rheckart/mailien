@@ -19,6 +19,11 @@ struct SyncSummary {
     QString latestSender;
     QString latestSubject;
     QString errorText;
+    QString latestThreadId;
+    QString otpCode;
+    QString otpSender;
+    QString otpSubject;
+    QString otpThreadId;
 };
 
 class MailProvider : public QObject {

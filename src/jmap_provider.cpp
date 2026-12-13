@@ -1,6 +1,7 @@
 #include "jmap_provider.h"
 #include "html_sanitizer.h"
 #include "mime_codec.h"
+#include "otp_detector.h"
 
 #include <QDateTime>
 #include <QFile>
@@ -471,6 +472,15 @@ MessageRecord JmapProvider::emailJsonToRecord(const QJsonObject &obj) const {
         m.fromName = fromArr.first().name;
         m.fromEmail = fromArr.first().email;
     }
+    const auto replyToArr = parseJmapAddresses(obj.value("replyTo").toArray());
+    if (!replyToArr.isEmpty())
+        m.replyToEmail = replyToArr.first().email.trimmed();
+    const QString rawRetPath = obj.value("header:Return-Path:asText").toString().trimmed();
+    if (!rawRetPath.isEmpty()) {
+        const auto rpList = MimeCodec::parseAddressList(rawRetPath);
+        m.returnPath = !rpList.isEmpty() ? rpList.first().email.trimmed() : rawRetPath;
+    }
+    m.authResults = obj.value("header:Authentication-Results:asText").toString().trimmed();
     m.to = parseJmapAddresses(obj.value("to").toArray());
     m.cc = parseJmapAddresses(obj.value("cc").toArray());
     m.bcc = parseJmapAddresses(obj.value("bcc").toArray());
@@ -894,8 +904,9 @@ void JmapProvider::fetchThreadsAndMessages(const QStringList &emailIds, const QS
     auto fetchChunk = std::make_shared<std::function<void(int)>>();
     const QJsonArray props{
         "id", "blobId", "threadId", "mailboxIds", "keywords", "size", "receivedAt",
-        "from", "to", "cc", "bcc", "subject", "preview", "messageId", "inReplyTo",
-        "references", "hasAttachment", "attachments", "textBody", "htmlBody", "bodyValues"};
+        "from", "replyTo", "to", "cc", "bcc", "subject", "preview", "messageId", "inReplyTo",
+        "references", "header:Return-Path:asText", "header:Authentication-Results:asText",
+        "hasAttachment", "attachments", "textBody", "htmlBody", "bodyValues"};
 
     *fetchChunk = [this, emailIds, props, allMsgs, finalEmailState, newMailboxState, updateCursors, fetchChunk, cb](int offset) mutable {
         if (offset >= emailIds.size()) {
@@ -1052,9 +1063,10 @@ void JmapProvider::syncChanges(std::function<void(const SyncSummary &summary)> c
                     {"accountId", m_session.mailAccountId},
                     {"ids", idsArr},
                     {"properties", QJsonArray{"id", "blobId", "threadId", "mailboxIds", "keywords", "size",
-                                              "receivedAt", "from", "to", "cc", "bcc", "subject", "preview",
-                                              "messageId", "inReplyTo", "references", "hasAttachment",
-                                              "attachments", "textBody", "htmlBody", "bodyValues"}},
+                                              "receivedAt", "from", "replyTo", "to", "cc", "bcc", "subject", "preview",
+                                              "messageId", "inReplyTo", "references",
+                                              "header:Return-Path:asText", "header:Authentication-Results:asText",
+                                              "hasAttachment", "attachments", "textBody", "htmlBody", "bodyValues"}},
                     {"bodyProperties", QJsonArray{"partId", "blobId", "size", "name", "type", "charset", "disposition", "cid"}},
                     {"fetchTextBodyValues", true},
                     {"fetchHTMLBodyValues", true},
@@ -1080,13 +1092,36 @@ void JmapProvider::syncChanges(std::function<void(const SyncSummary &summary)> c
                 int newInbox = 0;
                 QString latestSender;
                 QString latestSubj;
+                QString latestThreadId;
+                qint64 latestInboxDateMs = -1;
+                QString otpCode;
+                QString otpSender;
+                QString otpSubj;
+                QString otpThreadId;
+                qint64 latestOtpDateMs = -1;
                 const QString inboxRemote = m_db ? m_db->mailboxByRole(m_account.id, "inbox").remoteId : QString();
                 QSet<QString> createdSet(createdIds.begin(), createdIds.end());
                 for (const auto &m : msgs) {
                     if (createdSet.contains(m.remoteId) && !m.isRead && m.remoteMailboxIds.contains(inboxRemote)) {
                         ++newInbox;
-                        latestSender = m.fromName.isEmpty() ? m.fromEmail : m.fromName;
-                        latestSubj = m.subject;
+                        const QString sender = m.fromName.isEmpty() ? m.fromEmail : m.fromName;
+                        const QString tid = !m.threadId.isEmpty()
+                                                ? m.threadId
+                                                : QString("%1::t::%2").arg(m_account.id, m.remoteThreadId.isEmpty() ? m.remoteId : m.remoteThreadId);
+                        if (m.dateMs >= latestInboxDateMs) {
+                            latestInboxDateMs = m.dateMs;
+                            latestSender = sender;
+                            latestSubj = m.subject;
+                            latestThreadId = tid;
+                        }
+                        const QString foundOtp = OtpDetector::extractCode(m);
+                        if (!foundOtp.isEmpty() && m.dateMs >= latestOtpDateMs) {
+                            latestOtpDateMs = m.dateMs;
+                            otpCode = foundOtp;
+                            otpSender = sender;
+                            otpSubj = m.subject;
+                            otpThreadId = tid;
+                        }
                     }
                 }
                 if (m_db) {
@@ -1097,7 +1132,7 @@ void JmapProvider::syncChanges(std::function<void(const SyncSummary &summary)> c
                         m_db->setSyncCursor(m_account.id, "jmap_email_state", newEmailState);
                     m_db->updateAccountStatus(m_account.id, "ok", {}, QDateTime::currentMSecsSinceEpoch());
                 }
-                cb({true, false, newInbox, latestSender, latestSubj, {}});
+                cb({true, false, newInbox, latestSender, latestSubj, {}, latestThreadId, otpCode, otpSender, otpSubj, otpThreadId});
             });
         });
     });

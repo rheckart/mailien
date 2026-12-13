@@ -286,6 +286,7 @@ QVariant ThreadListModel::data(const QModelIndex &index, int role) const {
         }
         return list;
     }
+    case ScamRiskRole: return m_scamRisk.value(t.id);
     default: return {};
     }
 }
@@ -306,6 +307,7 @@ QHash<int, QByteArray> ThreadListModel::roleNames() const {
         {HasAttachmentsRole, "hasAttachments"},
         {HasDraftRole, "hasDraft"},
         {LabelsRole, "labels"},
+        {ScamRiskRole, "scamRisk"},
     };
 }
 
@@ -332,6 +334,14 @@ void ThreadListModel::setThreads(const QList<ThreadRecord> &threads) {
     beginResetModel();
     m_threads = threads;
     endResetModel();
+}
+
+void ThreadListModel::setScamRiskMap(const QHash<QString, QString> &riskMap) {
+    if (m_scamRisk == riskMap)
+        return;
+    m_scamRisk = riskMap;
+    if (!m_threads.isEmpty())
+        emit dataChanged(index(0), index(m_threads.size() - 1), {ScamRiskRole});
 }
 
 int ThreadListModel::indexOfThread(const QString &threadId) const {

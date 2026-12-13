@@ -9,6 +9,7 @@
 #include "mcp_transport.h"
 #include "phase2_manager.h"
 #include "rich_text_editor.h"
+#include "scam_shield.h"
 #include "secret_store.h"
 #include "sync_engine.h"
 #include "theme.h"
@@ -53,6 +54,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool selectedThreadHasDraft READ selectedThreadHasDraft NOTIFY selectedThreadChanged)
     Q_PROPERTY(bool selectedThreadIsDraftOnly READ selectedThreadIsDraftOnly NOTIFY selectedThreadChanged)
     Q_PROPERTY(QString selectedThreadDraftMessageId READ selectedThreadDraftMessageId NOTIFY selectedThreadChanged)
+    Q_PROPERTY(QString selectedThreadOtpCode READ selectedThreadOtpCode NOTIFY selectedThreadChanged)
     Q_PROPERTY(QVariantList selectedThreadLabels READ selectedThreadLabels NOTIFY selectedThreadChanged)
     Q_PROPERTY(bool hasAccounts READ hasAccounts NOTIFY accountsChanged)
 
@@ -120,6 +122,27 @@ class Backend : public QObject {
     Q_PROPERTY(QString mcpStdioConfigJson READ mcpStdioConfigJson NOTIFY mcpChanged)
     Q_PROPERTY(QString mcpHttpConfigJson READ mcpHttpConfigJson NOTIFY mcpChanged)
 
+    // Scam Shield
+    Q_PROPERTY(QString selectedThreadScamRisk READ selectedThreadScamRisk NOTIFY scamShieldChanged)
+    Q_PROPERTY(int selectedThreadScamScore READ selectedThreadScamScore NOTIFY scamShieldChanged)
+    Q_PROPERTY(QStringList selectedThreadScamReasons READ selectedThreadScamReasons NOTIFY scamShieldChanged)
+    Q_PROPERTY(QString selectedThreadScamSummary READ selectedThreadScamSummary NOTIFY scamShieldChanged)
+    Q_PROPERTY(bool selectedThreadScamAiChecked READ selectedThreadScamAiChecked NOTIFY scamShieldChanged)
+    Q_PROPERTY(bool scamCheckBusy READ scamCheckBusy NOTIFY scamShieldChanged)
+    Q_PROPERTY(bool scamShieldEnabled READ scamShieldEnabled NOTIFY scamShieldChanged)
+    Q_PROPERTY(bool scamShieldAutoLabel READ scamShieldAutoLabel NOTIFY scamShieldChanged)
+    Q_PROPERTY(QString scamShieldLabelName READ scamShieldLabelName NOTIFY scamShieldChanged)
+    Q_PROPERTY(bool scamShieldNotifications READ scamShieldNotifications NOTIFY scamShieldChanged)
+    Q_PROPERTY(bool scamShieldAiEnabled READ scamShieldAiEnabled NOTIFY scamShieldChanged)
+    Q_PROPERTY(QString scamShieldAiProvider READ scamShieldAiProvider NOTIFY scamShieldChanged)
+    Q_PROPERTY(QString scamShieldAiModel READ scamShieldAiModel NOTIFY scamShieldChanged)
+    Q_PROPERTY(QString scamShieldAiBaseUrl READ scamShieldAiBaseUrl NOTIFY scamShieldChanged)
+    Q_PROPERTY(bool scamShieldHasApiKey READ scamShieldHasApiKey NOTIFY scamShieldChanged)
+    Q_PROPERTY(QStringList scamShieldTrustedSenders READ scamShieldTrustedSenders NOTIFY scamShieldChanged)
+    Q_PROPERTY(bool scamAiTestBusy READ scamAiTestBusy NOTIFY scamShieldChanged)
+    Q_PROPERTY(bool scamAiTestOk READ scamAiTestOk NOTIFY scamShieldChanged)
+    Q_PROPERTY(QString scamAiTestResult READ scamAiTestResult NOTIFY scamShieldChanged)
+
     // Calendar & Contacts
     Q_PROPERTY(QString calendarViewMode READ calendarViewMode WRITE setCalendarViewMode NOTIFY calendarViewChanged)
     Q_PROPERTY(QString calendarAnchorDate READ calendarAnchorDate WRITE setCalendarAnchorDate NOTIFY calendarViewChanged)
@@ -173,6 +196,7 @@ public:
     bool selectedThreadHasDraft() const { return m_selectedThreadHasDraft; }
     bool selectedThreadIsDraftOnly() const { return m_selectedThreadIsDraftOnly; }
     QString selectedThreadDraftMessageId() const { return m_selectedThreadDraftMessageId; }
+    QString selectedThreadOtpCode() const { return m_selectedThreadOtpCode; }
     QVariantList selectedThreadLabels() const;
     bool hasAccounts() const;
 
@@ -243,6 +267,26 @@ public:
     QString mcpStdioConfigJson() const;
     QString mcpHttpConfigJson() const;
 
+    QString selectedThreadScamRisk() const { return m_selectedThreadScam.effectiveRiskLevel(); }
+    int selectedThreadScamScore() const { return m_selectedThreadScam.score; }
+    QStringList selectedThreadScamReasons() const { return m_selectedThreadScam.reasons; }
+    QString selectedThreadScamSummary() const { return m_selectedThreadScam.aiSummary; }
+    bool selectedThreadScamAiChecked() const { return !m_selectedThreadScam.aiVerdict.isEmpty(); }
+    bool scamCheckBusy() const { return m_scamCheckBusy; }
+    bool scamShieldEnabled() const { return m_scamShield ? m_scamShield->config().enabled : true; }
+    bool scamShieldAutoLabel() const { return m_scamShield ? m_scamShield->config().autoLabelEnabled : true; }
+    QString scamShieldLabelName() const { return m_scamShield ? m_scamShield->config().autoLabelName : QStringLiteral("Scam Check"); }
+    bool scamShieldNotifications() const { return m_scamShield ? m_scamShield->config().desktopNotifications : true; }
+    bool scamShieldAiEnabled() const { return m_scamShield ? m_scamShield->config().aiEnabled : false; }
+    QString scamShieldAiProvider() const { return m_scamShield ? m_scamShield->config().aiProvider : QStringLiteral("gemini"); }
+    QString scamShieldAiModel() const { return m_scamShield ? m_scamShield->config().aiModel : QString(); }
+    QString scamShieldAiBaseUrl() const { return m_scamShield ? m_scamShield->config().aiBaseUrl : QString(); }
+    bool scamShieldHasApiKey() const { return m_scamShield ? m_scamShield->hasApiKey() : false; }
+    QStringList scamShieldTrustedSenders() const { return m_scamShield ? m_scamShield->trustedSenders() : QStringList{}; }
+    bool scamAiTestBusy() const { return m_scamAiTestBusy; }
+    bool scamAiTestOk() const { return m_scamAiTestOk; }
+    QString scamAiTestResult() const { return m_scamAiTestResult; }
+
     QString calendarViewMode() const { return m_phase2->calendarViewMode(); }
     QString calendarAnchorDate() const { return m_phase2->calendarAnchorDate(); }
     QString calendarHeaderTitle() const { return m_phase2->calendarHeaderTitle(); }
@@ -274,6 +318,8 @@ public:
     Q_INVOKABLE void toggleReadSelected();
     Q_INVOKABLE void toggleStarSelected();
     Q_INVOKABLE void toggleLabelOnSelected(const QString &remoteLabelId);
+    Q_INVOKABLE void copySelectedOtpCode();
+    Q_INVOKABLE void copyAndDeleteSelectedOtp();
 
     Q_INVOKABLE void allowRemoteImagesForThread();
     Q_INVOKABLE void allowRemoteImagesForSender();
@@ -328,6 +374,22 @@ public:
     Q_INVOKABLE void setMcpHttpPort(int port);
     Q_INVOKABLE void regenerateMcpHttpToken();
     Q_INVOKABLE void copyToClipboard(const QString &text, const QString &toastMessage = {});
+    Q_INVOKABLE void checkSelectedThreadScam(bool forceAi = true);
+    Q_INVOKABLE void trustSelectedThreadSender();
+    Q_INVOKABLE void markSelectedThreadAsScam();
+    Q_INVOKABLE void setScamShieldEnabled(bool enabled);
+    Q_INVOKABLE void setScamShieldAutoLabel(bool enabled);
+    Q_INVOKABLE void setScamShieldLabelName(const QString &name);
+    Q_INVOKABLE void setScamShieldNotifications(bool enabled);
+    Q_INVOKABLE void setScamShieldAiEnabled(bool enabled);
+    Q_INVOKABLE void setScamShieldAiProvider(const QString &provider);
+    Q_INVOKABLE void setScamShieldAiModel(const QString &model);
+    Q_INVOKABLE void setScamShieldAiBaseUrl(const QString &baseUrl);
+    Q_INVOKABLE void saveScamShieldApiKey(const QString &apiKey);
+    Q_INVOKABLE void testScamShieldAi();
+    Q_INVOKABLE void removeTrustedScamSender(const QString &email);
+    Q_INVOKABLE QString scamDefaultModelForProvider(const QString &provider) const;
+    Q_INVOKABLE QString scamDefaultBaseUrlForProvider(const QString &provider) const;
     Q_INVOKABLE void syncNow();
     Q_INVOKABLE void retryFailedMutations();
     Q_INVOKABLE void dismissBanner();
@@ -363,6 +425,7 @@ public:
     SyncEngine *syncEngine() const { return m_syncEngine; }
     DbStore *db() const { return m_db; }
     McpServer *mcpServer() const { return m_mcpServer; }
+    ScamShield *scamShield() const { return m_scamShield; }
     void startMcpTransports(const QString &socketName = {});
 
 signals:
@@ -387,6 +450,7 @@ signals:
     void oauthChanged();
     void accountTestChanged();
     void mcpChanged();
+    void scamShieldChanged();
 
 private:
     void refreshSidebar();
@@ -406,6 +470,9 @@ private:
     QString resolvedComposePlainText() const;
     void applyMcpPolicyAndTransports();
     QString loadOrCreateMcpToken();
+    void refreshSelectedThreadScam();
+    void handleNotificationOtpCopyAndTrash(const QString &code, const QString &threadId);
+    void handleNotificationOpenThread(const QString &threadId);
 
     Theme *m_theme = nullptr;
     DbStore *m_db = nullptr;
@@ -416,6 +483,7 @@ private:
     bool m_ownsPicker = false;
     SyncEngine *m_syncEngine = nullptr;
     Phase2Manager *m_phase2 = nullptr;
+    ScamShield *m_scamShield = nullptr;
     McpServer *m_mcpServer = nullptr;
     McpLocalSocketServer *m_mcpSocketServer = nullptr;
     McpHttpServer *m_mcpHttpServer = nullptr;
@@ -454,6 +522,7 @@ private:
     bool m_selectedThreadHasDraft = false;
     bool m_selectedThreadIsDraftOnly = false;
     QString m_selectedThreadDraftMessageId;
+    QString m_selectedThreadOtpCode;
     bool m_selectedThreadHasRemoteImages = false;
     QString m_selectedThreadPrimarySender;
     QSet<QString> m_selectedThreadRemoteSenders;
@@ -504,4 +573,11 @@ private:
     bool m_accountTestBusy = false;
     QString m_accountTestResult;
     bool m_accountTestOk = false;
+
+    ScamAssessmentRecord m_selectedThreadScam;
+    bool m_scamCheckBusy = false;
+    bool m_scamAiTestBusy = false;
+    bool m_scamAiTestOk = false;
+    QString m_scamAiTestResult;
+    QTimer m_scamScanTimer;
 };

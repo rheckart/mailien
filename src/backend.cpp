@@ -5,6 +5,7 @@
 #include "html_sanitizer.h"
 #include "jmap_provider.h"
 #include "mime_codec.h"
+#include "otp_detector.h"
 #include "portalfilepicker.h"
 #include "web_interceptor.h"
 
@@ -145,12 +146,28 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
     m_syncEngine->setNotificationsEnabled(m_notificationsEnabled);
 
     m_phase2 = new Phase2Manager(m_db, m_secrets, m_syncEngine, m_demoMode, this);
-    m_mcpServer = new McpServer(m_db, m_syncEngine, m_phase2, m_demoMode, this);
+    m_scamShield = new ScamShield(m_db, m_secrets, m_syncEngine, m_demoMode, this);
+    m_mcpServer = new McpServer(m_db, m_syncEngine, m_phase2, m_demoMode, this, m_scamShield);
     m_mcpServer->setPolicy(McpPolicy{m_mcpEnabled, m_mcpAllowSend, m_mcpAllowPermanentDelete});
     m_mcpSocketServer = new McpLocalSocketServer(m_mcpServer, this);
     m_mcpHttpServer = new McpHttpServer(m_mcpServer, this);
     m_mcpHttpToken = loadOrCreateMcpToken();
     m_mcpHttpServer->setBearerToken(m_mcpHttpToken);
+
+    m_scamScanTimer.setSingleShot(true);
+    m_scamScanTimer.setInterval(400);
+    connect(&m_scamScanTimer, &QTimer::timeout, this, [this] {
+        if (m_scamShield && !m_demoMode)
+            m_scamShield->scanRecentUnassessed(40);
+    });
+    connect(m_scamShield, &ScamShield::assessmentUpdated, this, [this](const QString &tid) {
+        if (m_db)
+            m_threadListModel.setScamRiskMap(m_db->threadScamRiskMap());
+        if (tid == m_selectedThreadId)
+            refreshSelectedThreadScam();
+    });
+    connect(m_scamShield, &ScamShield::configChanged, this, &Backend::scamShieldChanged);
+    connect(m_scamShield, &ScamShield::trustedSendersChanged, this, &Backend::scamShieldChanged);
     connect(m_phase2, &Phase2Manager::calendarViewChanged, this, &Backend::calendarViewChanged);
     connect(m_phase2, &Phase2Manager::calendarSyncChanged, this, &Backend::calendarSyncChanged);
     connect(m_phase2, &Phase2Manager::eventEditorChanged, this, &Backend::eventEditorChanged);
@@ -190,6 +207,8 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
             selectThread(m_threadListModel.threads().first().id);
         else
             refreshSelectedThread();
+        if (!m_demoMode && m_scamShield && m_scamShield->config().enabled)
+            m_scamScanTimer.start();
     });
     connect(m_syncEngine, &SyncEngine::accountAuthRequired, this, [this](const QString &accId, const QString &err) {
         m_bannerAccountId = accId;
@@ -203,6 +222,18 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
         m_bannerNeedsReauth = false;
         emit bannerChanged();
     });
+
+    if (auto *notifRouter = DesktopIntegration::notificationRouter()) {
+        connect(notifRouter, &DesktopNotificationRouter::otpCodeCopied, this,
+                [this](const QString &code, const QString &) {
+                    if (!code.isEmpty())
+                        showToast(tr("Copied code %1").arg(code));
+                });
+        connect(notifRouter, &DesktopNotificationRouter::otpCopyAndTrashRequested, this,
+                &Backend::handleNotificationOtpCopyAndTrash);
+        connect(notifRouter, &DesktopNotificationRouter::openThreadRequested, this,
+                &Backend::handleNotificationOpenThread);
+    }
 
     if (m_theme) {
         connect(m_theme, &Theme::changed, this, [this] {
@@ -410,6 +441,7 @@ void Backend::refreshThreads() {
         return;
     const auto list = m_db->queryThreads(m_currentScope, m_currentFilter, m_searchQuery, 200, 0);
     m_threadListModel.setThreads(list);
+    m_threadListModel.setScamRiskMap(m_db->threadScamRiskMap());
 }
 
 void Backend::selectThread(const QString &threadId) {
@@ -423,6 +455,7 @@ void Backend::selectThread(const QString &threadId) {
     updateInterceptorRemotePolicy();
     emit remoteImagesChanged();
     refreshSelectedThread();
+    refreshSelectedThreadScam();
 
     if (!tid.isEmpty() && m_db) {
         const auto tr = m_db->thread(tid);
@@ -491,11 +524,13 @@ void Backend::refreshSelectedThread() {
     if (!m_db || m_selectedThreadId.isEmpty()) {
         const bool wasSelected = !m_selectedThread.id.isEmpty() || m_selectedThreadHasDraft
                                  || m_selectedThreadIsDraftOnly || !m_selectedThreadDraftMessageId.isEmpty()
+                                 || !m_selectedThreadOtpCode.isEmpty()
                                  || m_threadMessagesModel.rowCount() > 0;
         m_selectedThread = ThreadRecord();
         m_selectedThreadHasDraft = false;
         m_selectedThreadIsDraftOnly = false;
         m_selectedThreadDraftMessageId.clear();
+        m_selectedThreadOtpCode.clear();
         const bool remoteMetaChanged = updateSelectedThreadRemoteMeta({});
         updateInterceptorRemotePolicy();
         m_threadMessagesModel.setMessages({}, "#e6e6e9", "#0e0e10", "#FFD60A", "#8b93a6", 14);
@@ -510,6 +545,7 @@ void Backend::refreshSelectedThread() {
     const bool prevHasDraft = m_selectedThreadHasDraft;
     const bool prevIsDraftOnly = m_selectedThreadIsDraftOnly;
     const QString prevDraftMsgId = m_selectedThreadDraftMessageId;
+    const QString prevOtpCode = m_selectedThreadOtpCode;
 
     m_selectedThread = m_db->thread(m_selectedThreadId);
     const auto msgs = m_db->threadMessages(m_selectedThreadId);
@@ -522,12 +558,22 @@ void Backend::refreshSelectedThread() {
     m_selectedThreadHasDraft = false;
     m_selectedThreadIsDraftOnly = !msgs.isEmpty();
     m_selectedThreadDraftMessageId.clear();
+    m_selectedThreadOtpCode.clear();
     for (const auto &m : msgs) {
         if (isDraftMessageRecord(m)) {
             m_selectedThreadHasDraft = true;
             m_selectedThreadDraftMessageId = m.id;
         } else {
             m_selectedThreadIsDraftOnly = false;
+        }
+    }
+    for (int i = msgs.size() - 1; i >= 0; --i) {
+        if (isDraftMessageRecord(msgs.at(i)))
+            continue;
+        const QString code = OtpDetector::extractCode(msgs.at(i));
+        if (!code.isEmpty()) {
+            m_selectedThreadOtpCode = code;
+            break;
         }
     }
     const QString fg = m_theme ? colorHex(m_theme->foreground()) : QString("#e6e6e9");
@@ -558,7 +604,8 @@ void Backend::refreshSelectedThread() {
                              || labelsChanged
                              || prevHasDraft != m_selectedThreadHasDraft
                              || prevIsDraftOnly != m_selectedThreadIsDraftOnly
-                             || prevDraftMsgId != m_selectedThreadDraftMessageId;
+                             || prevDraftMsgId != m_selectedThreadDraftMessageId
+                             || prevOtpCode != m_selectedThreadOtpCode;
     if (metaChanged)
         emit selectedThreadChanged();
 }
@@ -695,6 +742,65 @@ void Backend::toggleLabelOnSelected(const QString &remoteLabelId) {
                                           remoteLabelId);
 }
 
+void Backend::copySelectedOtpCode() {
+    if (m_selectedThreadOtpCode.isEmpty())
+        return;
+    DesktopIntegration::copySensitiveToClipboard(m_selectedThreadOtpCode);
+    showToast(tr("Copied code %1").arg(m_selectedThreadOtpCode));
+}
+
+void Backend::copyAndDeleteSelectedOtp() {
+    if (m_selectedThreadOtpCode.isEmpty() || m_selectedThreadId.isEmpty())
+        return;
+    const QString code = m_selectedThreadOtpCode;
+    const bool wasInTrash = selectedThreadInTrash();
+    DesktopIntegration::copySensitiveToClipboard(code);
+    trashSelected();
+    showToast(wasInTrash ? tr("Copied code %1 and deleted email").arg(code)
+                         : tr("Copied code %1 and moved email to Trash").arg(code));
+}
+
+void Backend::handleNotificationOtpCopyAndTrash(const QString &code, const QString &threadId) {
+    if (!threadId.isEmpty() && m_db && m_syncEngine) {
+        const ThreadRecord rec = m_db->thread(threadId);
+        if (!rec.id.isEmpty()) {
+            bool alreadyInTrash = false;
+            for (const auto &lb : rec.labels) {
+                if (lb.role == QLatin1String("trash")) {
+                    alreadyInTrash = true;
+                    break;
+                }
+            }
+            if (!alreadyInTrash) {
+                const int oldIdx = (m_selectedThreadId == threadId)
+                                       ? m_threadListModel.indexOfThread(threadId)
+                                       : -1;
+                m_syncEngine->queueAndExecuteMutation(threadId, QStringLiteral("trash"));
+                if (m_selectedThreadId == threadId)
+                    advanceSelectionIfMissing(oldIdx);
+            }
+        }
+    }
+    if (!code.isEmpty())
+        showToast(tr("Copied code %1 and moved email to Trash").arg(code));
+}
+
+void Backend::handleNotificationOpenThread(const QString &threadId) {
+    setActiveModule(0);
+    if (!threadId.isEmpty() && m_db && !m_db->thread(threadId).id.isEmpty()) {
+        if (m_threadListModel.indexOfThread(threadId) < 0) {
+            if (!m_searchQuery.isEmpty())
+                setSearchQuery({});
+            if (m_currentFilter != QLatin1String("all"))
+                setFilter(QStringLiteral("all"));
+            if (m_threadListModel.indexOfThread(threadId) < 0 && m_currentScope != QLatin1String("unified:inbox"))
+                selectScope(QStringLiteral("unified:inbox"));
+        }
+        selectThread(threadId);
+    }
+    emit showWindowRequested();
+}
+
 bool Backend::updateSelectedThreadRemoteMeta(const QList<MessageRecord> &msgs) {
     bool hasRemote = false;
     QSet<QString> remoteSenders;
@@ -761,6 +867,7 @@ void Backend::allowRemoteImagesForThread() {
     updateInterceptorRemotePolicy();
     emit remoteImagesChanged();
     refreshSelectedThread();
+    refreshSelectedThreadScam();
 }
 
 void Backend::allowRemoteImagesForSender() {
@@ -781,6 +888,7 @@ void Backend::allowRemoteImagesForSender() {
     updateInterceptorRemotePolicy();
     emit remoteImagesChanged();
     refreshSelectedThread();
+    refreshSelectedThreadScam();
     if (!m_selectedThreadPrimarySender.isEmpty())
         showToast(tr("Always loading remote images from %1").arg(m_selectedThreadPrimarySender));
 }
@@ -2328,4 +2436,181 @@ void Backend::copyToClipboard(const QString &text, const QString &toastMessage) 
         cb->setText(text);
     if (!toastMessage.isEmpty())
         showToast(toastMessage);
+}
+
+void Backend::refreshSelectedThreadScam() {
+    ScamAssessmentRecord next;
+    if (m_db && !m_selectedThreadId.isEmpty()) {
+        next = m_db->threadScamAssessment(m_selectedThreadId);
+        // If no assessment cached yet and Scam Shield is enabled, run fast local check on open
+        if (next.messageId.isEmpty() && m_scamShield && m_scamShield->config().enabled) {
+            const auto msgs = m_db->threadMessages(m_selectedThreadId);
+            for (int i = msgs.size() - 1; i >= 0; --i) {
+                if (!msgs[i].isDraft) {
+                    const ScamAssessmentRecord local = m_scamShield->analyzeMessageLocal(msgs[i]);
+                    if (!local.messageId.isEmpty()) {
+                        m_db->upsertScamAssessment(local);
+                        if (local.isFlagged())
+                            m_threadListModel.setScamRiskMap(m_db->threadScamRiskMap());
+                        next = local;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    m_selectedThreadScam = next;
+    emit scamShieldChanged();
+}
+
+void Backend::checkSelectedThreadScam(bool forceAi) {
+    if (!m_scamShield || m_selectedThreadId.isEmpty())
+        return;
+    m_scamCheckBusy = true;
+    emit scamShieldChanged();
+    const QString tid = m_selectedThreadId;
+    m_scamShield->checkThread(tid, forceAi, [this, tid, forceAi](const ScamAssessmentRecord &rec, const QString &err) {
+        m_scamCheckBusy = false;
+        if (tid == m_selectedThreadId)
+            m_selectedThreadScam = rec;
+        if (m_db)
+            m_threadListModel.setScamRiskMap(m_db->threadScamRiskMap());
+        emit scamShieldChanged();
+        if (!err.isEmpty()) {
+            showToast(err);
+        } else {
+            const QString eff = rec.effectiveRiskLevel();
+            if (eff == QLatin1String("likely_scam"))
+                showToast(tr("Scam Shield: Likely scam detected"));
+            else if (eff == QLatin1String("suspicious"))
+                showToast(tr("Scam Shield: Suspicious signals found"));
+            else if (forceAi)
+                showToast(tr("Scam Shield: Looks safe"));
+        }
+    });
+}
+
+void Backend::trustSelectedThreadSender() {
+    if (!m_scamShield || m_selectedThreadId.isEmpty())
+        return;
+    m_scamShield->markThreadSafeAndTrust(m_selectedThreadId);
+    refreshSelectedThreadScam();
+    refreshThreads();
+    showToast(tr("Sender marked safe and trusted"));
+}
+
+void Backend::markSelectedThreadAsScam() {
+    if (!m_scamShield || m_selectedThreadId.isEmpty())
+        return;
+    m_scamShield->markThreadAsScam(m_selectedThreadId);
+    markSpamSelected();
+    showToast(tr("Marked as scam and moved to Spam"));
+}
+
+void Backend::setScamShieldEnabled(bool enabled) {
+    if (!m_scamShield)
+        return;
+    auto cfg = m_scamShield->config();
+    cfg.enabled = enabled;
+    m_scamShield->setConfig(cfg);
+}
+
+void Backend::setScamShieldAutoLabel(bool enabled) {
+    if (!m_scamShield)
+        return;
+    auto cfg = m_scamShield->config();
+    cfg.autoLabelEnabled = enabled;
+    m_scamShield->setConfig(cfg);
+}
+
+void Backend::setScamShieldLabelName(const QString &name) {
+    if (!m_scamShield)
+        return;
+    auto cfg = m_scamShield->config();
+    cfg.autoLabelName = name.trimmed().isEmpty() ? QStringLiteral("Scam Check") : name.trimmed();
+    m_scamShield->setConfig(cfg);
+}
+
+void Backend::setScamShieldNotifications(bool enabled) {
+    if (!m_scamShield)
+        return;
+    auto cfg = m_scamShield->config();
+    cfg.desktopNotifications = enabled;
+    m_scamShield->setConfig(cfg);
+}
+
+void Backend::setScamShieldAiEnabled(bool enabled) {
+    if (!m_scamShield)
+        return;
+    auto cfg = m_scamShield->config();
+    cfg.aiEnabled = enabled;
+    m_scamShield->setConfig(cfg);
+}
+
+void Backend::setScamShieldAiProvider(const QString &provider) {
+    if (!m_scamShield)
+        return;
+    auto cfg = m_scamShield->config();
+    const QString prevDefault = ScamShield::defaultModelForProvider(cfg.aiProvider);
+    cfg.aiProvider = provider.trimmed().toLower();
+    if (cfg.aiModel.isEmpty() || cfg.aiModel == prevDefault)
+        cfg.aiModel = ScamShield::defaultModelForProvider(cfg.aiProvider);
+    if (cfg.aiProvider != QLatin1String("custom"))
+        cfg.aiBaseUrl.clear();
+    else if (cfg.aiBaseUrl.isEmpty())
+        cfg.aiBaseUrl = ScamShield::defaultBaseUrlForProvider(cfg.aiProvider);
+    m_scamShield->setConfig(cfg);
+    m_scamAiTestResult.clear();
+    emit scamShieldChanged();
+}
+
+void Backend::setScamShieldAiModel(const QString &model) {
+    if (!m_scamShield)
+        return;
+    auto cfg = m_scamShield->config();
+    cfg.aiModel = model.trimmed();
+    m_scamShield->setConfig(cfg);
+}
+
+void Backend::setScamShieldAiBaseUrl(const QString &baseUrl) {
+    if (!m_scamShield)
+        return;
+    auto cfg = m_scamShield->config();
+    cfg.aiBaseUrl = baseUrl.trimmed();
+    m_scamShield->setConfig(cfg);
+}
+
+void Backend::saveScamShieldApiKey(const QString &apiKey) {
+    if (!m_scamShield)
+        return;
+    m_scamShield->saveApiKey(apiKey);
+    showToast(apiKey.trimmed().isEmpty() ? tr("AI API key cleared") : tr("AI API key saved securely"));
+}
+
+void Backend::testScamShieldAi() {
+    if (!m_scamShield)
+        return;
+    m_scamAiTestBusy = true;
+    m_scamAiTestOk = false;
+    m_scamAiTestResult = tr("Testing AI connection...");
+    emit scamShieldChanged();
+    m_scamShield->testAiConnection([this](bool ok, const QString &msg) {
+        m_scamAiTestBusy = false;
+        m_scamAiTestOk = ok;
+        m_scamAiTestResult = msg;
+        emit scamShieldChanged();
+    });
+}
+
+void Backend::removeTrustedScamSender(const QString &email) {
+    if (m_scamShield)
+        m_scamShield->removeTrustedSender(email);
+}
+
+QString Backend::scamDefaultModelForProvider(const QString &provider) const {
+    return ScamShield::defaultModelForProvider(provider);
+}
+
+QString Backend::scamDefaultBaseUrlForProvider(const QString &provider) const {
+    return ScamShield::defaultBaseUrlForProvider(provider);
 }

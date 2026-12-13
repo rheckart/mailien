@@ -70,6 +70,7 @@ public:
         HasAttachmentsRole,
         HasDraftRole,
         LabelsRole,
+        ScamRiskRole,
     };
     explicit ThreadListModel(QObject *parent = nullptr) : QAbstractListModel(parent) {}
 
@@ -78,12 +79,14 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     void setThreads(const QList<ThreadRecord> &threads);
+    void setScamRiskMap(const QHash<QString, QString> &riskMap);
     const QList<ThreadRecord> &threads() const { return m_threads; }
     int indexOfThread(const QString &threadId) const;
     QString threadIdAt(int row) const;
 
 private:
     QList<ThreadRecord> m_threads;
+    QHash<QString, QString> m_scamRisk;
 };
 
 class DbStore;

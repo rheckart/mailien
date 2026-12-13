@@ -106,6 +106,7 @@ Rectangle {
                     required property bool hasAttachments
                     required property bool hasDraft
                     required property var labels
+                    required property string scamRisk
 
                     readonly property bool selected: backend.selectedThreadId === threadId
                     readonly property bool unread: unreadCount > 0
@@ -155,6 +156,25 @@ Rectangle {
                                     font.pixelSize: Math.max(10, theme.textSize - 3)
                                     font.bold: true
                                     color: theme.warning
+                                }
+                            }
+
+                            Rectangle {
+                                visible: row.scamRisk === "likely_scam" || row.scamRisk === "suspicious"
+                                implicitWidth: rowScamLbl.implicitWidth + 8
+                                implicitHeight: 16
+                                radius: Math.min(3, theme.radius)
+                                color: theme.surfaceRaised
+                                border.color: row.scamRisk === "likely_scam" ? theme.danger : theme.warning
+                                border.width: 1
+
+                                Label {
+                                    id: rowScamLbl
+                                    anchors.centerIn: parent
+                                    text: row.scamRisk === "likely_scam" ? qsTr("Scam") : qsTr("Caution")
+                                    font.pixelSize: Math.max(10, theme.textSize - 3)
+                                    font.bold: true
+                                    color: row.scamRisk === "likely_scam" ? theme.danger : theme.warning
                                 }
                             }
 
