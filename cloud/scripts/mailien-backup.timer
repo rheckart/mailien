@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Mailien Cloud daily PostgreSQL backup at 03:15 UTC
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

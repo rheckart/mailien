@@ -1,0 +1,11 @@
+[Unit]
+Description=Mailien Cloud encrypted PostgreSQL backup
+After=network-online.target docker.service postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/opt/mailien-cloud/.backup.env
+ExecStart=/opt/mailien-cloud/scripts/backup.sh
+PrivateTmp=true
+NoNewPrivileges=true
