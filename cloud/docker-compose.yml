@@ -1,91 +1,77 @@
+name: mailien-cloud
+
 services:
   mailien-web:
-    image: nginx:1.27-alpine
-    container_name: mailien-web
+    image: nginxinc/nginx-unprivileged:stable-alpine
     restart: unless-stopped
     read_only: true
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
     tmpfs:
-      - /var/cache/nginx:size=16M
-      - /var/run:size=4M
+      - /tmp
+    mem_limit: 64m
+    pids_limit: 64
     volumes:
-      # Populated directly from this repo's site/ and assets/ directories
       - ./web:/usr/share/nginx/html:ro
-    deploy:
-      resources:
-        limits:
-          cpus: "0.25"
-          memory: 32M
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health | grep -qx ok"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
     networks:
-      - traefik
+      - default
     labels:
-      - "traefik.enable=true"
-      - "traefik.docker.network=traefik"
-      - "traefik.http.routers.mailien-web.rule=Host(`mailien.caballus.tech`)"
-      - "traefik.http.routers.mailien-web.entrypoints=websecure"
-      - "traefik.http.routers.mailien-web.tls=true"
-      - "traefik.http.routers.mailien-web.tls.certresolver=letsencrypt"
-      - "traefik.http.routers.mailien-web.middlewares=mailien-web-headers@docker"
-      - "traefik.http.services.mailien-web.loadbalancer.server.port=80"
-      - "traefik.http.middlewares.mailien-web-headers.headers.stsSeconds=31536000"
-      - "traefik.http.middlewares.mailien-web-headers.headers.stsIncludeSubdomains=true"
-      - "traefik.http.middlewares.mailien-web-headers.headers.contentTypeNosniff=true"
-      - "traefik.http.middlewares.mailien-web-headers.headers.frameDeny=true"
-      - "traefik.http.middlewares.mailien-web-headers.headers.referrerPolicy=strict-origin-when-cross-origin"
+      - com.centurylinklabs.watchtower.enable=true
+      - traefik.enable=true
+      - traefik.docker.network=mailien-cloud_default
+      - traefik.http.routers.mailien-web.rule=Host(`mailien.caballus.tech`)
+      - traefik.http.routers.mailien-web.entrypoints=websecure
+      - traefik.http.routers.mailien-web.tls.certresolver=letsencrypt
+      - traefik.http.services.mailien-web.loadbalancer.server.port=8080
 
   mailien-api:
-    image: ghcr.io/rheckart/mailien-cloud-api:latest
-    container_name: mailien-api
+    image: ${MAILIEN_API_IMAGE:-mailien-cloud-api:local}
     restart: unless-stopped
     read_only: true
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
     tmpfs:
-      - /tmp:size=32M
+      - /tmp:rw,noexec,nosuid,size=32m
+    mem_limit: 256m
+    pids_limit: 128
     env_file:
       - .env
-    # Keep if connecting to PostgreSQL running directly on the VPS host (Case B):
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     healthcheck:
       test: ["CMD", "/usr/local/bin/mailien-api", "--healthcheck"]
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 10s
-    deploy:
-      resources:
-        limits:
-          cpus: "1.0"
-          memory: 256M
     networks:
-      - traefik
-      # If existing Postgres runs in a Docker container (Case A), also attach its network here:
-      # - postgres-net
+      - default
+      - postgres
     labels:
-      - "traefik.enable=true"
-      - "traefik.docker.network=traefik"
-      - "traefik.http.routers.mailien-api.rule=Host(`mailien-api.caballus.tech`)"
-      - "traefik.http.routers.mailien-api.entrypoints=websecure"
-      - "traefik.http.routers.mailien-api.tls=true"
-      - "traefik.http.routers.mailien-api.tls.certresolver=letsencrypt"
-      - "traefik.http.routers.mailien-api.middlewares=mailien-headers@docker,mailien-ratelimit@docker"
-      - "traefik.http.services.mailien-api.loadbalancer.server.port=8080"
-      - "traefik.http.services.mailien-api.loadbalancer.healthcheck.path=/healthz"
-      - "traefik.http.services.mailien-api.loadbalancer.healthcheck.interval=15s"
-      # Security headers
-      - "traefik.http.middlewares.mailien-headers.headers.stsSeconds=31536000"
-      - "traefik.http.middlewares.mailien-headers.headers.stsIncludeSubdomains=true"
-      - "traefik.http.middlewares.mailien-headers.headers.contentTypeNosniff=true"
-      - "traefik.http.middlewares.mailien-headers.headers.frameDeny=true"
-      - "traefik.http.middlewares.mailien-headers.headers.referrerPolicy=no-referrer"
-      # Edge rate limit (per IP; per-user quotas enforced in API)
-      - "traefik.http.middlewares.mailien-ratelimit.ratelimit.average=60"
-      - "traefik.http.middlewares.mailien-ratelimit.ratelimit.burst=120"
+      - com.centurylinklabs.watchtower.enable=false
+      - traefik.enable=true
+      - traefik.docker.network=mailien-cloud_default
+      - traefik.http.routers.mailien-api.rule=Host(`mailien-api.caballus.tech`)
+      - traefik.http.routers.mailien-api.entrypoints=websecure
+      - traefik.http.routers.mailien-api.tls.certresolver=letsencrypt
+      - traefik.http.routers.mailien-api.middlewares=mailien-api-headers@docker,mailien-ratelimit@docker
+      - traefik.http.services.mailien-api.loadbalancer.server.port=8080
+      - traefik.http.services.mailien-api.loadbalancer.healthcheck.path=/healthz
+      - traefik.http.services.mailien-api.loadbalancer.healthcheck.interval=15s
+      - traefik.http.middlewares.mailien-api-headers.headers.referrerPolicy=no-referrer
+      - traefik.http.middlewares.mailien-ratelimit.ratelimit.average=60
+      - traefik.http.middlewares.mailien-ratelimit.ratelimit.burst=120
 
 networks:
-  traefik:
+  default:
+  postgres:
     external: true
-  # postgres-net:
-  #   external: true
+    name: pg-mailien
