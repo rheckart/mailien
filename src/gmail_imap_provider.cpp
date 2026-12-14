@@ -1,6 +1,7 @@
 #include "gmail_imap_provider.h"
 #include "html_sanitizer.h"
 #include "mime_codec.h"
+#include "otp_detector.h"
 #include "smtp_client.h"
 
 #include <QDateTime>
@@ -197,6 +198,9 @@ MessageRecord GmailImapProvider::fetchedToMessageRecord(const ImapFetchMessage &
     m.rfcMessageId = parsed.rfcMessageId;
     m.inReplyTo = parsed.inReplyTo;
     m.referencesHdr = parsed.referencesHdr;
+    m.replyToEmail = parsed.replyToEmail;
+    m.returnPath = parsed.returnPath;
+    m.authResults = parsed.authResults;
     m.fromName = parsed.fromName;
     m.fromEmail = parsed.fromEmail;
     m.to = parsed.to;
@@ -405,6 +409,13 @@ void GmailImapProvider::syncChanges(std::function<void(const SyncSummary &summar
         int newInbox = 0;
         QString latestSender;
         QString latestSubj;
+        QString latestThreadId;
+        qint64 latestInboxDateMs = -1;
+        QString otpCode;
+        QString otpSender;
+        QString otpSubj;
+        QString otpThreadId;
+        qint64 latestOtpDateMs = -1;
 
         if (client.selectMailbox(allMailRaw, nullptr, &err)) {
             QList<quint64> uids;
@@ -423,8 +434,24 @@ void GmailImapProvider::syncChanges(std::function<void(const SyncSummary &summar
                             const MessageRecord mr = fetchedToMessageRecord(fm);
                             if (!mr.isRead && mr.remoteMailboxIds.contains("INBOX")) {
                                 ++newInbox;
-                                latestSender = mr.fromName.isEmpty() ? mr.fromEmail : mr.fromName;
-                                latestSubj = mr.subject;
+                                const QString sender = mr.fromName.isEmpty() ? mr.fromEmail : mr.fromName;
+                                const QString tid = !mr.threadId.isEmpty()
+                                                        ? mr.threadId
+                                                        : QString("%1::t::%2").arg(m_account.id, mr.remoteThreadId.isEmpty() ? mr.remoteId : mr.remoteThreadId);
+                                if (mr.dateMs >= latestInboxDateMs) {
+                                    latestInboxDateMs = mr.dateMs;
+                                    latestSender = sender;
+                                    latestSubj = mr.subject;
+                                    latestThreadId = tid;
+                                }
+                                const QString foundOtp = OtpDetector::extractCode(mr);
+                                if (!foundOtp.isEmpty() && mr.dateMs >= latestOtpDateMs) {
+                                    latestOtpDateMs = mr.dateMs;
+                                    otpCode = foundOtp;
+                                    otpSender = sender;
+                                    otpSubj = mr.subject;
+                                    otpThreadId = tid;
+                                }
                             }
                             newMsgs << mr;
                         }
@@ -460,8 +487,10 @@ void GmailImapProvider::syncChanges(std::function<void(const SyncSummary &summar
             m_db->updateAccountStatus(m_account.id, "ok", {}, QDateTime::currentMSecsSinceEpoch());
         }
 
-        QMetaObject::invokeMethod(this, [cb = std::move(cb), newInbox, latestSender, latestSubj]() mutable {
-            cb({true, false, newInbox, latestSender, latestSubj, {}});
+        QMetaObject::invokeMethod(this, [cb = std::move(cb), newInbox, latestSender, latestSubj,
+                                         latestThreadId, otpCode, otpSender, otpSubj, otpThreadId]() mutable {
+            cb({true, false, newInbox, latestSender, latestSubj, {},
+                latestThreadId, otpCode, otpSender, otpSubj, otpThreadId});
         }, Qt::QueuedConnection);
     });
 }

@@ -5,6 +5,7 @@
 #include "mail_types.h"
 
 #include <QHash>
+#include <QJsonObject>
 #include <QRecursiveMutex>
 #include <QSet>
 #include <QString>
@@ -98,6 +99,25 @@ public:
     bool allowRemoteImages(const QString &kind, const QString &value);
     bool disallowRemoteImages(const QString &kind, const QString &value);
     QSet<QString> allowedRemoteImages(const QString &kind) const;
+
+    // Scam Shield assessments, allowlist & local trust graph
+    bool upsertScamAssessment(const ScamAssessmentRecord &assessment);
+    ScamAssessmentRecord scamAssessment(const QString &messageId) const;
+    ScamAssessmentRecord threadScamAssessment(const QString &threadId) const;
+    QList<ScamAssessmentRecord> flaggedScamAssessments(int limit = 100) const;
+    QHash<QString, QString> threadScamRiskMap() const;
+    bool trustScamSender(const QString &email);
+    bool untrustScamSender(const QString &email);
+    QStringList trustedScamSenders() const;
+    bool isScamSenderTrusted(const QString &email) const;
+    bool hasSentReplyTo(const QString &email) const;
+    QStringList knownEmailsForDisplayName(const QString &displayName) const;
+    QList<CorrespondentRecord> allKnownContactsAndCorrespondents() const;
+    QList<MessageRecord> unassessedRecentInboundMessages(int limit = 60) const;
+
+    // Clean non-secret syncable state boundary (for multi-machine sync / Mailien Cloud)
+    QJsonObject exportSyncableState(qint64 sinceMs = 0) const;
+    bool mergeSyncableState(const QJsonObject &snapshot);
 
     // Contacts / Correspondents autocomplete (Phase 1 past correspondents + identities + synced contacts)
     QList<CorrespondentRecord> searchCorrespondents(const QString &query, int limit = 15) const;

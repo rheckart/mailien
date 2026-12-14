@@ -1,3 +1,4 @@
+#include <QClipboard>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
@@ -41,8 +42,10 @@
 #include "mcp_server.h"
 #include "mcp_transport.h"
 #include "mime_codec.h"
+#include "otp_detector.h"
 #include "phase2_manager.h"
 #include "phase2_models.h"
+#include "scam_shield.h"
 #include "secret_store.h"
 #include "sync_engine.h"
 #include "theme.h"
@@ -6360,6 +6363,938 @@ private slots:
             QVERIFY(commandsSeen.contains("SELECT \"Work &- Play\""));
             QVERIFY(commandsSeen.contains("UID SEARCH UNSEEN"));
             QVERIFY(commandsSeen.contains("UID STORE 101,102 +FLAGS.SILENT (\\Seen)"));
+        }
+    }
+
+    void scamShieldLocalHeuristicsAutoLabelAndAiEscalation() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Theme theme(dir.path());
+        DbStore db(dir.filePath("scam_shield_test.db"));
+        QVERIFY(db.open());
+        InMemorySecretStore secrets;
+
+        // Seed account, mailboxes (including "Scam Check"), known contact, and established correspondent
+        AccountRecord acc;
+        acc.id = "acc_scam";
+        acc.provider = "fastmail_jmap";
+        acc.email = "rob@example.me";
+        QVERIFY(db.upsertAccount(acc));
+
+        IdentityRecord me;
+        me.id = "acc_scam::id::me";
+        me.accountId = acc.id;
+        me.name = "Rob";
+        me.email = "rob@example.me";
+        me.isDefault = true;
+        QVERIFY(db.replaceIdentities(acc.id, {me}));
+
+        MailboxRecord inboxMb{"acc_scam::mb::inbox", acc.id, "mb_inbox", "Inbox", "Inbox", {}, "inbox", {}, 0, 0, 0, 0};
+        MailboxRecord sentMb{"acc_scam::mb::sent", acc.id, "mb_sent", "Sent", "Sent", {}, "sent", {}, 1, 0, 0, 0};
+        MailboxRecord spamMb{"acc_scam::mb::spam", acc.id, "mb_spam", "Spam", "Spam", {}, "junk", {}, 2, 0, 0, 0};
+        MailboxRecord scamLabelMb{"acc_scam::mb::scam", acc.id, "mb_scam_check", "Scam Check", "Scam Check", {}, {}, "#e05252", 3, 0, 0, 0};
+        QVERIFY(db.upsertMailboxes(acc.id, {inboxMb, sentMb, spamMb, scamLabelMb}));
+
+        AddressBookRecord book{"acc_scam::ab::1", acc.id, "ab1", "Personal", {}, false, true};
+        QVERIFY(db.upsertAddressBooks(acc.id, {book}));
+        ContactRecord aunt;
+        aunt.id = "acc_scam::c::aunt";
+        aunt.accountId = acc.id;
+        aunt.addressBookId = book.id;
+        aunt.uid = "aunt-uid";
+        aunt.displayName = "Beverly Heckart";
+        aunt.givenName = "Beverly";
+        aunt.familyName = "Heckart";
+        aunt.emails = {ContactField{"home", "ready4@charter.net", true}};
+        QVERIFY(db.upsertContacts(acc.id, book.id, {aunt}));
+
+        // Prior sent reply establishing friend@barn.org as a real correspondent
+        MessageRecord priorSent;
+        priorSent.accountId = acc.id;
+        priorSent.remoteId = "sent_1";
+        priorSent.remoteThreadId = "th_friend";
+        priorSent.fromName = "Rob";
+        priorSent.fromEmail = "rob@example.me";
+        priorSent.to = {{"Mike", "friend@barn.org"}};
+        priorSent.subject = "Re: Barn app";
+        priorSent.bodyText = "Sounds great, let me know when you log in.";
+        priorSent.dateMs = QDateTime::currentMSecsSinceEpoch() - 100000;
+        priorSent.remoteMailboxIds = {"mb_sent"};
+
+        // 1. Impersonation + gift-card scam (exact Aunt Beverly attack vector)
+        MessageRecord scamMsg;
+        scamMsg.accountId = acc.id;
+        scamMsg.remoteId = "m_scam";
+        scamMsg.remoteThreadId = "th_scam";
+        scamMsg.fromName = "Beverly Heckart";
+        scamMsg.fromEmail = "ready-4@hotmail.com";
+        scamMsg.to = {{"Rob", "rob@example.me"}};
+        scamMsg.subject = "Catch up";
+        scamMsg.bodyText = "Hi again, could you assist with $300 more of an Apple gift card? Please kindly let me know.";
+        scamMsg.dateMs = QDateTime::currentMSecsSinceEpoch() - 5000;
+        scamMsg.remoteMailboxIds = {"mb_inbox"};
+
+        // 2. Benign reply from established correspondent
+        MessageRecord benignMsg;
+        benignMsg.accountId = acc.id;
+        benignMsg.remoteId = "m_benign";
+        benignMsg.remoteThreadId = "th_friend";
+        benignMsg.fromName = "Mike";
+        benignMsg.fromEmail = "friend@barn.org";
+        benignMsg.to = {{"Rob", "rob@example.me"}};
+        benignMsg.subject = "Re: Barn app";
+        benignMsg.bodyText = "Thanks Rob! Let me know your address or Venmo so I can thank you for your time.";
+        benignMsg.dateMs = QDateTime::currentMSecsSinceEpoch() - 3000;
+        benignMsg.remoteMailboxIds = {"mb_inbox"};
+
+        // 3. Deceptive link + DMARC fail + Reply-To mismatch phishing email
+        MessageRecord phishMsg;
+        phishMsg.accountId = acc.id;
+        phishMsg.remoteId = "m_phish";
+        phishMsg.remoteThreadId = "th_phish";
+        phishMsg.fromName = "Bank Alerts";
+        phishMsg.fromEmail = "security@bigbank.com";
+        phishMsg.replyToEmail = "collect99@gmail.com";
+        phishMsg.authResults = "mx.fastmail.com; dmarc=fail spf=fail";
+        phishMsg.to = {{"Rob", "rob@example.me"}};
+        phishMsg.subject = "Account will be suspended";
+        phishMsg.bodyHtml = "<p>Please verify at <a href=\"https://evil-login.test/steal\">https://www.bigbank.com/verify</a></p>";
+        phishMsg.dateMs = QDateTime::currentMSecsSinceEpoch() - 1000;
+        phishMsg.remoteMailboxIds = {"mb_inbox"};
+
+        QVERIFY(db.upsertMessagesBatch(acc.id, {priorSent, scamMsg, benignMsg, phishMsg}, true));
+
+        // Verify new header columns persisted in SQLite
+        const MessageRecord reloadedPhish = db.message("acc_scam::m::m_phish");
+        QCOMPARE(reloadedPhish.replyToEmail, QString("collect99@gmail.com"));
+        QVERIFY(reloadedPhish.authResults.contains("dmarc=fail"));
+
+        // Mock provider to verify auto-labeling ("add_label" -> "mb_scam_check") and removal on trust
+        class MockScamLabelProvider : public MailProvider {
+        public:
+            QString accId;
+            QList<QPair<QString, QString>> mutations;
+            MockScamLabelProvider(const QString &id, QObject *p = nullptr) : MailProvider(p), accId(id) {}
+            QString accountId() const override { return accId; }
+            QString providerType() const override { return "fastmail_jmap"; }
+            void testConnection(std::function<void(bool, const QString &, bool)> cb) override { cb(true, {}, false); }
+            void syncInitial(std::function<void(const SyncSummary &)> cb) override { cb({true, false, 0, {}, {}, {}}); }
+            void syncChanges(std::function<void(const SyncSummary &)> cb) override { cb({true, false, 0, {}, {}, {}}); }
+            void syncMailbox(const QString &, std::function<void(const SyncSummary &)> cb) override { cb({true, false, 0, {}, {}, {}}); }
+            void fetchMessageBody(const QString &, std::function<void(bool, const QString &)> cb) override { cb(true, {}); }
+            void downloadAttachment(const QString &, const QString &, std::function<void(bool, const QString &)> cb) override { cb(true, {}); }
+            void executeMutation(const OutboxOpRecord &op, std::function<void(const MutationOutcome &)> cb) override {
+                const QJsonObject p = QJsonDocument::fromJson(op.payloadJson.toUtf8()).object();
+                mutations.append({op.opType, p.value("labelRemoteId").toString()});
+                cb({MutationOutcome::Succeeded, {}});
+            }
+            void sendMessage(const DraftRecord &, const IdentityRecord &,
+                             std::function<void(const MutationOutcome &, const QString &)> cb) override {
+                cb({MutationOutcome::Succeeded, {}}, "s1");
+            }
+            void startPush() override {}
+            void stopPush() override {}
+        };
+
+        Backend backend(&theme, &db, &secrets, nullptr, false, false);
+        auto *mockProv = new MockScamLabelProvider(acc.id);
+        backend.syncEngine()->registerProviderForTest(acc.id, mockProv);
+
+        // Default auto-label is ON ("Scam Check")
+        QVERIFY(backend.scamShieldEnabled());
+        QVERIFY(backend.scamShieldAutoLabel());
+        QCOMPARE(backend.scamShieldLabelName(), QString("Scam Check"));
+
+        // Run scanRecentUnassessed -> flags scamMsg & phishMsg, leaves benignMsg safe, and auto-applies "Scam Check"!
+        backend.scamShield()->scanRecentUnassessed(20);
+        QCoreApplication::processEvents();
+
+        const ScamAssessmentRecord scamRes = db.scamAssessment("acc_scam::m::m_scam");
+        QCOMPARE(scamRes.effectiveRiskLevel(), QString("likely_scam"));
+        QVERIFY(scamRes.score >= 80);
+        QVERIFY(!scamRes.reasons.isEmpty());
+
+        const ScamAssessmentRecord phishRes = db.scamAssessment("acc_scam::m::m_phish");
+        QCOMPARE(phishRes.effectiveRiskLevel(), QString("likely_scam"));
+        QVERIFY(phishRes.score >= 80);
+
+        const ScamAssessmentRecord benignRes = db.scamAssessment("acc_scam::m::m_benign");
+        QCOMPARE(benignRes.effectiveRiskLevel(), QString("safe"));
+
+        // Verify server auto-label mutation was fired for "Scam Check" ("mb_scam_check")
+        QTRY_VERIFY_WITH_TIMEOUT(mockProv->mutations.size() >= 2, 2000);
+        QVERIFY(mockProv->mutations.contains(QPair<QString, QString>{"add_label", "mb_scam_check"}));
+
+        // Verify MCP list_scam_alerts and check_email_scam tools
+        {
+            QByteArray rawResp;
+            bool done = false;
+            backend.mcpServer()->handlePayload(
+                R"({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_scam_alerts","arguments":{}}})",
+                [&](const QByteArray &r) { rawResp = r; done = true; });
+            QTRY_VERIFY(done);
+            const QJsonObject sc = QJsonDocument::fromJson(rawResp).object()
+                                       .value("result").toObject().value("structuredContent").toObject();
+            QVERIFY(sc.value("ok").toBool());
+            QCOMPARE(sc.value("count").toInt(), 2);
+        }
+
+        // Verify AI Escalation with local mock HTTP server: BOTH Gemini and OpenAI/OpenRouter formats!
+        {
+            QTcpServer mockAiServer;
+            QString capturedPath;
+            QByteArray capturedAuth;
+            QString mode = "gemini";
+            connect(&mockAiServer, &QTcpServer::newConnection, this, [&] {
+                QTcpSocket *sock = mockAiServer.nextPendingConnection();
+                auto buf = std::make_shared<QByteArray>();
+                connect(sock, &QTcpSocket::readyRead, this, [sock, buf, &capturedPath, &capturedAuth, &mode] {
+                    *buf += sock->readAll();
+                    const int hdrEnd = buf->indexOf("\r\n\r\n");
+                    if (hdrEnd < 0)
+                        return;
+                    const QList<QByteArray> lines = buf->left(hdrEnd).split('\n');
+                    const QList<QByteArray> reqLine = lines.first().trimmed().split(' ');
+                    if (reqLine.size() >= 2)
+                        capturedPath = QString::fromUtf8(reqLine[1]);
+                    for (int i = 1; i < lines.size(); ++i) {
+                        if (lines[i].toLower().startsWith("authorization:"))
+                            capturedAuth = lines[i].mid(14).trimmed();
+                    }
+                    QByteArray jsonResp;
+                    if (mode == "gemini") {
+                        const QJsonObject verdict{
+                            {"verdict", "likely_scam"},
+                            {"confidence", 0.98},
+                            {"red_flags", QJsonArray{"Lookalike sender address"}},
+                            {"summary", "Impersonates contact Beverly Heckart from a hotmail lookalike asking for Apple gift cards."}};
+                        const QJsonObject gem{
+                            {"candidates", QJsonArray{QJsonObject{
+                                {"content", QJsonObject{{"parts", QJsonArray{QJsonObject{
+                                    {"text", QString::fromUtf8(QJsonDocument(verdict).toJson(QJsonDocument::Compact))}}}}}}}}}};
+                        jsonResp = QJsonDocument(gem).toJson(QJsonDocument::Compact);
+                    } else {
+                        const QJsonObject verdict{
+                            {"verdict", "safe"},
+                            {"confidence", 0.95},
+                            {"red_flags", QJsonArray{}},
+                            {"summary", "Normal friendly message."}};
+                        const QJsonObject oai{
+                            {"choices", QJsonArray{QJsonObject{
+                                {"message", QJsonObject{
+                                    {"content", QString::fromUtf8(QJsonDocument(verdict).toJson(QJsonDocument::Compact))}}}}}}};
+                        jsonResp = QJsonDocument(oai).toJson(QJsonDocument::Compact);
+                    }
+                    QByteArray http = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                      + QByteArray::number(jsonResp.size()) + "\r\nConnection: close\r\n\r\n" + jsonResp;
+                    sock->write(http);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+                connect(sock, &QTcpSocket::disconnected, sock, &QTcpSocket::deleteLater);
+            });
+            QVERIFY(mockAiServer.listen(QHostAddress::LocalHost, 0));
+            const QString mockUrl = QStringLiteral("http://127.0.0.1:%1/v1beta/models/gemini-2.5-flash:generateContent")
+                                        .arg(mockAiServer.serverPort());
+            backend.scamShield()->setEndpointOverrideForTest(mockUrl);
+
+            // Gemini check
+            backend.setScamShieldAiProvider("gemini");
+            backend.saveScamShieldApiKey("gem-test-key-xyz");
+            QVERIFY(backend.scamShieldHasApiKey());
+            backend.setScamShieldAiEnabled(true);
+
+            bool aiDone = false;
+            ScamAssessmentRecord aiRec;
+            backend.scamShield()->checkMessage("acc_scam::m::m_scam", true, [&](const ScamAssessmentRecord &r, const QString &err) {
+                QVERIFY2(err.isEmpty(), qPrintable(err));
+                aiRec = r;
+                aiDone = true;
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(aiDone, 3000);
+            QVERIFY(capturedPath.contains("key=gem-test-key-xyz"));
+            QCOMPARE(aiRec.aiVerdict, QString("likely_scam"));
+            QVERIFY(aiRec.aiSummary.contains("Beverly Heckart"));
+
+            // OpenRouter / OpenAI-compatible check + testAiConnection
+            mode = "openrouter";
+            backend.setScamShieldAiProvider("openrouter");
+            backend.saveScamShieldApiKey("or-test-key-789");
+            bool testDone = false;
+            bool testOk = false;
+            backend.scamShield()->testAiConnection([&](bool ok, const QString &) {
+                testOk = ok;
+                testDone = true;
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(testDone, 3000);
+            QVERIFY(testOk);
+            QCOMPARE(capturedAuth, QByteArray("Bearer or-test-key-789"));
+        }
+
+        // Verify QML sticky scamShieldBar + Trust Sender removes Scam Check label & clears banner
+        Translator translator;
+        QQmlApplicationEngine engine;
+        QStringList qmlWarnings;
+        connect(&engine, &QQmlApplicationEngine::warnings, this, [&](const QList<QQmlError> &errs) {
+            for (const auto &e : errs)
+                qmlWarnings << e.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(window);
+        auto *scamBar = window->findChild<QQuickItem *>(QStringLiteral("scamShieldBar"));
+        QVERIFY(scamBar);
+
+        backend.selectThread("acc_scam::t::th_scam");
+        QCoreApplication::processEvents();
+        QCOMPARE(scamBar->isVisible(), true);
+        QCOMPARE(backend.selectedThreadScamRisk(), QString("likely_scam"));
+
+        // Trust sender clears warning AND removes the "Scam Check" server label
+        backend.trustSelectedThreadSender();
+        QCoreApplication::processEvents();
+        QCOMPARE(scamBar->isVisible(), false);
+        QCOMPARE(backend.selectedThreadScamRisk(), QString("safe"));
+        QVERIFY(backend.scamShieldTrustedSenders().contains("ready-4@hotmail.com"));
+        QTRY_VERIFY_WITH_TIMEOUT(mockProv->mutations.contains(QPair<QString, QString>{"remove_label", "mb_scam_check"}), 2000);
+
+        // Open Settings -> Scam Shield tab (index 5) and verify zero QML warnings
+        backend.setSettingsTab(5);
+        backend.setSettingsOpen(true);
+        QCoreApplication::processEvents();
+        QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.join('\n')));
+    }
+
+    void scamShieldDuplicateAiGuardAndSyncableStateBoundary() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        // --- Part A: Duplicate-AI Guard & user_verdict == "safe" guard ---
+        {
+            DbStore db(dir.filePath("dup_ai_guard.db"));
+            QVERIFY(db.open());
+            InMemorySecretStore secrets;
+
+            AccountRecord acc;
+            acc.id = "acc_dup";
+            acc.provider = "fastmail_jmap";
+            acc.email = "rob@example.me";
+            QVERIFY(db.upsertAccount(acc));
+
+            MailboxRecord inboxMb{"acc_dup::mb::inbox", acc.id, "mb_inbox", "Inbox", "Inbox", {}, "inbox", {}, 0, 0, 0, 0};
+            MailboxRecord scamMb{"acc_dup::mb::scam", acc.id, "mb_scam_check", "Scam Check", "Scam Check", {}, {}, "#e05252", 1, 0, 0, 0};
+            QVERIFY(db.upsertMailboxes(acc.id, {inboxMb, scamMb}));
+
+            class MockMutProvider : public MailProvider {
+            public:
+                QString accId;
+                QList<QPair<QString, QString>> mutations;
+                explicit MockMutProvider(const QString &id, QObject *p = nullptr) : MailProvider(p), accId(id) {}
+                QString accountId() const override { return accId; }
+                QString providerType() const override { return "fastmail_jmap"; }
+                void testConnection(std::function<void(bool, const QString &, bool)> cb) override { cb(true, {}, false); }
+                void syncInitial(std::function<void(const SyncSummary &)> cb) override { cb({true, false, 0, {}, {}, {}}); }
+                void syncChanges(std::function<void(const SyncSummary &)> cb) override { cb({true, false, 0, {}, {}, {}}); }
+                void syncMailbox(const QString &, std::function<void(const SyncSummary &)> cb) override { cb({true, false, 0, {}, {}, {}}); }
+                void fetchMessageBody(const QString &, std::function<void(bool, const QString &)> cb) override { cb(true, {}); }
+                void downloadAttachment(const QString &, const QString &, std::function<void(bool, const QString &)> cb) override { cb(true, {}); }
+                void executeMutation(const OutboxOpRecord &op, std::function<void(const MutationOutcome &)> cb) override {
+                    const QJsonObject p = QJsonDocument::fromJson(op.payloadJson.toUtf8()).object();
+                    mutations.append({op.opType, p.value("labelRemoteId").toString()});
+                    cb({MutationOutcome::Succeeded, {}});
+                }
+                void sendMessage(const DraftRecord &, const IdentityRecord &,
+                                 std::function<void(const MutationOutcome &, const QString &)> cb) override {
+                    cb({MutationOutcome::Succeeded, {}}, "s1");
+                }
+                void startPush() override {}
+                void stopPush() override {}
+            };
+
+            MiniHttpServer aiServer;
+            aiServer.handler = [](const MiniHttpServer::Req &) -> QPair<int, QByteArray> {
+                const QJsonObject verdict{
+                    {"verdict", "likely_scam"},
+                    {"confidence", 0.97},
+                    {"red_flags", QJsonArray{"Gift card request + spoofed header"}},
+                    {"summary", "Confirmed gift-card phishing attempt."}};
+                const QJsonObject gem{
+                    {"candidates", QJsonArray{QJsonObject{
+                        {"content", QJsonObject{{"parts", QJsonArray{QJsonObject{
+                            {"text", QString::fromUtf8(QJsonDocument(verdict).toJson(QJsonDocument::Compact))}}}}}}}}}};
+                return {200, QJsonDocument(gem).toJson(QJsonDocument::Compact)};
+            };
+            QVERIFY(aiServer.start());
+
+            SyncEngine syncEngine(&db, &secrets);
+            auto *mockProv = new MockMutProvider(acc.id);
+            syncEngine.registerProviderForTest(acc.id, mockProv);
+
+            ScamShield shield(&db, &secrets, &syncEngine, false);
+            ScamShieldConfig cfg = shield.config();
+            cfg.enabled = true;
+            cfg.autoLabelEnabled = true;
+            cfg.autoLabelName = QStringLiteral("Scam Check");
+            cfg.desktopNotifications = false;
+            cfg.aiEnabled = true;
+            cfg.aiProvider = QStringLiteral("gemini");
+            shield.setConfig(cfg);
+            QVERIFY(shield.saveApiKey(QStringLiteral("gem-dup-guard-key"), QStringLiteral("gemini")));
+            shield.setEndpointOverrideForTest(
+                QStringLiteral("http://127.0.0.1:%1/v1beta/models/gemini-2.5-flash:generateContent")
+                    .arg(aiServer.serverPort()));
+
+            // 1. Suspicious email that ALREADY carries the "Scam Check" label from another machine
+            MessageRecord labeledScam;
+            labeledScam.accountId = acc.id;
+            labeledScam.remoteId = "m_labeled";
+            labeledScam.remoteThreadId = "th_labeled";
+            labeledScam.fromName = "Urgent Boss";
+            labeledScam.fromEmail = "ceo-fake@gmail.com";
+            labeledScam.authResults = "mx.fastmail.com; dmarc=fail spf=fail";
+            labeledScam.to = {{"Rob", "rob@example.me"}};
+            labeledScam.subject = "Quick favor - Apple gift card";
+            labeledScam.bodyText = "Please kindly buy a $200 Apple gift card right now and do not call.";
+            labeledScam.dateMs = QDateTime::currentMSecsSinceEpoch() - 2000;
+            labeledScam.remoteMailboxIds = {"mb_inbox", "mb_scam_check"};
+            QVERIFY(db.upsertMessagesBatch(acc.id, {labeledScam}, true));
+
+            QSignalSpy updatedSpy(&shield, &ScamShield::assessmentUpdated);
+            shield.scanRecentUnassessed(20);
+            QTest::qWait(150);
+
+            // Local heuristic assessment MUST be persisted & assessmentUpdated emitted,
+            // while automatic AI escalation and redundant add_label MUST be skipped.
+            const ScamAssessmentRecord localOnly = db.scamAssessment("acc_dup::m::m_labeled");
+            QCOMPARE(localOnly.effectiveRiskLevel(), QString("likely_scam"));
+            QVERIFY(localOnly.score >= 60);
+            QVERIFY(localOnly.aiVerdict.isEmpty());
+            QCOMPARE(updatedSpy.count(), 1);
+            QCOMPARE(updatedSpy.first().first().toString(), QString("acc_dup::t::th_labeled"));
+            QCOMPARE(aiServer.requests.size(), 0);
+            QVERIFY(mockProv->mutations.isEmpty());
+
+            // 2. Manual forceAi check MUST still invoke AI even though "Scam Check" is already applied
+            bool manualDone = false;
+            ScamAssessmentRecord manualRec;
+            shield.checkMessage("acc_dup::m::m_labeled", true, [&](const ScamAssessmentRecord &r, const QString &err) {
+                QVERIFY2(err.isEmpty(), qPrintable(err));
+                manualRec = r;
+                manualDone = true;
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(manualDone, 3000);
+            QCOMPARE(aiServer.requests.size(), 1);
+            QCOMPARE(manualRec.aiVerdict, QString("likely_scam"));
+            QVERIFY(manualRec.aiSummary.contains("gift-card"));
+            QVERIFY(mockProv->mutations.isEmpty()); // still no redundant add_label
+
+            // 3. Unlabeled suspicious message DOES still trigger automatic AI escalation + add_label
+            MessageRecord unlabeledScam = labeledScam;
+            unlabeledScam.remoteId = "m_unlabeled";
+            unlabeledScam.remoteThreadId = "th_unlabeled";
+            unlabeledScam.dateMs = QDateTime::currentMSecsSinceEpoch() - 1000;
+            unlabeledScam.remoteMailboxIds = {"mb_inbox"};
+            QVERIFY(db.upsertMessagesBatch(acc.id, {unlabeledScam}, true));
+
+            shield.scanRecentUnassessed(20);
+            QTRY_COMPARE_WITH_TIMEOUT(aiServer.requests.size(), 2, 3000);
+            QTRY_VERIFY_WITH_TIMEOUT(
+                mockProv->mutations.contains(QPair<QString, QString>{"add_label", "mb_scam_check"}), 2000);
+
+            // 4. Message with existing userVerdict == "safe" must never be re-flagged or re-labeled
+            MessageRecord userSafeMsg = unlabeledScam;
+            userSafeMsg.remoteId = "m_user_safe";
+            userSafeMsg.remoteThreadId = "th_user_safe";
+            userSafeMsg.dateMs = QDateTime::currentMSecsSinceEpoch() - 500;
+            userSafeMsg.remoteMailboxIds = {"mb_inbox"};
+            QVERIFY(db.upsertMessagesBatch(acc.id, {userSafeMsg}, true));
+
+            ScamAssessmentRecord safeRec;
+            safeRec.messageId = "acc_dup::m::m_user_safe";
+            safeRec.threadId = "acc_dup::t::th_user_safe";
+            safeRec.accountId = acc.id;
+            safeRec.riskLevel = QStringLiteral("safe");
+            safeRec.score = 0;
+            safeRec.userVerdict = QStringLiteral("safe");
+            safeRec.checkedAt = QDateTime::currentMSecsSinceEpoch();
+            QVERIFY(db.upsertScamAssessment(safeRec));
+
+            const int mutCountBefore = mockProv->mutations.size();
+            const int aiCountBefore = aiServer.requests.size();
+            const ScamAssessmentRecord localSafe = shield.analyzeMessageLocal(db.message("acc_dup::m::m_user_safe"));
+            QCOMPARE(localSafe.effectiveRiskLevel(), QString("safe"));
+            QVERIFY(!localSafe.isFlagged());
+
+            bool safeCheckDone = false;
+            ScamAssessmentRecord safeCheckRec;
+            shield.checkMessage("acc_dup::m::m_user_safe", false, [&](const ScamAssessmentRecord &r, const QString &err) {
+                QVERIFY2(err.isEmpty(), qPrintable(err));
+                safeCheckRec = r;
+                safeCheckDone = true;
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(safeCheckDone, 2000);
+            QCOMPARE(safeCheckRec.effectiveRiskLevel(), QString("safe"));
+            QCOMPARE(safeCheckRec.userVerdict, QString("safe"));
+            QCOMPARE(mockProv->mutations.size(), mutCountBefore);
+            QCOMPARE(aiServer.requests.size(), aiCountBefore);
+        }
+
+        // --- Part B: Multi-Machine Syncable State Export & Merge Boundary ---
+        {
+            DbStore dbA(dir.filePath("machine_a.db"));
+            DbStore dbB(dir.filePath("machine_b.db"));
+            QVERIFY(dbA.open());
+            QVERIFY(dbB.open());
+
+            auto seedAccountAndInbox = [](DbStore &db) {
+                AccountRecord acc;
+                acc.id = "acc_sync";
+                acc.provider = "fastmail_jmap";
+                acc.email = "rob@example.me";
+                QVERIFY(db.upsertAccount(acc));
+                MailboxRecord inb{"acc_sync::mb::in", acc.id, "in", "Inbox", "Inbox", {}, "inbox", {}, 0, 0, 0, 0};
+                QVERIFY(db.upsertMailboxes(acc.id, {inb}));
+            };
+            seedAccountAndInbox(dbA);
+            seedAccountAndInbox(dbB);
+
+            auto makeMsg = [](const QString &rid, const QString &rtid) {
+                MessageRecord m;
+                m.accountId = "acc_sync";
+                m.remoteId = rid;
+                m.remoteThreadId = rtid;
+                m.fromName = "Sender";
+                m.fromEmail = "sender@example.org";
+                m.to = {{"Rob", "rob@example.me"}};
+                m.subject = "Subject " + rid;
+                m.bodyText = "Body " + rid;
+                m.dateMs = 1700000000000LL;
+                m.remoteMailboxIds = {"in"};
+                return m;
+            };
+
+            const MessageRecord shared1 = makeMsg("m_shared_1", "th_1");
+            const MessageRecord shared2 = makeMsg("m_shared_2", "th_2");
+            const MessageRecord onlyOnA = makeMsg("m_only_on_a", "th_3");
+            const MessageRecord autoOnly = makeMsg("m_auto_only", "th_4");
+
+            QVERIFY(dbA.upsertMessagesBatch("acc_sync", {shared1, shared2, onlyOnA, autoOnly}, true));
+            // Machine B does NOT have m_only_on_a yet (tests FK safety during merge)
+            QVERIFY(dbB.upsertMessagesBatch("acc_sync", {shared1, shared2}, true));
+
+            // Populate Machine A syncable state + secrets
+            QVERIFY(dbA.trustScamSender("Alice@Trusted.Example"));
+            QVERIFY(dbA.trustScamSender("bob@trusted.example"));
+            QVERIFY(dbA.allowRemoteImages("sender", "News@Trusted.Example"));
+            QVERIFY(dbA.allowRemoteImages("thread", "acc_sync::t::th_1"));
+
+            // Whitelisted non-secret preferences
+            QVERIFY(dbA.setSetting("theme_mode", "dark"));
+            QVERIFY(dbA.setSetting("remote_images_default", "allow"));
+            QVERIFY(dbA.setSetting("notifications_enabled", "0"));
+            QVERIFY(dbA.setSetting("keep_in_tray", "0"));
+            QVERIFY(dbA.setSetting("event_reminders_enabled", "1"));
+            QVERIFY(dbA.setSetting("calendar_dedupe_events", "1"));
+            QVERIFY(dbA.setSetting("scam_shield_enabled", "1"));
+            QVERIFY(dbA.setSetting("scam_shield_auto_label", "1"));
+            QVERIFY(dbA.setSetting("scam_shield_label_name", "Phish Watch"));
+            QVERIFY(dbA.setSetting("scam_shield_notifications", "0"));
+            QVERIFY(dbA.setSetting("scam_shield_ai_provider", "openrouter"));
+            QVERIFY(dbA.setSetting("scam_shield_ai_model", "google/gemini-2.5-flash"));
+            QVERIFY(dbA.setSetting("mcp_allow_send", "0"));
+            QVERIFY(dbA.setSetting("mcp_allow_permanent_delete", "0"));
+
+            // Secret / non-whitelisted settings that MUST NEVER be exported
+            QVERIFY(dbA.setSetting("mcp_http_token", "super-secret-mcp-token-999"));
+            QVERIFY(dbA.setSetting("scam_shield_api_key_gemini", "AIza-SECRET-GEMINI-KEY"));
+            QVERIFY(dbA.setSetting("scam_shield_api_key_openai", "sk-SECRET-OPENAI-KEY"));
+            QVERIFY(dbA.setSetting("scam_shield_api_key_openrouter", "sk-or-SECRET-OR-KEY"));
+            QVERIFY(dbA.setSetting("unlisted_private_setting", "should-not-sync"));
+
+            // User verdicts on Machine A
+            ScamAssessmentRecord vShared1;
+            vShared1.messageId = "acc_sync::m::m_shared_1";
+            vShared1.threadId = "acc_sync::t::th_1";
+            vShared1.accountId = "acc_sync";
+            vShared1.riskLevel = "safe";
+            vShared1.score = 0;
+            vShared1.userVerdict = "safe";
+            vShared1.checkedAt = 5000;
+            QVERIFY(dbA.upsertScamAssessment(vShared1));
+
+            ScamAssessmentRecord vShared2;
+            vShared2.messageId = "acc_sync::m::m_shared_2";
+            vShared2.threadId = "acc_sync::t::th_2";
+            vShared2.accountId = "acc_sync";
+            vShared2.riskLevel = "likely_scam";
+            vShared2.score = 92;
+            vShared2.userVerdict = "scam";
+            vShared2.checkedAt = 4000;
+            QVERIFY(dbA.upsertScamAssessment(vShared2));
+
+            ScamAssessmentRecord vOnlyA;
+            vOnlyA.messageId = "acc_sync::m::m_only_on_a";
+            vOnlyA.threadId = "acc_sync::t::th_3";
+            vOnlyA.accountId = "acc_sync";
+            vOnlyA.riskLevel = "safe";
+            vOnlyA.score = 0;
+            vOnlyA.userVerdict = "safe";
+            vOnlyA.checkedAt = 6000;
+            QVERIFY(dbA.upsertScamAssessment(vOnlyA));
+
+            // Automatic assessment with NO user_verdict should NOT be exported in scam_user_verdicts
+            ScamAssessmentRecord vAutoOnly;
+            vAutoOnly.messageId = "acc_sync::m::m_auto_only";
+            vAutoOnly.threadId = "acc_sync::t::th_4";
+            vAutoOnly.accountId = "acc_sync";
+            vAutoOnly.riskLevel = "suspicious";
+            vAutoOnly.score = 40;
+            vAutoOnly.checkedAt = 7000;
+            QVERIFY(dbA.upsertScamAssessment(vAutoOnly));
+
+            const QJsonObject snap = dbA.exportSyncableState(0);
+            QCOMPARE(snap.value("schema_version").toInt(), 1);
+            QVERIFY(snap.value("exported_at").toInteger() > 0);
+            QCOMPARE(snap.value("scam_trusted_senders").toArray().size(), 2);
+            QCOMPARE(snap.value("remote_image_allowlist").toArray().size(), 2);
+            QCOMPARE(snap.value("scam_user_verdicts").toArray().size(), 3);
+
+            // Verify ZERO secrets or non-whitelisted keys appear anywhere in the exported snapshot
+            const QByteArray snapJson = QJsonDocument(snap).toJson(QJsonDocument::Compact);
+            QVERIFY(!snapJson.contains("mcp_http_token"));
+            QVERIFY(!snapJson.contains("super-secret-mcp-token-999"));
+            QVERIFY(!snapJson.contains("scam_shield_api_key"));
+            QVERIFY(!snapJson.contains("AIza-SECRET-GEMINI-KEY"));
+            QVERIFY(!snapJson.contains("sk-SECRET-OPENAI-KEY"));
+            QVERIFY(!snapJson.contains("sk-or-SECRET-OR-KEY"));
+            QVERIFY(!snapJson.contains("unlisted_private_setting"));
+
+            const QJsonObject exportedPrefs = snap.value("preferences").toObject();
+            QCOMPARE(exportedPrefs.size(), 14);
+            QCOMPARE(exportedPrefs.value("theme_mode").toString(), QString("dark"));
+            QCOMPARE(exportedPrefs.value("scam_shield_label_name").toString(), QString("Phish Watch"));
+            QCOMPARE(exportedPrefs.value("scam_shield_ai_provider").toString(), QString("openrouter"));
+
+            // Verify sinceMs delta filtering
+            const QJsonObject deltaSnap = dbA.exportSyncableState(5500);
+            QCOMPARE(deltaSnap.value("scam_user_verdicts").toArray().size(), 1);
+            QCOMPARE(deltaSnap.value("scam_user_verdicts").toArray().first().toObject().value("message_id").toString(),
+                     QString("acc_sync::m::m_only_on_a"));
+            const QJsonObject futureSnap = dbA.exportSyncableState(QDateTime::currentMSecsSinceEpoch() + 60000);
+            QVERIFY(futureSnap.value("scam_trusted_senders").toArray().isEmpty());
+            QVERIFY(futureSnap.value("remote_image_allowlist").toArray().isEmpty());
+            QVERIFY(futureSnap.value("scam_user_verdicts").toArray().isEmpty());
+
+            // Pre-populate Machine B with:
+            // - an older local assessment on m_shared_1 (checkedAt=2000 < incoming 5000 -> incoming wins)
+            // - a newer local verdict on m_shared_2 (checkedAt=9000 > incoming 4000 -> local wins)
+            ScamAssessmentRecord bOldShared1;
+            bOldShared1.messageId = "acc_sync::m::m_shared_1";
+            bOldShared1.threadId = "acc_sync::t::th_1";
+            bOldShared1.accountId = "acc_sync";
+            bOldShared1.riskLevel = "likely_scam";
+            bOldShared1.score = 85;
+            bOldShared1.checkedAt = 2000;
+            QVERIFY(dbB.upsertScamAssessment(bOldShared1));
+
+            ScamAssessmentRecord bNewShared2;
+            bNewShared2.messageId = "acc_sync::m::m_shared_2";
+            bNewShared2.threadId = "acc_sync::t::th_2";
+            bNewShared2.accountId = "acc_sync";
+            bNewShared2.riskLevel = "safe";
+            bNewShared2.score = 0;
+            bNewShared2.userVerdict = "safe";
+            bNewShared2.checkedAt = 9000;
+            QVERIFY(dbB.upsertScamAssessment(bNewShared2));
+
+            // Attempt secret injection via tampered snapshot preferences
+            QJsonObject tamperedSnap = snap;
+            QJsonObject tamperedPrefs = tamperedSnap.value("preferences").toObject();
+            tamperedPrefs.insert("mcp_http_token", "injected-evil-token");
+            tamperedPrefs.insert("scam_shield_api_key_gemini", "injected-evil-key");
+            tamperedSnap.insert("preferences", tamperedPrefs);
+
+            // Merge twice to verify idempotency and FK safety
+            QVERIFY(dbB.mergeSyncableState(tamperedSnap));
+            QVERIFY(dbB.mergeSyncableState(tamperedSnap));
+
+            // Verify merged trusted senders & remote image allowlist
+            QVERIFY(dbB.isScamSenderTrusted("alice@trusted.example"));
+            QVERIFY(dbB.isScamSenderTrusted("bob@trusted.example"));
+            QVERIFY(dbB.allowedRemoteImages("sender").contains("news@trusted.example"));
+            QVERIFY(dbB.allowedRemoteImages("thread").contains("acc_sync::t::th_1"));
+
+            // Verify whitelisted preferences applied and injected secrets rejected
+            QCOMPARE(dbB.setting("theme_mode"), QString("dark"));
+            QCOMPARE(dbB.setting("remote_images_default"), QString("allow"));
+            QCOMPARE(dbB.setting("scam_shield_label_name"), QString("Phish Watch"));
+            QCOMPARE(dbB.setting("scam_shield_ai_provider"), QString("openrouter"));
+            QCOMPARE(dbB.setting("mcp_allow_send"), QString("0"));
+            QVERIFY(dbB.setting("mcp_http_token").isEmpty());
+            QVERIFY(dbB.setting("scam_shield_api_key_gemini").isEmpty());
+
+            // Verify FK-safe skip for message not yet on Machine B
+            QVERIFY(dbB.scamAssessment("acc_sync::m::m_only_on_a").messageId.isEmpty());
+
+            // Verify timestamp conflict resolution on verdicts
+            const ScamAssessmentRecord bRes1 = dbB.scamAssessment("acc_sync::m::m_shared_1");
+            QCOMPARE(bRes1.userVerdict, QString("safe"));
+            QCOMPARE(bRes1.effectiveRiskLevel(), QString("safe"));
+            QCOMPARE(bRes1.checkedAt, qint64(5000));
+
+            const ScamAssessmentRecord bRes2 = dbB.scamAssessment("acc_sync::m::m_shared_2");
+            QCOMPARE(bRes2.userVerdict, QString("safe"));
+            QCOMPARE(bRes2.checkedAt, qint64(9000));
+
+            // Now send an even newer verdict for m_shared_2 (checked_at=12000 > 9000) -> updates cleanly
+            QJsonObject newerSnap;
+            newerSnap.insert("schema_version", 1);
+            newerSnap.insert("scam_user_verdicts", QJsonArray{QJsonObject{
+                {"message_id", "acc_sync::m::m_shared_2"},
+                {"thread_id", "acc_sync::t::th_2"},
+                {"account_id", "acc_sync"},
+                {"user_verdict", "scam"},
+                {"checked_at", 12000}}});
+            QVERIFY(dbB.mergeSyncableState(newerSnap));
+            const ScamAssessmentRecord bRes2Updated = dbB.scamAssessment("acc_sync::m::m_shared_2");
+            QCOMPARE(bRes2Updated.userVerdict, QString("scam"));
+            QCOMPARE(bRes2Updated.effectiveRiskLevel(), QString("likely_scam"));
+            QCOMPARE(bRes2Updated.checkedAt, qint64(12000));
+
+            // Unsupported future schema_version must be rejected
+            QJsonObject badVer;
+            badVer.insert("schema_version", 99);
+            QVERIFY(!dbB.mergeSyncableState(badVer));
+        }
+    }
+
+    void otpDetectionAndFalsePositives() {
+        // USPS MFA passcode layout (matches real-world email)
+        const QString uspsBody =
+            "Your Multifactor Authentication (MFA) Temporary Passcode\n\n"
+            "Your one-time passcode:\n"
+            "508816\n\n"
+            "For security reasons, this code will expire in 10 minutes.\n"
+            "Copyright 2026 USPS. All Rights Reserved.";
+        QCOMPARE(OtpDetector::extractCode("USPS.com Multifactor Authentication", uspsBody),
+                 QString("508816"));
+
+        // HTML-only email
+        const QString htmlOnly =
+            "<html><body><h2>Sign-in verification</h2>"
+            "<p>Use verification code <strong>739204</strong> to continue.</p>"
+            "<p style=\"color:#123456\">Valid for 15 minutes.</p></body></html>";
+        QCOMPARE(OtpDetector::extractCode("Your verification code", {}, htmlOnly),
+                 QString("739204"));
+
+        // Google G-prefixed and spaced/hyphenated codes
+        QCOMPARE(OtpDetector::extractCode("Google Verification", "G-482913 is your Google verification code."),
+                 QString("482913"));
+        QCOMPARE(OtpDetector::extractCode("Login code", "Enter 482-913 to verify your account."),
+                 QString("482913"));
+        QCOMPARE(OtpDetector::extractCode("Security code", "Your OTP is 482 913."),
+                 QString("482913"));
+
+        // Uppercase alphanumeric 2FA code
+        QCOMPARE(OtpDetector::extractCode("Steam Guard", "Your 2FA code is A9F3K2."),
+                 QString("A9F3K2"));
+
+        // False positives must return empty
+        QCOMPARE(OtpDetector::extractCode("Weekend flight itinerary",
+                                          "Booking reference K9X4LM is confirmed for Friday morning."),
+                 QString());
+        QCOMPARE(OtpDetector::extractCode("November build runners invoice #INV-8841",
+                                          "Total due: $18.40 (Auto-paid)."),
+                 QString());
+        QCOMPARE(OtpDetector::extractCode("Spring Sale!",
+                                          "Use promo code 508816 for 20% off your next order."),
+                 QString());
+        QCOMPARE(OtpDetector::extractCode("Shipping update",
+                                          "Your ZIP code 94107 is eligible for same-day delivery."),
+                 QString());
+        QCOMPARE(OtpDetector::extractCode("CI summary",
+                                          "Claude Code build 482913 passed all checks."),
+                 QString());
+        QCOMPARE(OtpDetector::extractCode("Support callback",
+                                          "Call our verification desk at 800-555-1234."),
+                 QString());
+
+        // Drafts should not trigger OTP extraction
+        MessageRecord draft;
+        draft.isDraft = true;
+        draft.subject = "Verification code";
+        draft.bodyText = "Your verification code is 654321.";
+        QCOMPARE(OtpDetector::extractCode(draft), QString());
+    }
+
+    void otpNotificationActionsAndReaderBar() {
+        // 1. Verify notification payloads for non-Omarchy vs Omarchy notification servers
+        const OtpNotificationPayload stdPayload = DesktopIntegration::buildOtpNotification(
+            "USPostalService@usps.com", "USPS.com Multifactor Authentication", "508816", false);
+        QCOMPARE(stdPayload.summary, QString("USPostalService@usps.com"));
+        QVERIFY(stdPayload.body.contains("508816"));
+        QVERIFY(stdPayload.body.contains("USPS.com Multifactor Authentication"));
+        QVERIFY(stdPayload.actions.contains("default"));
+        QVERIFY(stdPayload.actions.contains("copy_code"));
+        QVERIFY(stdPayload.actions.contains("copy_and_delete"));
+
+        const OtpNotificationPayload omarchyPayload = DesktopIntegration::buildOtpNotification(
+            "USPostalService@usps.com", "USPS.com Multifactor Authentication", "508816", true);
+        QVERIFY(omarchyPayload.body.contains("One-time code: 508816"));
+        QVERIFY(omarchyPayload.actions.contains("default"));
+        QVERIFY(!omarchyPayload.actions.contains("copy_code"));
+        QVERIFY(omarchyPayload.actions.contains("copy_and_delete"));
+
+        // 2. End-to-end notification router + Backend + QML ReaderPane bar
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        DbStore db(dir.path() + "/otp_test.db");
+        QVERIFY(db.open());
+        InMemorySecretStore secrets;
+
+        AccountRecord acc;
+        acc.id = "acc_otp";
+        acc.provider = "fastmail_jmap";
+        acc.displayName = "OTP Tester";
+        acc.email = "otp@example.com";
+        db.upsertAccount(acc);
+        db.upsertMailboxes(acc.id, {
+            {"acc_otp::mb::inbox", acc.id, "mb_inbox", "Inbox", "Inbox", {}, "inbox", {}, 0, 2, 2, 0},
+            {"acc_otp::mb::trash", acc.id, "mb_trash", "Trash", "Trash", {}, "trash", {}, 1, 0, 0, 0},
+        }, true);
+
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        MessageRecord otpMsg;
+        otpMsg.accountId = acc.id;
+        otpMsg.remoteId = "m_usps";
+        otpMsg.remoteThreadId = "t_usps";
+        otpMsg.threadId = "acc_otp::t::t_usps";
+        otpMsg.fromName = "USPostalService@usps.com";
+        otpMsg.fromEmail = "USPostalService@usps.com";
+        otpMsg.subject = "USPS.com Multifactor Authentication";
+        otpMsg.bodyText = "Your one-time passcode:\n508816\nThis code will expire in 10 minutes.";
+        otpMsg.snippet = "Your one-time passcode: 508816";
+        otpMsg.dateMs = now;
+        otpMsg.isRead = false;
+        otpMsg.remoteMailboxIds = {"mb_inbox"};
+
+        MessageRecord otpMsg2 = otpMsg;
+        otpMsg2.remoteId = "m_xfinity";
+        otpMsg2.remoteThreadId = "t_xfinity";
+        otpMsg2.threadId = "acc_otp::t::t_xfinity";
+        otpMsg2.fromName = "Xfinity";
+        otpMsg2.fromEmail = "alerts@xfinity.com";
+        otpMsg2.subject = "We received your phone number transfer request.";
+        otpMsg2.bodyText = "We're sending you a verification code: 914270";
+        otpMsg2.snippet = "We're sending you a verification code: 914270";
+        otpMsg2.dateMs = now - 60000;
+
+        MessageRecord normalMsg;
+        normalMsg.accountId = acc.id;
+        normalMsg.remoteId = "m_normal";
+        normalMsg.remoteThreadId = "t_normal";
+        normalMsg.threadId = "acc_otp::t::t_normal";
+        normalMsg.fromName = "Newsletter";
+        normalMsg.fromEmail = "news@example.com";
+        normalMsg.subject = "Weekly digest";
+        normalMsg.bodyText = "Here are the top stories from this week.";
+        normalMsg.snippet = "Here are the top stories";
+        normalMsg.dateMs = now - 120000;
+        normalMsg.isRead = false;
+        normalMsg.remoteMailboxIds = {"mb_inbox"};
+
+        QVERIFY(db.upsertMessagesBatch(acc.id, {otpMsg, otpMsg2, normalMsg}, true));
+
+        Theme theme;
+        Translator translator;
+        Backend backend(&theme, &db, &secrets, nullptr, false, false);
+        QSignalSpy showSpy(&backend, &Backend::showWindowRequested);
+
+        auto *router = DesktopIntegration::notificationRouter();
+        router->clearForTest();
+
+        // Notification "copy_code": copies code, does NOT trash, does NOT steal focus
+        router->trackNotification(101, "508816", "acc_otp::t::t_usps");
+        router->handleAction(101, "copy_code");
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("508816"));
+        QCOMPARE(showSpy.count(), 0);
+        {
+            const ThreadRecord t = db.thread("acc_otp::t::t_usps");
+            bool inTrash = false;
+            for (const auto &lb : t.labels)
+                if (lb.role == "trash")
+                    inTrash = true;
+            QVERIFY(!inTrash);
+        }
+
+        // Notification "copy_and_delete": copies code AND moves thread to Trash without stealing focus
+        router->trackNotification(102, "914270", "acc_otp::t::t_xfinity");
+        router->handleAction(102, "copy_and_delete");
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("914270"));
+        QCOMPARE(showSpy.count(), 0);
+        {
+            const ThreadRecord t = db.thread("acc_otp::t::t_xfinity");
+            bool inTrash = false;
+            for (const auto &lb : t.labels)
+                if (lb.role == "trash")
+                    inTrash = true;
+            QVERIFY(inTrash);
+            const auto ops = db.pendingOutboxOps(acc.id);
+            QVERIFY(!ops.isEmpty());
+            QCOMPARE(ops.last().opType, QString("trash"));
+        }
+
+        // Notification "default" click: selects thread and raises window
+        router->trackNotification(103, "508816", "acc_otp::t::t_usps");
+        router->handleAction(103, "default");
+        QCOMPARE(backend.selectedThreadId(), QString("acc_otp::t::t_usps"));
+        QCOMPARE(showSpy.count(), 1);
+        router->clearForTest();
+
+        // 3. Verify ReaderPane QML OTP bar visibility and buttons
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        QObject *root = engine.rootObjects().first();
+        QQuickItem *otpBar = root->findChild<QQuickItem *>("otpCodeBar");
+        QVERIFY(otpBar);
+        QObject *otpVal = root->findChild<QObject *>("otpCodeValueLabel");
+        QVERIFY(otpVal);
+        QVERIFY(root->findChild<QObject *>("copyOtpBtn") != nullptr);
+        QVERIFY(root->findChild<QObject *>("copyAndDeleteOtpBtn") != nullptr);
+
+        backend.selectThread("acc_otp::t::t_normal");
+        QCOMPARE(backend.selectedThreadOtpCode(), QString());
+        QVERIFY(!otpBar->property("visible").toBool());
+
+        backend.selectThread("acc_otp::t::t_usps");
+        QCOMPARE(backend.selectedThreadOtpCode(), QString("508816"));
+        QVERIFY(otpBar->property("visible").toBool());
+        QCOMPARE(otpVal->property("text").toString(), QString("508816"));
+
+        QGuiApplication::clipboard()->setText("cleared");
+        backend.copySelectedOtpCode();
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("508816"));
+        QCOMPARE(backend.selectedThreadId(), QString("acc_otp::t::t_usps"));
+
+        QGuiApplication::clipboard()->setText("cleared2");
+        backend.copyAndDeleteSelectedOtp();
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("508816"));
+        {
+            const ThreadRecord t = db.thread("acc_otp::t::t_usps");
+            bool inTrash = false;
+            for (const auto &lb : t.labels)
+                if (lb.role == "trash")
+                    inTrash = true;
+            QVERIFY(inTrash);
         }
     }
 };

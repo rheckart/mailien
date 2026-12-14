@@ -82,6 +82,9 @@ struct MessageRecord {
     QString rfcMessageId;
     QString inReplyTo;
     QString referencesHdr;
+    QString replyToEmail;
+    QString returnPath;
+    QString authResults;
     QString fromName;
     QString fromEmail;
     QList<EmailAddress> to;
@@ -158,5 +161,34 @@ struct CorrespondentRecord {
         if (name.trimmed().isEmpty())
             return email;
         return QString("%1 <%2>").arg(name.trimmed(), email);
+    }
+};
+
+struct ScamAssessmentRecord {
+    QString messageId;
+    QString threadId;
+    QString accountId;
+    QString riskLevel; // "safe", "suspicious", "likely_scam"
+    int score = 0;     // 0..100
+    QStringList reasons;
+    QString aiVerdict; // "", "safe", "suspicious", "likely_scam"
+    QString aiSummary;
+    QString aiProvider;
+    QString userVerdict; // "", "safe", "scam"
+    qint64 checkedAt = 0;
+
+    QString effectiveRiskLevel() const {
+        if (userVerdict == QLatin1String("safe"))
+            return QStringLiteral("safe");
+        if (userVerdict == QLatin1String("scam"))
+            return QStringLiteral("likely_scam");
+        if (!aiVerdict.isEmpty())
+            return aiVerdict;
+        return riskLevel.isEmpty() ? QStringLiteral("safe") : riskLevel;
+    }
+
+    bool isFlagged() const {
+        const QString eff = effectiveRiskLevel();
+        return eff == QLatin1String("suspicious") || eff == QLatin1String("likely_scam");
     }
 };

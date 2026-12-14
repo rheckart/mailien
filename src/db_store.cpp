@@ -524,6 +524,28 @@ bool DbStore::initSchema(QString *errorOut) {
             PRIMARY KEY (kind, value)
         );
 
+        CREATE TABLE IF NOT EXISTS scam_assessments (
+            message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+            thread_id TEXT NOT NULL,
+            account_id TEXT NOT NULL,
+            risk_level TEXT NOT NULL DEFAULT 'safe',
+            score INTEGER NOT NULL DEFAULT 0,
+            reasons_json TEXT,
+            ai_verdict TEXT,
+            ai_summary TEXT,
+            ai_provider TEXT,
+            user_verdict TEXT,
+            checked_at INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_scam_thread ON scam_assessments(thread_id);
+        CREATE INDEX IF NOT EXISTS idx_scam_risk ON scam_assessments(risk_level, checked_at DESC);
+
+        CREATE TABLE IF NOT EXISTS scam_trusted_senders (
+            sender_email TEXT PRIMARY KEY,
+            created_at INTEGER NOT NULL DEFAULT 0
+        );
+
         CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
             subject,
             from_name,
@@ -551,9 +573,26 @@ bool DbStore::initSchema(QString *errorOut) {
             VALUES (new.rowid, new.subject, new.from_name, new.from_email, new.to_text, new.body_text);
         END;
 
-        PRAGMA user_version = 1;
+        PRAGMA user_version = 2;
     )sql";
-    return exec(QString::fromUtf8(schema), errorOut);
+    if (!exec(QString::fromUtf8(schema), errorOut))
+        return false;
+
+    // Idempotent column migrations for existing databases.
+    QSet<QString> msgCols;
+    sqlite3_stmt *pragmaStmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "PRAGMA table_info(messages);", -1, &pragmaStmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(pragmaStmt) == SQLITE_ROW)
+            msgCols.insert(textCol(pragmaStmt, 1));
+        sqlite3_finalize(pragmaStmt);
+    }
+    if (!msgCols.contains(QStringLiteral("reply_to_email")))
+        exec(QStringLiteral("ALTER TABLE messages ADD COLUMN reply_to_email TEXT DEFAULT '';"));
+    if (!msgCols.contains(QStringLiteral("return_path")))
+        exec(QStringLiteral("ALTER TABLE messages ADD COLUMN return_path TEXT DEFAULT '';"));
+    if (!msgCols.contains(QStringLiteral("auth_results")))
+        exec(QStringLiteral("ALTER TABLE messages ADD COLUMN auth_results TEXT DEFAULT '';"));
+    return true;
 }
 
 QString DbStore::emailListToJson(const QList<EmailAddress> &list) {
@@ -1279,16 +1318,20 @@ bool DbStore::upsertMessagesBatch(const QString &accountId, const QList<MessageR
     )sql";
     const char *msgSql = R"sql(
         INSERT INTO messages(id, account_id, thread_id, remote_id, remote_thread_id, rfc_message_id,
-                             in_reply_to, references_hdr, from_name, from_email, to_json, cc_json, bcc_json,
+                             in_reply_to, references_hdr, reply_to_email, return_path, auth_results,
+                             from_name, from_email, to_json, cc_json, bcc_json,
                              to_text, subject, snippet, body_text, body_html, date_ms, is_read, is_starred,
                              is_draft, has_attachments, has_remote_images, size_bytes)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(account_id, remote_id) DO UPDATE SET
             thread_id = excluded.thread_id,
             remote_thread_id = excluded.remote_thread_id,
             rfc_message_id = CASE WHEN excluded.rfc_message_id != '' THEN excluded.rfc_message_id ELSE messages.rfc_message_id END,
             in_reply_to = CASE WHEN excluded.in_reply_to != '' THEN excluded.in_reply_to ELSE messages.in_reply_to END,
             references_hdr = CASE WHEN excluded.references_hdr != '' THEN excluded.references_hdr ELSE messages.references_hdr END,
+            reply_to_email = CASE WHEN excluded.reply_to_email != '' THEN excluded.reply_to_email ELSE messages.reply_to_email END,
+            return_path = CASE WHEN excluded.return_path != '' THEN excluded.return_path ELSE messages.return_path END,
+            auth_results = CASE WHEN excluded.auth_results != '' THEN excluded.auth_results ELSE messages.auth_results END,
             from_name = excluded.from_name,
             from_email = excluded.from_email,
             to_json = excluded.to_json,
@@ -1357,23 +1400,26 @@ bool DbStore::upsertMessagesBatch(const QString &accountId, const QList<MessageR
         bindStr(msgStmt, 6, msg.rfcMessageId);
         bindStr(msgStmt, 7, msg.inReplyTo);
         bindStr(msgStmt, 8, msg.referencesHdr);
-        bindStr(msgStmt, 9, msg.fromName);
-        bindStr(msgStmt, 10, msg.fromEmail);
-        bindStr(msgStmt, 11, emailListToJson(msg.to));
-        bindStr(msgStmt, 12, emailListToJson(msg.cc));
-        bindStr(msgStmt, 13, emailListToJson(msg.bcc));
-        bindStr(msgStmt, 14, toText);
-        bindStr(msgStmt, 15, msg.subject);
-        bindStr(msgStmt, 16, msg.snippet);
-        bindStr(msgStmt, 17, msg.bodyText);
-        bindStr(msgStmt, 18, msg.bodyHtml);
-        sqlite3_bind_int64(msgStmt, 19, msg.dateMs);
-        sqlite3_bind_int(msgStmt, 20, msg.isRead ? 1 : 0);
-        sqlite3_bind_int(msgStmt, 21, msg.isStarred ? 1 : 0);
-        sqlite3_bind_int(msgStmt, 22, msg.isDraft ? 1 : 0);
-        sqlite3_bind_int(msgStmt, 23, (msg.hasAttachments || !msg.attachments.isEmpty()) ? 1 : 0);
-        sqlite3_bind_int(msgStmt, 24, msg.hasRemoteImages ? 1 : 0);
-        sqlite3_bind_int64(msgStmt, 25, msg.sizeBytes);
+        bindStr(msgStmt, 9, msg.replyToEmail);
+        bindStr(msgStmt, 10, msg.returnPath);
+        bindStr(msgStmt, 11, msg.authResults);
+        bindStr(msgStmt, 12, msg.fromName);
+        bindStr(msgStmt, 13, msg.fromEmail);
+        bindStr(msgStmt, 14, emailListToJson(msg.to));
+        bindStr(msgStmt, 15, emailListToJson(msg.cc));
+        bindStr(msgStmt, 16, emailListToJson(msg.bcc));
+        bindStr(msgStmt, 17, toText);
+        bindStr(msgStmt, 18, msg.subject);
+        bindStr(msgStmt, 19, msg.snippet);
+        bindStr(msgStmt, 20, msg.bodyText);
+        bindStr(msgStmt, 21, msg.bodyHtml);
+        sqlite3_bind_int64(msgStmt, 22, msg.dateMs);
+        sqlite3_bind_int(msgStmt, 23, msg.isRead ? 1 : 0);
+        sqlite3_bind_int(msgStmt, 24, msg.isStarred ? 1 : 0);
+        sqlite3_bind_int(msgStmt, 25, msg.isDraft ? 1 : 0);
+        sqlite3_bind_int(msgStmt, 26, (msg.hasAttachments || !msg.attachments.isEmpty()) ? 1 : 0);
+        sqlite3_bind_int(msgStmt, 27, msg.hasRemoteImages ? 1 : 0);
+        sqlite3_bind_int64(msgStmt, 28, msg.sizeBytes);
         if (sqlite3_step(msgStmt) != SQLITE_DONE) {
             sqlite3_finalize(thStmt);
             sqlite3_finalize(msgStmt);
@@ -1882,7 +1928,8 @@ QList<MessageRecord> DbStore::threadMessages(const QString &threadId) const {
         SELECT id, account_id, thread_id, remote_id, remote_thread_id, rfc_message_id,
                in_reply_to, references_hdr, from_name, from_email, to_json, cc_json, bcc_json,
                subject, snippet, body_text, body_html, date_ms, is_read, is_starred, is_draft,
-               has_attachments, has_remote_images, size_bytes
+               has_attachments, has_remote_images, size_bytes,
+               COALESCE(reply_to_email, ''), COALESCE(return_path, ''), COALESCE(auth_results, '')
         FROM messages WHERE thread_id = ? ORDER BY date_ms ASC;
     )sql";
     sqlite3_stmt *stmt = nullptr;
@@ -1915,6 +1962,9 @@ QList<MessageRecord> DbStore::threadMessages(const QString &threadId) const {
         m.hasAttachments = sqlite3_column_int(stmt, 21) != 0;
         m.hasRemoteImages = sqlite3_column_int(stmt, 22) != 0;
         m.sizeBytes = sqlite3_column_int64(stmt, 23);
+        m.replyToEmail = textCol(stmt, 24);
+        m.returnPath = textCol(stmt, 25);
+        m.authResults = textCol(stmt, 26);
         out << m;
     }
     sqlite3_finalize(stmt);
@@ -1937,7 +1987,8 @@ MessageRecord DbStore::message(const QString &messageId) const {
         SELECT id, account_id, thread_id, remote_id, remote_thread_id, rfc_message_id,
                in_reply_to, references_hdr, from_name, from_email, to_json, cc_json, bcc_json,
                subject, snippet, body_text, body_html, date_ms, is_read, is_starred, is_draft,
-               has_attachments, has_remote_images, size_bytes
+               has_attachments, has_remote_images, size_bytes,
+               COALESCE(reply_to_email, ''), COALESCE(return_path, ''), COALESCE(auth_results, '')
         FROM messages WHERE id = ?;
     )sql";
     sqlite3_stmt *stmt = nullptr;
@@ -1969,6 +2020,9 @@ MessageRecord DbStore::message(const QString &messageId) const {
         m.hasAttachments = sqlite3_column_int(stmt, 21) != 0;
         m.hasRemoteImages = sqlite3_column_int(stmt, 22) != 0;
         m.sizeBytes = sqlite3_column_int64(stmt, 23);
+        m.replyToEmail = textCol(stmt, 24);
+        m.returnPath = textCol(stmt, 25);
+        m.authResults = textCol(stmt, 26);
         m.labels = labelsForMessage(m.id);
         for (const auto &lb : m.labels)
             m.remoteMailboxIds << lb.remoteId;
@@ -3691,4 +3745,753 @@ bool DbStore::deleteContact(const QString &contactId) {
     const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
     sqlite3_finalize(stmt);
     return ok;
+}
+
+namespace {
+
+ScamAssessmentRecord readScamAssessmentRow(sqlite3_stmt *stmt) {
+    ScamAssessmentRecord rec;
+    rec.messageId = textCol(stmt, 0);
+    rec.threadId = textCol(stmt, 1);
+    rec.accountId = textCol(stmt, 2);
+    rec.riskLevel = textCol(stmt, 3);
+    rec.score = sqlite3_column_int(stmt, 4);
+    const QJsonArray arr = QJsonDocument::fromJson(textCol(stmt, 5).toUtf8()).array();
+    for (const auto &v : arr) {
+        const QString s = v.toString().trimmed();
+        if (!s.isEmpty())
+            rec.reasons << s;
+    }
+    rec.aiVerdict = textCol(stmt, 6);
+    rec.aiSummary = textCol(stmt, 7);
+    rec.aiProvider = textCol(stmt, 8);
+    rec.userVerdict = textCol(stmt, 9);
+    rec.checkedAt = sqlite3_column_int64(stmt, 10);
+    return rec;
+}
+
+int riskSeverity(const QString &risk) {
+    if (risk == QLatin1String("likely_scam"))
+        return 2;
+    if (risk == QLatin1String("suspicious"))
+        return 1;
+    return 0;
+}
+
+} // namespace
+
+bool DbStore::upsertScamAssessment(const ScamAssessmentRecord &rec) {
+    QMutexLocker lock(&m_mutex);
+    if (!m_db || rec.messageId.isEmpty())
+        return false;
+    QJsonArray reasonsArr;
+    for (const QString &r : rec.reasons)
+        reasonsArr.append(r);
+    const QString reasonsJson = QString::fromUtf8(QJsonDocument(reasonsArr).toJson(QJsonDocument::Compact));
+
+    const char *sql = R"sql(
+        INSERT INTO scam_assessments(message_id, thread_id, account_id, risk_level, score,
+                                     reasons_json, ai_verdict, ai_summary, ai_provider, user_verdict, checked_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(message_id) DO UPDATE SET
+            thread_id = excluded.thread_id,
+            account_id = excluded.account_id,
+            risk_level = excluded.risk_level,
+            score = excluded.score,
+            reasons_json = excluded.reasons_json,
+            ai_verdict = CASE WHEN excluded.ai_verdict != '' THEN excluded.ai_verdict ELSE scam_assessments.ai_verdict END,
+            ai_summary = CASE WHEN excluded.ai_summary != '' THEN excluded.ai_summary ELSE scam_assessments.ai_summary END,
+            ai_provider = CASE WHEN excluded.ai_provider != '' THEN excluded.ai_provider ELSE scam_assessments.ai_provider END,
+            user_verdict = CASE WHEN excluded.user_verdict != '' THEN excluded.user_verdict ELSE scam_assessments.user_verdict END,
+            checked_at = excluded.checked_at;
+    )sql";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    bindStr(stmt, 1, rec.messageId);
+    bindStr(stmt, 2, rec.threadId);
+    bindStr(stmt, 3, rec.accountId);
+    bindStr(stmt, 4, rec.riskLevel.isEmpty() ? QStringLiteral("safe") : rec.riskLevel);
+    sqlite3_bind_int(stmt, 5, rec.score);
+    bindStr(stmt, 6, reasonsJson);
+    bindStr(stmt, 7, rec.aiVerdict);
+    bindStr(stmt, 8, rec.aiSummary);
+    bindStr(stmt, 9, rec.aiProvider);
+    bindStr(stmt, 10, rec.userVerdict);
+    sqlite3_bind_int64(stmt, 11, rec.checkedAt > 0 ? rec.checkedAt : QDateTime::currentMSecsSinceEpoch());
+    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+ScamAssessmentRecord DbStore::scamAssessment(const QString &messageId) const {
+    QMutexLocker lock(&m_mutex);
+    ScamAssessmentRecord rec;
+    if (!m_db || messageId.isEmpty())
+        return rec;
+    const char *sql =
+        "SELECT message_id, thread_id, account_id, risk_level, score, reasons_json, "
+        "COALESCE(ai_verdict,''), COALESCE(ai_summary,''), COALESCE(ai_provider,''), "
+        "COALESCE(user_verdict,''), checked_at "
+        "FROM scam_assessments WHERE message_id = ?;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return rec;
+    bindStr(stmt, 1, messageId);
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+        rec = readScamAssessmentRow(stmt);
+    sqlite3_finalize(stmt);
+    return rec;
+}
+
+ScamAssessmentRecord DbStore::threadScamAssessment(const QString &threadId) const {
+    QMutexLocker lock(&m_mutex);
+    ScamAssessmentRecord best;
+    if (!m_db || threadId.isEmpty())
+        return best;
+    const char *sql =
+        "SELECT message_id, thread_id, account_id, risk_level, score, reasons_json, "
+        "COALESCE(ai_verdict,''), COALESCE(ai_summary,''), COALESCE(ai_provider,''), "
+        "COALESCE(user_verdict,''), checked_at "
+        "FROM scam_assessments WHERE thread_id = ? ORDER BY checked_at DESC;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return best;
+    bindStr(stmt, 1, threadId);
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const ScamAssessmentRecord cur = readScamAssessmentRow(stmt);
+        if (best.messageId.isEmpty()
+            || riskSeverity(cur.effectiveRiskLevel()) > riskSeverity(best.effectiveRiskLevel())
+            || (riskSeverity(cur.effectiveRiskLevel()) == riskSeverity(best.effectiveRiskLevel()) && cur.score > best.score)) {
+            best = cur;
+        }
+    }
+    sqlite3_finalize(stmt);
+    return best;
+}
+
+QList<ScamAssessmentRecord> DbStore::flaggedScamAssessments(int limit) const {
+    QMutexLocker lock(&m_mutex);
+    QList<ScamAssessmentRecord> out;
+    if (!m_db)
+        return out;
+    const char *sql =
+        "SELECT message_id, thread_id, account_id, risk_level, score, reasons_json, "
+        "COALESCE(ai_verdict,''), COALESCE(ai_summary,''), COALESCE(ai_provider,''), "
+        "COALESCE(user_verdict,''), checked_at "
+        "FROM scam_assessments "
+        "WHERE COALESCE(user_verdict,'') != 'safe' "
+        "AND (risk_level IN ('suspicious','likely_scam') OR ai_verdict IN ('suspicious','likely_scam') OR user_verdict = 'scam') "
+        "ORDER BY checked_at DESC LIMIT ?;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    sqlite3_bind_int(stmt, 1, std::max(1, limit));
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const ScamAssessmentRecord rec = readScamAssessmentRow(stmt);
+        if (rec.isFlagged())
+            out << rec;
+    }
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+QHash<QString, QString> DbStore::threadScamRiskMap() const {
+    QMutexLocker lock(&m_mutex);
+    QHash<QString, QString> map;
+    if (!m_db)
+        return map;
+    const char *sql =
+        "SELECT thread_id, risk_level, COALESCE(ai_verdict,''), COALESCE(user_verdict,'') "
+        "FROM scam_assessments "
+        "WHERE COALESCE(user_verdict,'') != 'safe' "
+        "AND (risk_level IN ('suspicious','likely_scam') OR ai_verdict IN ('suspicious','likely_scam') OR user_verdict = 'scam');";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return map;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        ScamAssessmentRecord tmp;
+        tmp.threadId = textCol(stmt, 0);
+        tmp.riskLevel = textCol(stmt, 1);
+        tmp.aiVerdict = textCol(stmt, 2);
+        tmp.userVerdict = textCol(stmt, 3);
+        const QString eff = tmp.effectiveRiskLevel();
+        if (riskSeverity(eff) > riskSeverity(map.value(tmp.threadId)))
+            map.insert(tmp.threadId, eff);
+    }
+    sqlite3_finalize(stmt);
+    return map;
+}
+
+bool DbStore::trustScamSender(const QString &email) {
+    QMutexLocker lock(&m_mutex);
+    const QString norm = email.trimmed().toLower();
+    if (!m_db || norm.isEmpty())
+        return false;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "INSERT OR REPLACE INTO scam_trusted_senders(sender_email, created_at) VALUES (?, ?);",
+                           -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    bindStr(stmt, 1, norm);
+    sqlite3_bind_int64(stmt, 2, QDateTime::currentMSecsSinceEpoch());
+    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+bool DbStore::untrustScamSender(const QString &email) {
+    QMutexLocker lock(&m_mutex);
+    const QString norm = email.trimmed().toLower();
+    if (!m_db || norm.isEmpty())
+        return false;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "DELETE FROM scam_trusted_senders WHERE sender_email = ?;", -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    bindStr(stmt, 1, norm);
+    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+QStringList DbStore::trustedScamSenders() const {
+    QMutexLocker lock(&m_mutex);
+    QStringList out;
+    if (!m_db)
+        return out;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "SELECT sender_email FROM scam_trusted_senders ORDER BY sender_email ASC;",
+                           -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        out << textCol(stmt, 0);
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+bool DbStore::isScamSenderTrusted(const QString &email) const {
+    QMutexLocker lock(&m_mutex);
+    const QString norm = email.trimmed().toLower();
+    if (!m_db || norm.isEmpty())
+        return false;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "SELECT 1 FROM scam_trusted_senders WHERE sender_email = ? LIMIT 1;",
+                           -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    bindStr(stmt, 1, norm);
+    const bool found = sqlite3_step(stmt) == SQLITE_ROW;
+    sqlite3_finalize(stmt);
+    return found;
+}
+
+bool DbStore::hasSentReplyTo(const QString &email) const {
+    QMutexLocker lock(&m_mutex);
+    const QString norm = email.trimmed().toLower();
+    if (!m_db || norm.isEmpty())
+        return false;
+    const char *sql = R"sql(
+        SELECT 1 FROM messages m
+        JOIN message_mailboxes mm ON mm.message_id = m.id
+        JOIN mailboxes mb ON mb.id = mm.mailbox_id
+        WHERE mb.role = 'sent' AND m.is_draft = 0
+          AND LOWER(m.to_text) LIKE ?
+        LIMIT 1;
+    )sql";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    bindStr(stmt, 1, QStringLiteral("%") + norm + QStringLiteral("%"));
+    const bool found = sqlite3_step(stmt) == SQLITE_ROW;
+    sqlite3_finalize(stmt);
+    return found;
+}
+
+QStringList DbStore::knownEmailsForDisplayName(const QString &displayName) const {
+    QMutexLocker lock(&m_mutex);
+    QStringList out;
+    const QString norm = displayName.trimmed().toLower();
+    if (!m_db || norm.size() < 3)
+        return out;
+    QSet<QString> seen;
+
+    // 1. Synced contacts (display_name or given + family name)
+    const char *cSql =
+        "SELECT primary_email, emails_json FROM contacts "
+        "WHERE LOWER(TRIM(display_name)) = ? "
+        "   OR LOWER(TRIM(COALESCE(given_name,'') || ' ' || COALESCE(family_name,''))) = ?;";
+    sqlite3_stmt *cStmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, cSql, -1, &cStmt, nullptr) == SQLITE_OK) {
+        bindStr(cStmt, 1, norm);
+        bindStr(cStmt, 2, norm);
+        while (sqlite3_step(cStmt) == SQLITE_ROW) {
+            const QString pe = textCol(cStmt, 0).trimmed().toLower();
+            if (!pe.isEmpty() && !seen.contains(pe)) {
+                seen.insert(pe);
+                out << pe;
+            }
+            for (const auto &f : contactFieldsFromJson(textCol(cStmt, 1))) {
+                const QString e = f.value.trimmed().toLower();
+                if (!e.isEmpty() && !seen.contains(e)) {
+                    seen.insert(e);
+                    out << e;
+                }
+            }
+        }
+        sqlite3_finalize(cStmt);
+    }
+
+    // 2. Past messages from established correspondents (either replied to or sent >1 message historically)
+    const char *mSql =
+        "SELECT DISTINCT LOWER(TRIM(from_email)) FROM messages "
+        "WHERE LOWER(TRIM(from_name)) = ? AND from_email != '' "
+        "GROUP BY LOWER(TRIM(from_email)) "
+        "HAVING COUNT(*) >= 1;";
+    sqlite3_stmt *mStmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, mSql, -1, &mStmt, nullptr) == SQLITE_OK) {
+        bindStr(mStmt, 1, norm);
+        while (sqlite3_step(mStmt) == SQLITE_ROW) {
+            const QString e = textCol(mStmt, 0).trimmed().toLower();
+            if (!e.isEmpty() && !seen.contains(e) && hasSentReplyTo(e)) {
+                seen.insert(e);
+                out << e;
+            }
+        }
+        sqlite3_finalize(mStmt);
+    }
+    return out;
+}
+
+QList<CorrespondentRecord> DbStore::allKnownContactsAndCorrespondents() const {
+    QMutexLocker lock(&m_mutex);
+    QList<CorrespondentRecord> out;
+    if (!m_db)
+        return out;
+    QSet<QString> seen;
+
+    sqlite3_stmt *cStmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "SELECT display_name, primary_email, emails_json FROM contacts;", -1, &cStmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(cStmt) == SQLITE_ROW) {
+            const QString name = textCol(cStmt, 0).trimmed();
+            const QString pe = textCol(cStmt, 1).trimmed().toLower();
+            if (!pe.isEmpty() && !seen.contains(pe)) {
+                seen.insert(pe);
+                out << CorrespondentRecord{name, pe};
+            }
+            for (const auto &f : contactFieldsFromJson(textCol(cStmt, 2))) {
+                const QString e = f.value.trimmed().toLower();
+                if (!e.isEmpty() && !seen.contains(e)) {
+                    seen.insert(e);
+                    out << CorrespondentRecord{name, e};
+                }
+            }
+        }
+        sqlite3_finalize(cStmt);
+    }
+
+    // Include past recipients from Sent mail
+    const char *sSql = R"sql(
+        SELECT DISTINCT m.to_json FROM messages m
+        JOIN message_mailboxes mm ON mm.message_id = m.id
+        JOIN mailboxes mb ON mb.id = mm.mailbox_id
+        WHERE mb.role = 'sent' AND m.is_draft = 0
+        LIMIT 400;
+    )sql";
+    sqlite3_stmt *sStmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sSql, -1, &sStmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(sStmt) == SQLITE_ROW) {
+            for (const auto &a : emailListFromJson(textCol(sStmt, 0))) {
+                const QString e = a.email.trimmed().toLower();
+                if (!e.isEmpty() && !seen.contains(e)) {
+                    seen.insert(e);
+                    out << CorrespondentRecord{a.name.trimmed(), e};
+                }
+            }
+        }
+        sqlite3_finalize(sStmt);
+    }
+    return out;
+}
+
+QList<MessageRecord> DbStore::unassessedRecentInboundMessages(int limit) const {
+    QMutexLocker lock(&m_mutex);
+    QList<MessageRecord> out;
+    if (!m_db)
+        return out;
+    const char *sql = R"sql(
+        SELECT m.id FROM messages m
+        LEFT JOIN scam_assessments sa ON sa.message_id = m.id
+        WHERE sa.message_id IS NULL
+          AND m.is_draft = 0
+          AND EXISTS (
+              SELECT 1 FROM message_mailboxes mm
+              JOIN mailboxes mb ON mb.id = mm.mailbox_id
+              WHERE mm.message_id = m.id AND mb.role = 'inbox'
+          )
+        ORDER BY m.date_ms DESC
+        LIMIT ?;
+    )sql";
+    QStringList ids;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    sqlite3_bind_int(stmt, 1, std::max(1, limit));
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        ids << textCol(stmt, 0);
+    sqlite3_finalize(stmt);
+
+    for (const QString &id : ids) {
+        const MessageRecord m = message(id);
+        if (!m.id.isEmpty())
+            out << m;
+    }
+    return out;
+}
+
+namespace {
+
+const QSet<QString> &syncablePreferenceKeys() {
+    static const QSet<QString> kAllowed = {
+        QStringLiteral("theme_mode"),
+        QStringLiteral("remote_images_default"),
+        QStringLiteral("notifications_enabled"),
+        QStringLiteral("keep_in_tray"),
+        QStringLiteral("event_reminders_enabled"),
+        QStringLiteral("calendar_dedupe_events"),
+        QStringLiteral("scam_shield_enabled"),
+        QStringLiteral("scam_shield_auto_label"),
+        QStringLiteral("scam_shield_label_name"),
+        QStringLiteral("scam_shield_notifications"),
+        QStringLiteral("scam_shield_ai_provider"),
+        QStringLiteral("scam_shield_ai_model"),
+        QStringLiteral("mcp_allow_send"),
+        QStringLiteral("mcp_allow_permanent_delete"),
+    };
+    return kAllowed;
+}
+
+} // namespace
+
+QJsonObject DbStore::exportSyncableState(qint64 sinceMs) const {
+    QMutexLocker lock(&m_mutex);
+    QJsonObject out;
+    out.insert(QStringLiteral("schema_version"), 1);
+    out.insert(QStringLiteral("exported_at"), QDateTime::currentMSecsSinceEpoch());
+
+    QJsonArray trustedArr;
+    QJsonArray remoteImgArr;
+    QJsonArray verdictsArr;
+    QJsonObject prefsObj;
+
+    if (!m_db) {
+        out.insert(QStringLiteral("scam_trusted_senders"), trustedArr);
+        out.insert(QStringLiteral("remote_image_allowlist"), remoteImgArr);
+        out.insert(QStringLiteral("scam_user_verdicts"), verdictsArr);
+        out.insert(QStringLiteral("preferences"), prefsObj);
+        return out;
+    }
+
+    // 1. Trusted Scam Shield senders
+    {
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db,
+                               "SELECT sender_email, created_at FROM scam_trusted_senders "
+                               "WHERE created_at >= ? ORDER BY sender_email ASC;",
+                               -1, &stmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(stmt, 1, sinceMs);
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                const QString email = textCol(stmt, 0).trimmed().toLower();
+                if (email.isEmpty())
+                    continue;
+                QJsonObject row;
+                row.insert(QStringLiteral("sender_email"), email);
+                row.insert(QStringLiteral("created_at"), sqlite3_column_int64(stmt, 1));
+                trustedArr.append(row);
+            }
+            sqlite3_finalize(stmt);
+        }
+    }
+
+    // 2. Remote image allowlist ("sender" and "thread" entries)
+    {
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db,
+                               "SELECT kind, value, created_at FROM remote_image_allowlist "
+                               "WHERE kind IN ('sender', 'thread') AND created_at >= ? "
+                               "ORDER BY kind ASC, value ASC;",
+                               -1, &stmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(stmt, 1, sinceMs);
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                const QString kind = textCol(stmt, 0).trimmed();
+                const QString value = (kind == QLatin1String("sender"))
+                                          ? textCol(stmt, 1).trimmed().toLower()
+                                          : textCol(stmt, 1).trimmed();
+                if (kind.isEmpty() || value.isEmpty())
+                    continue;
+                QJsonObject row;
+                row.insert(QStringLiteral("kind"), kind);
+                row.insert(QStringLiteral("value"), value);
+                row.insert(QStringLiteral("created_at"), sqlite3_column_int64(stmt, 2));
+                remoteImgArr.append(row);
+            }
+            sqlite3_finalize(stmt);
+        }
+    }
+
+    // 3. Explicit user Scam Shield verdicts ("safe" or "scam")
+    {
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db,
+                               "SELECT message_id, thread_id, account_id, user_verdict, checked_at "
+                               "FROM scam_assessments "
+                               "WHERE COALESCE(user_verdict, '') != '' AND checked_at >= ? "
+                               "ORDER BY checked_at ASC, message_id ASC;",
+                               -1, &stmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(stmt, 1, sinceMs);
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                const QString msgId = textCol(stmt, 0).trimmed();
+                const QString verdict = textCol(stmt, 3).trimmed().toLower();
+                if (msgId.isEmpty() || (verdict != QLatin1String("safe") && verdict != QLatin1String("scam")))
+                    continue;
+                QJsonObject row;
+                row.insert(QStringLiteral("message_id"), msgId);
+                row.insert(QStringLiteral("thread_id"), textCol(stmt, 1).trimmed());
+                row.insert(QStringLiteral("account_id"), textCol(stmt, 2).trimmed());
+                row.insert(QStringLiteral("user_verdict"), verdict);
+                row.insert(QStringLiteral("checked_at"), sqlite3_column_int64(stmt, 4));
+                verdictsArr.append(row);
+            }
+            sqlite3_finalize(stmt);
+        }
+    }
+
+    // 4. Non-secret whitelisted preferences ONLY (never API keys, tokens, or passwords)
+    {
+        const QSet<QString> &allowed = syncablePreferenceKeys();
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db, "SELECT key, value FROM settings ORDER BY key ASC;",
+                               -1, &stmt, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                const QString key = textCol(stmt, 0);
+                if (allowed.contains(key))
+                    prefsObj.insert(key, textCol(stmt, 1));
+            }
+            sqlite3_finalize(stmt);
+        }
+    }
+
+    out.insert(QStringLiteral("scam_trusted_senders"), trustedArr);
+    out.insert(QStringLiteral("remote_image_allowlist"), remoteImgArr);
+    out.insert(QStringLiteral("scam_user_verdicts"), verdictsArr);
+    out.insert(QStringLiteral("preferences"), prefsObj);
+    return out;
+}
+
+bool DbStore::mergeSyncableState(const QJsonObject &snapshot) {
+    QMutexLocker lock(&m_mutex);
+    if (!m_db)
+        return false;
+    if (snapshot.contains(QStringLiteral("schema_version"))
+        && snapshot.value(QStringLiteral("schema_version")).toInt(-1) != 1) {
+        return false;
+    }
+
+    if (!exec(QStringLiteral("BEGIN IMMEDIATE;")))
+        return false;
+
+    auto rollbackAndFail = [&]() {
+        exec(QStringLiteral("ROLLBACK;"));
+        return false;
+    };
+
+    // 1. Merge scam_trusted_senders (keep newer created_at)
+    const QJsonArray trustedArr = snapshot.value(QStringLiteral("scam_trusted_senders")).toArray();
+    if (!trustedArr.isEmpty()) {
+        const char *sql =
+            "INSERT INTO scam_trusted_senders(sender_email, created_at) VALUES (?, ?) "
+            "ON CONFLICT(sender_email) DO UPDATE SET "
+            "    created_at = MAX(scam_trusted_senders.created_at, excluded.created_at);";
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+            return rollbackAndFail();
+        for (const auto &v : trustedArr) {
+            if (!v.isObject())
+                continue;
+            const QJsonObject obj = v.toObject();
+            const QString email = obj.value(QStringLiteral("sender_email")).toString().trimmed().toLower();
+            if (email.isEmpty())
+                continue;
+            const qint64 createdAt = std::max<qint64>(0, obj.value(QStringLiteral("created_at")).toInteger(0));
+            sqlite3_reset(stmt);
+            bindStr(stmt, 1, email);
+            sqlite3_bind_int64(stmt, 2, createdAt);
+            if (sqlite3_step(stmt) != SQLITE_DONE) {
+                sqlite3_finalize(stmt);
+                return rollbackAndFail();
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    // 2. Merge remote_image_allowlist (keep newer created_at, allow "sender" and "thread")
+    const QJsonArray remoteImgArr = snapshot.value(QStringLiteral("remote_image_allowlist")).toArray();
+    if (!remoteImgArr.isEmpty()) {
+        const char *sql =
+            "INSERT INTO remote_image_allowlist(kind, value, created_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(kind, value) DO UPDATE SET "
+            "    created_at = MAX(remote_image_allowlist.created_at, excluded.created_at);";
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+            return rollbackAndFail();
+        for (const auto &v : remoteImgArr) {
+            if (!v.isObject())
+                continue;
+            const QJsonObject obj = v.toObject();
+            const QString kind = obj.value(QStringLiteral("kind")).toString().trimmed();
+            if (kind != QLatin1String("sender") && kind != QLatin1String("thread"))
+                continue;
+            const QString val = (kind == QLatin1String("sender"))
+                                    ? obj.value(QStringLiteral("value")).toString().trimmed().toLower()
+                                    : obj.value(QStringLiteral("value")).toString().trimmed();
+            if (val.isEmpty())
+                continue;
+            const qint64 createdAt = std::max<qint64>(0, obj.value(QStringLiteral("created_at")).toInteger(0));
+            sqlite3_reset(stmt);
+            bindStr(stmt, 1, kind);
+            bindStr(stmt, 2, val);
+            sqlite3_bind_int64(stmt, 3, createdAt);
+            if (sqlite3_step(stmt) != SQLITE_DONE) {
+                sqlite3_finalize(stmt);
+                return rollbackAndFail();
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    // 3. Merge scam_user_verdicts (FK-safe: only when message_id exists locally; LWW by checked_at)
+    const QJsonArray verdictsArr = snapshot.value(QStringLiteral("scam_user_verdicts")).toArray();
+    if (!verdictsArr.isEmpty()) {
+        sqlite3_stmt *msgCheckStmt = nullptr;
+        sqlite3_stmt *existingStmt = nullptr;
+        sqlite3_stmt *insStmt = nullptr;
+        sqlite3_stmt *updStmt = nullptr;
+
+        auto cleanup = [&]() {
+            if (msgCheckStmt) sqlite3_finalize(msgCheckStmt);
+            if (existingStmt) sqlite3_finalize(existingStmt);
+            if (insStmt) sqlite3_finalize(insStmt);
+            if (updStmt) sqlite3_finalize(updStmt);
+        };
+
+        const char *msgSql = "SELECT thread_id, account_id FROM messages WHERE id = ? LIMIT 1;";
+        const char *selSql = "SELECT checked_at FROM scam_assessments WHERE message_id = ? LIMIT 1;";
+        const char *insSql =
+            "INSERT INTO scam_assessments(message_id, thread_id, account_id, risk_level, score, "
+            "                             reasons_json, ai_verdict, ai_summary, ai_provider, user_verdict, checked_at) "
+            "VALUES (?, ?, ?, ?, ?, '[]', '', '', '', ?, ?);";
+        const char *updSql =
+            "UPDATE scam_assessments "
+            "SET user_verdict = ?, "
+            "    risk_level = CASE WHEN ? = 'scam' THEN 'likely_scam' ELSE risk_level END, "
+            "    score = CASE WHEN ? = 'scam' THEN MAX(score, 90) ELSE score END, "
+            "    checked_at = ? "
+            "WHERE message_id = ?;";
+
+        if (sqlite3_prepare_v2(m_db, msgSql, -1, &msgCheckStmt, nullptr) != SQLITE_OK
+            || sqlite3_prepare_v2(m_db, selSql, -1, &existingStmt, nullptr) != SQLITE_OK
+            || sqlite3_prepare_v2(m_db, insSql, -1, &insStmt, nullptr) != SQLITE_OK
+            || sqlite3_prepare_v2(m_db, updSql, -1, &updStmt, nullptr) != SQLITE_OK) {
+            cleanup();
+            return rollbackAndFail();
+        }
+
+        for (const auto &v : verdictsArr) {
+            if (!v.isObject())
+                continue;
+            const QJsonObject obj = v.toObject();
+            const QString msgId = obj.value(QStringLiteral("message_id")).toString().trimmed();
+            const QString verdict = obj.value(QStringLiteral("user_verdict")).toString().trimmed().toLower();
+            if (msgId.isEmpty() || (verdict != QLatin1String("safe") && verdict != QLatin1String("scam")))
+                continue;
+            const qint64 incomingCheckedAt = std::max<qint64>(0, obj.value(QStringLiteral("checked_at")).toInteger(0));
+
+            // Ensure referenced message exists in local messages table so FK constraints never fail
+            sqlite3_reset(msgCheckStmt);
+            bindStr(msgCheckStmt, 1, msgId);
+            if (sqlite3_step(msgCheckStmt) != SQLITE_ROW)
+                continue;
+            const QString localThreadId = textCol(msgCheckStmt, 0);
+            const QString localAccountId = textCol(msgCheckStmt, 1);
+
+            sqlite3_reset(existingStmt);
+            bindStr(existingStmt, 1, msgId);
+            const bool hasLocal = (sqlite3_step(existingStmt) == SQLITE_ROW);
+            if (!hasLocal) {
+                const QString tid = obj.value(QStringLiteral("thread_id")).toString().trimmed();
+                const QString aid = obj.value(QStringLiteral("account_id")).toString().trimmed();
+                const bool isScam = (verdict == QLatin1String("scam"));
+                sqlite3_reset(insStmt);
+                bindStr(insStmt, 1, msgId);
+                bindStr(insStmt, 2, tid.isEmpty() ? localThreadId : tid);
+                bindStr(insStmt, 3, aid.isEmpty() ? localAccountId : aid);
+                bindStr(insStmt, 4, isScam ? QStringLiteral("likely_scam") : QStringLiteral("safe"));
+                sqlite3_bind_int(insStmt, 5, isScam ? 90 : 0);
+                bindStr(insStmt, 6, verdict);
+                sqlite3_bind_int64(insStmt, 7, incomingCheckedAt);
+                if (sqlite3_step(insStmt) != SQLITE_DONE) {
+                    cleanup();
+                    return rollbackAndFail();
+                }
+            } else {
+                const qint64 localCheckedAt = sqlite3_column_int64(existingStmt, 0);
+                if (incomingCheckedAt > localCheckedAt) {
+                    sqlite3_reset(updStmt);
+                    bindStr(updStmt, 1, verdict);
+                    bindStr(updStmt, 2, verdict);
+                    bindStr(updStmt, 3, verdict);
+                    sqlite3_bind_int64(updStmt, 4, incomingCheckedAt);
+                    bindStr(updStmt, 5, msgId);
+                    if (sqlite3_step(updStmt) != SQLITE_DONE) {
+                        cleanup();
+                        return rollbackAndFail();
+                    }
+                }
+            }
+        }
+        cleanup();
+    }
+
+    // 4. Merge strictly whitelisted preferences ONLY (reject/ignore any secret or unknown keys)
+    const QJsonObject prefsObj = snapshot.value(QStringLiteral("preferences")).toObject();
+    if (!prefsObj.isEmpty()) {
+        const QSet<QString> &allowed = syncablePreferenceKeys();
+        const char *sql =
+            "INSERT INTO settings(key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value;";
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+            return rollbackAndFail();
+        for (auto it = prefsObj.constBegin(); it != prefsObj.constEnd(); ++it) {
+            if (!allowed.contains(it.key()))
+                continue;
+            QString val;
+            if (it.value().isString())
+                val = it.value().toString();
+            else if (it.value().isBool())
+                val = it.value().toBool() ? QStringLiteral("1") : QStringLiteral("0");
+            else if (it.value().isDouble())
+                val = QString::number(it.value().toInteger());
+            else
+                continue;
+
+            sqlite3_reset(stmt);
+            bindStr(stmt, 1, it.key());
+            bindStr(stmt, 2, val);
+            if (sqlite3_step(stmt) != SQLITE_DONE) {
+                sqlite3_finalize(stmt);
+                return rollbackAndFail();
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    return exec(QStringLiteral("COMMIT;"));
 }

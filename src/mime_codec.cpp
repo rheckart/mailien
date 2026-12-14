@@ -133,6 +133,13 @@ void parseEntity(const QByteArray &rawEntity, ParsedMimeMessage &out, int depth,
         out.rfcMessageId = headerValue(headers, "message-id").trimmed();
         out.inReplyTo = headerValue(headers, "in-reply-to").trimmed();
         out.referencesHdr = headerValue(headers, "references").trimmed();
+        const auto replyToList = MimeCodec::parseAddressList(headerValue(headers, "reply-to"));
+        if (!replyToList.isEmpty())
+            out.replyToEmail = replyToList.first().email.trimmed();
+        const auto returnPathList = MimeCodec::parseAddressList(headerValue(headers, "return-path"));
+        if (!returnPathList.isEmpty())
+            out.returnPath = returnPathList.first().email.trimmed();
+        out.authResults = headerValue(headers, "authentication-results").trimmed();
         out.subject = MimeCodec::decodeRfc2047(headerValue(headers, "subject"));
         out.dateMs = MimeCodec::parseRfc2822Date(headerValue(headers, "date"));
         const auto fromList = MimeCodec::parseAddressList(headerValue(headers, "from"));

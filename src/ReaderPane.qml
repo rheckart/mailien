@@ -177,6 +177,16 @@ Rectangle {
                         flat: true
                         onClicked: backend.markSpamSelected()
                     }
+                    AccentButton {
+                        objectName: "manualScamCheckBtn"
+                        visible: !backend.selectedThreadIsDraftOnly && backend.scamShieldEnabled
+                        text: backend.scamCheckBusy ? qsTr("Checking...") : qsTr("Scam Check")
+                        flat: true
+                        enabled: !backend.scamCheckBusy
+                        onClicked: backend.checkSelectedThreadScam(true)
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Analyze this email with Mailien Scam Shield")
+                    }
                 }
             }
 
@@ -186,6 +196,169 @@ Rectangle {
                 anchors.bottom: parent.bottom
                 height: 1
                 color: theme.borderColor
+            }
+        }
+
+        // Sticky Scam Shield warning banner
+        Rectangle {
+            id: scamShieldBar
+            objectName: "scamShieldBar"
+            readonly property bool isLikelyScam: backend.selectedThreadScamRisk === "likely_scam"
+            readonly property bool isSuspicious: backend.selectedThreadScamRisk === "suspicious"
+            Layout.fillWidth: true
+            Layout.preferredHeight: visible ? scamBannerCol.implicitHeight + 18 : 0
+            visible: backend.scamShieldEnabled && (isLikelyScam || isSuspicious)
+            color: isLikelyScam
+                   ? Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, theme.light ? 0.12 : 0.18)
+                   : Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, theme.light ? 0.14 : 0.18)
+
+            ColumnLayout {
+                id: scamBannerCol
+                anchors.fill: parent
+                anchors.leftMargin: 20
+                anchors.rightMargin: 20
+                anchors.topMargin: 9
+                anchors.bottomMargin: 9
+                spacing: 6
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Label {
+                        text: scamShieldBar.isLikelyScam
+                              ? qsTr("Scam Shield: Likely Scam")
+                              : qsTr("Scam Shield: Suspicious Email — Double Check")
+                        font.bold: true
+                        font.pixelSize: theme.textSize
+                        color: scamShieldBar.isLikelyScam ? theme.danger : theme.warning
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    AccentButton {
+                        objectName: "scamCheckAiBtn"
+                        text: backend.scamCheckBusy ? qsTr("Checking...") : qsTr("Check with AI")
+                        implicitHeight: 24
+                        enabled: !backend.scamCheckBusy
+                        onClicked: backend.checkSelectedThreadScam(true)
+                    }
+                    AccentButton {
+                        objectName: "scamTrustSenderBtn"
+                        text: qsTr("Looks Safe (Trust)")
+                        implicitHeight: 24
+                        onClicked: backend.trustSelectedThreadSender()
+                    }
+                    AccentButton {
+                        objectName: "scamMoveSpamBtn"
+                        text: qsTr("Move to Spam")
+                        highlighted: scamShieldBar.isLikelyScam
+                        implicitHeight: 24
+                        onClicked: backend.markSelectedThreadAsScam()
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: backend.selectedThreadScamSummary.length > 0
+                    text: backend.selectedThreadScamSummary
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Math.max(11, theme.textSize - 1)
+                    color: theme.foreground
+                }
+
+                Repeater {
+                    model: backend.selectedThreadScamReasons
+                    delegate: Label {
+                        required property string modelData
+                        Layout.fillWidth: true
+                        text: "• " + modelData
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Math.max(11, theme.textSize - 1)
+                        color: theme.textMuted
+                    }
+                }
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 1
+                color: scamShieldBar.isLikelyScam ? theme.danger : theme.warning
+                opacity: 0.45
+            }
+        }
+
+        // Sticky one-time code quick-action bar
+        Rectangle {
+            id: otpCodeBar
+            objectName: "otpCodeBar"
+            Layout.fillWidth: true
+            Layout.preferredHeight: visible ? Math.max(40, otpNoticeRow.implicitHeight + 12) : 0
+            visible: !backend.selectedThreadIsDraftOnly && backend.selectedThreadOtpCode.length > 0
+            color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.10 : 0.14)
+
+            RowLayout {
+                id: otpNoticeRow
+                anchors.fill: parent
+                anchors.leftMargin: 20
+                anchors.rightMargin: 20
+                anchors.topMargin: 6
+                anchors.bottomMargin: 6
+                spacing: 10
+
+                Label {
+                    text: qsTr("One-time code")
+                    font.pixelSize: Math.max(11, theme.textSize - 1)
+                    color: theme.textMuted
+                }
+
+                Rectangle {
+                    implicitWidth: otpValueLbl.implicitWidth + 14
+                    implicitHeight: 24
+                    radius: Math.min(4, theme.radius)
+                    color: theme.surfaceRaised
+                    border.color: theme.accent
+                    border.width: 1
+
+                    Label {
+                        id: otpValueLbl
+                        objectName: "otpCodeValueLabel"
+                        anchors.centerIn: parent
+                        text: backend.selectedThreadOtpCode
+                        font.family: theme.fontMono
+                        font.pixelSize: theme.textSize + 1
+                        font.bold: true
+                        color: theme.foreground
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                AccentButton {
+                    objectName: "copyOtpBtn"
+                    text: qsTr("Copy code")
+                    highlighted: true
+                    implicitHeight: 26
+                    onClicked: backend.copySelectedOtpCode()
+                }
+
+                AccentButton {
+                    objectName: "copyAndDeleteOtpBtn"
+                    text: backend.selectedThreadInTrash ? qsTr("Copy & delete forever") : qsTr("Copy & delete email")
+                    implicitHeight: 26
+                    onClicked: backend.copyAndDeleteSelectedOtp()
+                }
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 1
+                color: theme.accent
+                opacity: 0.45
             }
         }
 

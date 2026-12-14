@@ -24,6 +24,7 @@
 #include "mcp_server.h"
 #include "mcp_transport.h"
 #include "phase2_manager.h"
+#include "scam_shield.h"
 #include "secret_store.h"
 #include "sync_engine.h"
 #include "theme.h"
@@ -82,12 +83,13 @@ int runMcpMode(int argc, char *argv[], bool demoMode, bool standalone, bool enab
     SyncEngine syncEngine(&db, secrets.get());
     syncEngine.setNotificationsEnabled(false);
     Phase2Manager phase2(&db, secrets.get(), &syncEngine, demoMode);
+    ScamShield scamShield(&db, secrets.get(), &syncEngine, demoMode);
     if (!demoMode) {
         syncEngine.reloadAccounts();
         phase2.reloadAccounts();
     }
 
-    McpServer mcp(&db, &syncEngine, &phase2, demoMode);
+    McpServer mcp(&db, &syncEngine, &phase2, demoMode, nullptr, &scamShield);
     McpPolicy policy;
     policy.enabled = db.setting(QStringLiteral("mcp_enabled"), QStringLiteral("1")) == QLatin1String("1");
     policy.allowSend = db.setting(QStringLiteral("mcp_allow_send"), QStringLiteral("1")) == QLatin1String("1");

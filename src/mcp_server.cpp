@@ -532,8 +532,9 @@ QJsonObject makeToolDef(const QString &name, const QString &description,
 } // namespace
 
 McpServer::McpServer(DbStore *db, SyncEngine *syncEngine, Phase2Manager *phase2,
-                     bool demoMode, QObject *parent)
-    : QObject(parent), m_db(db), m_syncEngine(syncEngine), m_phase2(phase2), m_demoMode(demoMode) {}
+                     bool demoMode, QObject *parent, ScamShield *scamShield)
+    : QObject(parent), m_db(db), m_syncEngine(syncEngine), m_phase2(phase2),
+      m_scamShield(scamShield), m_demoMode(demoMode) {}
 
 QJsonArray McpServer::listToolsJson() const {
     QJsonArray tools;
@@ -841,6 +842,22 @@ QJsonArray McpServer::listToolsJson() const {
         QStringLiteral("Delete a contact locally and on the remote server."),
         QJsonObject{{QStringLiteral("contact_id"), propStr(QStringLiteral("Contact ID to delete."))}},
         {QStringLiteral("contact_id")}, false, true, true, true));
+
+    // 7. Scam Shield
+    tools.append(makeToolDef(
+        QStringLiteral("check_email_scam"),
+        QStringLiteral("Run Mailien Scam Shield (contact impersonation, SPF/DKIM/DMARC header checks, phishing/gift-card heuristics, and optional AI verification) on a thread or message."),
+        QJsonObject{
+            {QStringLiteral("thread_id"), propStr(QStringLiteral("Thread ID to check (provide thread_id or message_id)."))},
+            {QStringLiteral("message_id"), propStr(QStringLiteral("Specific message ID to check."))},
+            {QStringLiteral("use_ai"), propBool(QStringLiteral("Force AI verification using Mailien's configured Scam Shield AI provider (default false)."))}},
+        {}, true, false, true, true));
+
+    tools.append(makeToolDef(
+        QStringLiteral("list_scam_alerts"),
+        QStringLiteral("List threads currently flagged as suspicious or likely scam by Mailien Scam Shield."),
+        QJsonObject{{QStringLiteral("limit"), propInt(QStringLiteral("Maximum alerts to return (default 50, max 200)."))}},
+        {}, true, false, true, false));
 
     return tools;
 }
@@ -1253,6 +1270,8 @@ void McpServer::dispatchTool(const QString &name, const QJsonObject &args,
     if (name == QLatin1String("search_contacts")) { toolSearchContacts(args, std::move(cb)); return; }
     if (name == QLatin1String("save_contact")) { toolSaveContact(args, std::move(cb)); return; }
     if (name == QLatin1String("delete_contact")) { toolDeleteContact(args, std::move(cb)); return; }
+    if (name == QLatin1String("check_email_scam")) { toolCheckEmailScam(args, std::move(cb)); return; }
+    if (name == QLatin1String("list_scam_alerts")) { toolListScamAlerts(args, std::move(cb)); return; }
 
     cb(makeErrorResult(QStringLiteral("Unknown tool: ") + name), true);
 }
@@ -3215,4 +3234,80 @@ void McpServer::toolDeleteContact(const QJsonObject &args, std::function<void(co
         res["contact_id"] = contactId;
         cb(res, false);
     });
+}
+
+void McpServer::toolCheckEmailScam(const QJsonObject &args, std::function<void(const QJsonObject &, bool)> cb) {
+    if (!m_scamShield) {
+        cb(makeErrorResult(QStringLiteral("Scam Shield is unavailable.")), true);
+        return;
+    }
+    const QString threadId = args.value(QStringLiteral("thread_id")).toString().trimmed();
+    const QString messageId = args.value(QStringLiteral("message_id")).toString().trimmed();
+    const bool useAi = args.value(QStringLiteral("use_ai")).toBool(false);
+    if (threadId.isEmpty() && messageId.isEmpty()) {
+        cb(makeErrorResult(QStringLiteral("Provide either 'thread_id' or 'message_id'.")), true);
+        return;
+    }
+    auto finish = [cb = std::move(cb)](const ScamAssessmentRecord &rec, const QString &aiErr) mutable {
+        if (rec.messageId.isEmpty()) {
+            cb(makeErrorResult(aiErr.isEmpty() ? QStringLiteral("Target message or thread not found.") : aiErr), true);
+            return;
+        }
+        QJsonArray reasons;
+        for (const QString &r : rec.reasons)
+            reasons.append(r);
+        QJsonObject res;
+        res["ok"] = true;
+        res["message_id"] = rec.messageId;
+        res["thread_id"] = rec.threadId;
+        res["risk_level"] = rec.effectiveRiskLevel();
+        res["local_risk_level"] = rec.riskLevel;
+        res["score"] = rec.score;
+        res["reasons"] = reasons;
+        if (!rec.aiVerdict.isEmpty())
+            res["ai_verdict"] = rec.aiVerdict;
+        if (!rec.aiSummary.isEmpty())
+            res["ai_summary"] = rec.aiSummary;
+        if (!rec.aiProvider.isEmpty())
+            res["ai_provider"] = rec.aiProvider;
+        if (!rec.userVerdict.isEmpty())
+            res["user_verdict"] = rec.userVerdict;
+        if (!aiErr.isEmpty())
+            res["ai_note"] = aiErr;
+        cb(res, false);
+    };
+    if (!messageId.isEmpty())
+        m_scamShield->checkMessage(messageId, useAi, std::move(finish));
+    else
+        m_scamShield->checkThread(threadId, useAi, std::move(finish));
+}
+
+void McpServer::toolListScamAlerts(const QJsonObject &args, std::function<void(const QJsonObject &, bool)> cb) {
+    const int limit = std::clamp(args.value(QStringLiteral("limit")).toInt(50), 1, 200);
+    QJsonArray arr;
+    for (const auto &rec : m_db->flaggedScamAssessments(limit)) {
+        const ThreadRecord tr = m_db->thread(rec.threadId);
+        QJsonArray reasons;
+        for (const QString &r : rec.reasons)
+            reasons.append(r);
+        QJsonObject o;
+        o["message_id"] = rec.messageId;
+        o["thread_id"] = rec.threadId;
+        o["account_id"] = rec.accountId;
+        o["subject"] = tr.subject;
+        o["risk_level"] = rec.effectiveRiskLevel();
+        o["score"] = rec.score;
+        o["reasons"] = reasons;
+        if (!rec.aiVerdict.isEmpty())
+            o["ai_verdict"] = rec.aiVerdict;
+        if (!rec.aiSummary.isEmpty())
+            o["ai_summary"] = rec.aiSummary;
+        o["checked_at"] = isoTime(rec.checkedAt);
+        arr.append(o);
+    }
+    QJsonObject res;
+    res["ok"] = true;
+    res["count"] = arr.size();
+    res["alerts"] = arr;
+    cb(res, false);
 }
