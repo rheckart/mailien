@@ -62,6 +62,7 @@ sudo pacman -U "$(curl -fsSL https://api.github.com/repos/rheckart/mailien/relea
   - **Own Google Cloud Desktop OAuth client:** Import `client_secret.json`, sign in locally over loopback PKCE (Gmail, Calendar, and People API scopes), and sync labels, Send-As aliases, history deltas, and threads without Google app-block screens.
   - **App Password (IMAP + SMTP):** Zero Cloud setup via TLS IMAP (`X-GM-LABELS`, `X-GM-THRID`, `X-GM-MSGID`, `IDLE`) and SMTP, with proper Gmail IMAP archive (`INBOX` `\Deleted` + `UID EXPUNGE`).
 - **Explicit server verification:** Pending operations persist in SQLite (`outbox_ops`). Network errors queue and retry; server rejections roll back local state and surface an error banner.
+- **Multi-select & bulk actions:** Select multiple conversations (`Ctrl+Click`, `Shift+Click`, `Ctrl+A`, `Shift+J`/`K`) to bulk Archive, Trash/Restore/Delete Forever, Mark Read/Unread, Star/Unstar, toggle tristate Labels, or mark Spam; right-click any sidebar label or mailbox to **Mark all as read** across Fastmail JMAP, Gmail OAuth API, and Gmail IMAP.
 - **Privacy & security:** Credentials stored in the OS Secret Service (`libsecret`), HTML sanitized, JavaScript disabled in the reader, and remote images blocked by default with one-click per-thread loading.
 
 ### Calendar, Contacts & Desktop Integration
@@ -94,6 +95,8 @@ Mailien ships with a full-service Model Context Protocol (MCP) server (26 tools,
 | --- | --- |
 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Switch between Mail, Calendar, and Contacts |
 | `j` / `k` | Next / previous conversation |
+| `Ctrl+A` | Select all conversations |
+| `Shift+J` / `Shift+K` | Extend selection |
 | `e` | Archive conversation (keeps custom labels) |
 | `#` / `Delete` | Move to Trash (Delete forever when in Trash) |
 | `Shift+Delete` | Delete forever |
