@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Mailien — Native Mail, Calendar &amp; Contacts for Omarchy Linux</title>
-  <meta name="description" content="A native, keyboard-first email, calendar, and contacts client for Omarchy and Arch Linux. Built in C++ and Qt 6 Quick with direct server-verified sync for Fastmail and Gmail.">
+  <meta name="description" content="A native, keyboard-first email, calendar, and contacts client for Omarchy and Arch Linux. Built in C++ and Qt 6 Quick with Scam Shield, one-click OTP Copy & Delete, built-in 28-tool MCP server, and direct server-verified sync for Fastmail and Gmail.">
   <meta property="og:title" content="Mailien — Native Mail, Calendar &amp; Contacts for Omarchy Linux">
-  <meta property="og:description" content="Keyboard-first Fastmail (JMAP/CalDAV/CardDAV) and Gmail client in C++ &amp; Qt 6 Quick. Install via Pacman on Arch &amp; Omarchy Linux.">
+  <meta property="og:description" content="Keyboard-first Fastmail (JMAP/CalDAV/CardDAV) and Gmail client in C++ &amp; Qt 6 Quick with Scam Shield, OTP Copy & Delete, built-in MCP server, and multi-select bulk actions.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://rheckart.github.io/mailien/">
   <meta property="og:image" content="https://rheckart.github.io/mailien/assets/screenshots/mail-inbox.png">
@@ -591,6 +591,7 @@
       <nav class="nav-links" aria-label="Primary">
         <a href="#install">Install</a>
         <a href="#features">Capabilities</a>
+        <a href="#mcp">MCP</a>
         <a href="#shortcuts">Shortcuts</a>
         <a href="x86_64/">Pacman Repo</a>
       </nav>
@@ -607,17 +608,17 @@
         <img class="hero-icon" src="assets/icon.png" alt="Mailien logo">
         <div class="pill">
           <span class="dot" aria-hidden="true"></span>
-          <span><strong data-version>v0.3.0</strong> · C++ / Qt 6 Quick · Arch &amp; Omarchy Linux</span>
+          <span><strong data-version>v0.6.0</strong> · C++ / Qt 6 Quick · Arch &amp; Omarchy Linux</span>
         </div>
         <h1>Native email, calendar, and contacts for Omarchy.</h1>
         <p class="lead">
-          A fast, keyboard-first desktop client for Fastmail and Gmail with direct server-verified sync,
-          inline calendar RSVPs, and live integration with your Omarchy theme, fonts, and Hyprland corners.
+          A fast, keyboard-first desktop client for Fastmail and Gmail with Scam Shield impersonation defense,
+          one-click OTP Copy &amp; Delete, a 28-tool MCP server, multi-select bulk actions, and live Omarchy theme integration.
         </p>
         <div class="hero-ctas">
           <a class="btn btn-primary" href="#install">Install via Pacman</a>
-          <a class="btn" data-pkg-link href="https://github.com/rheckart/mailien/releases/download/v0.3.0/mailien-0.3.0-1-x86_64.pkg.tar.zst">
-            Download <span data-version>v0.3.0</span> (.pkg.tar.zst)
+          <a class="btn" data-pkg-link href="https://github.com/rheckart/mailien/releases/download/v0.6.0/mailien-0.6.0-1-x86_64.pkg.tar.zst">
+            Download <span data-version>v0.6.0</span> (.pkg.tar.zst)
           </a>
           <a class="btn" href="https://github.com/rheckart/mailien/releases" target="_blank" rel="noopener">Release Notes</a>
         </div>
@@ -698,7 +699,7 @@ EOF</code></pre>
           <div class="card">
             <div class="card-header">
               <h3>Direct Release Package</h3>
-              <span class="badge" data-version>v0.3.0</span>
+              <span class="badge" data-version>v0.6.0</span>
             </div>
             <p class="desc">
               Prefer not to add a custom repo? Install the latest prebuilt <code>x86_64</code> package directly from GitHub Releases — <code>pacman</code> still handles all Qt 6, libsecret, and SQLite dependencies.
@@ -706,13 +707,13 @@ EOF</code></pre>
 
             <span class="step-label">Install latest release with pacman -U</span>
             <div class="code-block">
-              <pre><code data-pacman-u>sudo pacman -U https://github.com/rheckart/mailien/releases/download/v0.3.0/mailien-0.3.0-1-x86_64.pkg.tar.zst</code></pre>
+              <pre><code data-pacman-u>sudo pacman -U https://github.com/rheckart/mailien/releases/download/v0.6.0/mailien-0.6.0-1-x86_64.pkg.tar.zst</code></pre>
               <button class="copy-btn" type="button">Copy</button>
             </div>
 
             <div class="inline-links">
-              <a data-pkg-link href="https://github.com/rheckart/mailien/releases/download/v0.3.0/mailien-0.3.0-1-x86_64.pkg.tar.zst">.pkg.tar.zst</a>
-              <a data-sums-link href="https://github.com/rheckart/mailien/releases/download/v0.3.0/SHA256SUMS">SHA256SUMS</a>
+              <a data-pkg-link href="https://github.com/rheckart/mailien/releases/download/v0.6.0/mailien-0.6.0-1-x86_64.pkg.tar.zst">.pkg.tar.zst</a>
+              <a data-sums-link href="https://github.com/rheckart/mailien/releases/download/v0.6.0/SHA256SUMS">SHA256SUMS</a>
               <a href="x86_64/">Browse repo</a>
               <a href="https://github.com/rheckart/mailien/releases" target="_blank" rel="noopener">All releases</a>
             </div>
@@ -736,15 +737,33 @@ EOF</code></pre>
 
         <div class="features-grid">
           <article class="feature-card">
-            <span class="feature-tag">FASTMAIL · JMAP</span>
-            <h3>Native JMAP &amp; Real-Time Push</h3>
-            <p>Connect with a Fastmail API token. Full system mailboxes, nested custom labels, Send-As identities, SSE EventSource push, labels-preserving Archive, and atomic Trash/Purge.</p>
+            <span class="feature-tag">SCAM SHIELD · LOCAL + AI</span>
+            <h3>Impersonation &amp; Phishing Defense</h3>
+            <p>Fast local heuristics compare sender names against your contacts and correspondence history, inspect auth headers, and optionally escalate to Gemini, OpenAI, OpenRouter, Anthropic, or Ollama. Auto-applies a <code>Scam Check</code> label for mobile visibility and sends desktop alerts.</p>
           </article>
 
           <article class="feature-card">
-            <span class="feature-tag">GMAIL · OAUTH OR IMAP</span>
-            <h3>Gmail Without Friction</h3>
-            <p>Import your own Google Cloud Desktop <code>client_secret.json</code> for local loopback PKCE (Mail, Calendar, People) — or connect in seconds using an App Password via TLS IMAP IDLE + SMTP.</p>
+            <span class="feature-tag">OTP · COPY CODE &amp; DELETE</span>
+            <h3>One-Time Verification Codes</h3>
+            <p>Automatically detects login and 2FA codes as messages arrive and surfaces <strong>Copy code</strong> and <strong>Copy &amp; delete email</strong> actions both in OS desktop notifications and in a sticky reader banner so 2FA never clutters your inbox.</p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-tag">MCP SERVER · 28 TOOLS</span>
+            <h3>Native Antigravity &amp; LLM Control</h3>
+            <p>Built-in Model Context Protocol server with 28 tools (including <code>check_email_scam</code> and <code>list_scam_alerts</code>), resources, and prompts over stdio or authenticated localhost HTTP. Bridges live into an open Mailien window or runs headless.</p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-tag">FASTMAIL &amp; GMAIL · DIRECT SYNC</span>
+            <h3>JMAP, OAuth PKCE &amp; IMAP IDLE</h3>
+            <p>Connect Fastmail via JMAP API token with real-time SSE push, nested custom labels, and identities — or Gmail with your own Google Cloud <code>client_secret.json</code> (loopback PKCE) or an App Password over TLS IMAP IDLE + SMTP.</p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-tag">WORKFLOW · BULK &amp; LABELS</span>
+            <h3>Multi-Select &amp; Mark All as Read</h3>
+            <p>Select conversations with <code>Ctrl+Click</code>, <code>Shift+Click</code>, <code>Ctrl+A</code>, or <code>Shift+J</code>/<code>K</code> to bulk Archive, Trash/Delete Forever, Star, toggle Read/Unread, apply tristate Labels, or mark Spam — plus right-click any sidebar label or mailbox to <strong>Mark all as read</strong>.</p>
           </article>
 
           <article class="feature-card">
@@ -768,8 +787,65 @@ EOF</code></pre>
           <article class="feature-card">
             <span class="feature-tag">OMARCHY &amp; PRIVACY</span>
             <h3>Live Theme &amp; Hardened Reader</h3>
-            <p>Follows <code>colors.toml</code>, <code>shell.toml</code> fonts, Hyprland window rounding, and <code>mailto:</code> links live. Credentials stay in <code>libsecret</code>; HTML is sanitized with JavaScript disabled and remote images blocked by default.</p>
+            <p>Follows <code>colors.toml</code>, <code>shell.toml</code> fonts, Hyprland window rounding, and <code>mailto:</code> links live. Credentials stay in <code>libsecret</code>; HTML is sanitized with JavaScript disabled and remote images blocked until loaded once or <strong>Always allow sender</strong> is enabled.</p>
           </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="mcp">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Model Context Protocol</span>
+          <h2>Let AI assistants manage mail, calendar &amp; scam checks safely.</h2>
+          <p>
+            Mailien embeds a 28-tool MCP server with resources and prompts covering mail, calendars, contacts, and Scam Shield.
+            Run it over stdio or opt into authenticated localhost Streamable HTTP.
+          </p>
+        </div>
+
+        <div class="split-grid">
+          <div class="card card-featured">
+            <div class="card-header">
+              <h3>Stdio Transport (Antigravity / T3 Code / Claude)</h3>
+              <span class="badge">Recommended</span>
+            </div>
+            <p class="desc">
+              When Mailien is open, <code>mailien --mcp</code> bridges over a user-only local UNIX socket so changes update the UI live and share existing connections. When closed, it runs seamlessly headless.
+            </p>
+            <div class="code-block">
+              <pre><code>{
+  "mcpServers": {
+    "mailien": {
+      "command": "mailien",
+      "args": ["--mcp"]
+    }
+  }
+}</code></pre>
+              <button class="copy-btn" type="button">Copy</button>
+            </div>
+            <div class="note">
+              Try with fictional sample data using <code>mailien --mcp --demo</code>.
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Streamable HTTP &amp; Safety Guardrails</h3>
+              <span class="badge">127.0.0.1:41937</span>
+            </div>
+            <p class="desc">
+              Enable the optional localhost endpoint (<code>http://127.0.0.1:41937/mcp</code>) in <strong>Settings → MCP</strong> to copy a ready-to-paste client JSON protected by a <code>libsecret</code> Bearer token.
+            </p>
+            <ul class="shortcut-list">
+              <li><span>Scam Shield analysis &amp; alert triage</span><div class="keys"><kbd>check_email_scam</kbd><kbd>list_scam_alerts</kbd></div></li>
+              <li><span>Full mail, calendar, contact &amp; RSVP tools</span><div class="keys"><kbd>28 tools</kbd></div></li>
+              <li><span>Guardrail toggles in Settings → MCP</span><div class="keys"><kbd>Allow send</kbd><kbd>Allow delete</kbd></div></li>
+            </ul>
+            <div class="note">
+              Sensitive mutations stay gated behind explicit user-configured toggles in <strong>Settings → MCP</strong>.
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -788,6 +864,7 @@ EOF</code></pre>
             <ul class="shortcut-list">
               <li><span>Switch Mail / Calendar / Contacts</span><div class="keys"><kbd>Ctrl+1</kbd><kbd>Ctrl+2</kbd><kbd>Ctrl+3</kbd></div></li>
               <li><span>Next / previous conversation</span><div class="keys"><kbd>j</kbd><kbd>k</kbd></div></li>
+              <li><span>Select all / extend selection</span><div class="keys"><kbd>Ctrl+A</kbd><kbd>Shift+J</kbd><kbd>Shift+K</kbd></div></li>
               <li><span>Archive (preserves custom labels)</span><div class="keys"><kbd>e</kbd></div></li>
               <li><span>Move to Trash / delete forever</span><div class="keys"><kbd>#</kbd><kbd>Delete</kbd><kbd>Shift+Delete</kbd></div></li>
               <li><span>Apply or remove labels</span><div class="keys"><kbd>l</kbd></div></li>

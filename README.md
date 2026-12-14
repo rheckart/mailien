@@ -63,7 +63,9 @@ sudo pacman -U "$(curl -fsSL https://api.github.com/repos/rheckart/mailien/relea
   - **App Password (IMAP + SMTP):** Zero Cloud setup via TLS IMAP (`X-GM-LABELS`, `X-GM-THRID`, `X-GM-MSGID`, `IDLE`) and SMTP, with proper Gmail IMAP archive (`INBOX` `\Deleted` + `UID EXPUNGE`).
 - **Explicit server verification:** Pending operations persist in SQLite (`outbox_ops`). Network errors queue and retry; server rejections roll back local state and surface an error banner.
 - **Multi-select & bulk actions:** Select multiple conversations (`Ctrl+Click`, `Shift+Click`, `Ctrl+A`, `Shift+J`/`K`) to bulk Archive, Trash/Restore/Delete Forever, Mark Read/Unread, Star/Unstar, toggle tristate Labels, or mark Spam; right-click any sidebar label or mailbox to **Mark all as read** across Fastmail JMAP, Gmail OAuth API, and Gmail IMAP.
-- **Privacy & security:** Credentials stored in the OS Secret Service (`libsecret`), HTML sanitized, JavaScript disabled in the reader, and remote images blocked by default with one-click per-thread loading.
+- **Mailien Scam Shield:** Fast local heuristic scanning cross-references sender display names against your contacts and correspondence history, checks authentication headers, and optionally escalates suspicious emails to Gemini, OpenAI, OpenRouter, Anthropic, or Ollama. High-risk messages are automatically tagged on the server (default `Scam Check` label so warnings also appear on your phone) and trigger desktop alerts, with one-click **Looks Safe (Trust)** and **Scam** actions.
+- **One-time verification codes (OTP):** Automatically extracts 2FA/verification codes from incoming emails and gives you one-click **Copy code** and **Copy & delete email** (or **Copy & delete forever** in Trash) right from OS desktop notifications and a sticky reader banner.
+- **Privacy & security:** Credentials stored in the OS Secret Service (`libsecret`), HTML sanitized, JavaScript disabled in the reader, and remote images blocked by default with one-click per-thread loading or persistent **Always allow sender** rules.
 
 ### Calendar, Contacts & Desktop Integration
 - **Calendar (Day / Week / Month / Agenda):** Synchronizes Fastmail CalDAV (`https://caldav.fastmail.com` with canonical JMAP username discovery) and Google Calendar REST v3, expands recurring `RRULE` events, creates/edits/deletes events, surfaces inline `.ics` email invite cards with RSVP (**Accept / Maybe / Decline / Add / Open Calendar**), and offers a persisted **Deduplicate events** toggle across calendars.
@@ -72,7 +74,7 @@ sudo pacman -U "$(curl -fsSL https://api.github.com/repos/rheckart/mailien/relea
 - **Live Omarchy integration:** Follows `~/.local/state/omarchy/current/theme/colors.toml`, `shell.toml` font settings, Hyprland window rounding, Omarchy language selection, desktop notifications, and `mailto:` links.
 
 ### Built-in MCP Server (Antigravity & LLM Integration)
-Mailien ships with a full-service Model Context Protocol (MCP) server (26 tools, plus resources and prompts) for reading, searching, organizing, deleting, drafting, replying, forwarding, syncing mail, and managing calendars and contacts across all configured Fastmail and Gmail accounts.
+Mailien ships with a full-service Model Context Protocol (MCP) server (28 tools, plus resources and prompts) for reading, searching, organizing, deleting, drafting, replying, forwarding, syncing mail, inspecting phishing risk (`check_email_scam`, `list_scam_alerts`), and managing calendars and contacts across all configured Fastmail and Gmail accounts.
 
 - **Stdio transport (Recommended):** Add Mailien to Antigravity, Claude Desktop, Claude Code, Cursor, or T3 Code:
   ```json
