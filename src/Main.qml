@@ -101,6 +101,8 @@ ApplicationWindow {
     Shortcut { sequence: "Shift+Delete"; enabled: !win.typing && backend.activeModule === 0; onActivated: backend.purgeSelected() }
     Shortcut { sequence: "PgDown"; enabled: !win.typing && backend.activeModule === 0 && !backend.hasMultiSelection && backend.selectedThreadId.length > 0; onActivated: readerPane.scrollByPage(1) }
     Shortcut { sequence: "PgUp"; enabled: !win.typing && backend.activeModule === 0 && !backend.hasMultiSelection && backend.selectedThreadId.length > 0; onActivated: readerPane.scrollByPage(-1) }
+    Shortcut { sequence: "Home"; enabled: !win.typing && backend.activeModule === 0 && !backend.hasMultiSelection && backend.selectedThreadId.length > 0; onActivated: readerPane.scrollToTop() }
+    Shortcut { sequence: "End"; enabled: !win.typing && backend.activeModule === 0 && !backend.hasMultiSelection && backend.selectedThreadId.length > 0; onActivated: readerPane.scrollToBottom() }
     Shortcut {
         sequence: "Escape"
         enabled: !help.opened && !labelPicker.opened && !backend.composeOpen && !backend.settingsOpen && !Boolean(backend.eventEditorOpen)

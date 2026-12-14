@@ -55,12 +55,29 @@ Popup {
             onTextChanged: backend.setLabelPickerFilter(text)
         }
 
-        ListView {
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            clip: true
-            model: backend.labelPickerModel
-            spacing: 2
+
+            ListView {
+                id: labelPickerList
+                anchors.fill: parent
+                clip: true
+                model: backend.labelPickerModel
+                spacing: 2
+                boundsBehavior: Flickable.StopAtBounds
+                maximumFlickVelocity: 5000
+                flickDeceleration: 1800
+
+                FastWheelHandler {
+                    flickable: labelPickerList
+                    wheelStep: 150
+                    touchpadScale: 1.5
+                }
+
+                ScrollBar.vertical: ThemedScrollBar {
+                    id: labelPickerScrollBar
+                }
 
             delegate: Rectangle {
                 id: itemRow
@@ -78,7 +95,7 @@ Popup {
                 RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: 8
-                    anchors.rightMargin: 8
+                    anchors.rightMargin: labelPickerScrollBar.overflows ? 14 : 8
                     spacing: 8
 
                     CheckBox {
@@ -112,6 +129,13 @@ Popup {
                     hoverEnabled: true
                     onClicked: backend.toggleLabelOnSelected(itemRow.remoteId)
                 }
+            }
+            }
+
+            ScrollEdgeFades {
+                anchors.fill: labelPickerList
+                target: labelPickerList
+                fadeColor: theme.background
             }
         }
 

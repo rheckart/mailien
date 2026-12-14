@@ -16,6 +16,14 @@ Rectangle {
         msgList.scrollByY(direction * step)
     }
 
+    function scrollToTop() {
+        readerScrollFades.scrollToTop()
+    }
+
+    function scrollToBottom() {
+        readerScrollFades.scrollToBottom()
+    }
+
     Connections {
         target: backend
         function onSelectedThreadChanged() {
@@ -425,7 +433,15 @@ Rectangle {
             contentHeight: msgColumn.height
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick
+            maximumFlickVelocity: 5000
+            flickDeceleration: 1800
             readonly property int count: msgRepeater.count
+
+            FastWheelHandler {
+                flickable: msgList
+                wheelStep: 180
+                touchpadScale: 1.6
+            }
 
             function clampContentY() {
                 let maxY = Math.max(0, contentHeight - height)
@@ -449,11 +465,9 @@ Rectangle {
             onContentHeightChanged: clampContentY()
             onHeightChanged: clampContentY()
 
-            ScrollBar.vertical: ScrollBar {
+            ScrollBar.vertical: ThemedScrollBar {
                 id: readerScrollBar
                 objectName: "readerScrollBar"
-                policy: ScrollBar.AsNeeded
-                interactive: true
             }
 
             Column {
@@ -498,7 +512,7 @@ Rectangle {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.leftMargin: 20
-                    anchors.rightMargin: 20
+                    anchors.rightMargin: readerScrollBar.overflows ? 24 : 20
                     implicitHeight: cardCol.implicitHeight + 24
                     radius: Math.min(4, theme.radius)
                     color: msgDelegate.expanded ? theme.background : theme.surfaceMuted
@@ -874,6 +888,33 @@ Rectangle {
                 }
             }
         }
+
+        ScrollPositionBar {
+            id: readerScrollPositionBar
+            objectName: "readerScrollPositionBar"
+            target: msgList
+            metrics: readerScrollFades
+            contextLabel: msgList.count > 1 ? qsTr("%Ln messages", "", msgList.count) : ""
+            positionLabelObjectName: "readerScrollPosLabel"
+            topButtonObjectName: "readerScrollTopBtn"
+            bottomButtonObjectName: "readerScrollBottomBtn"
+        }
+    }
+
+    ScrollEdgeFades {
+        id: readerScrollFades
+        objectName: "readerScrollFades"
+        x: msgList.x
+        y: msgList.y
+        width: msgList.width
+        height: msgList.height
+        visible: !backend.hasMultiSelection && backend.selectedThreadId.length > 0
+        target: msgList
+        fadeColor: theme.background
+        showProgressBar: true
+        topFadeObjectName: "readerTopFade"
+        bottomFadeObjectName: "readerBottomFade"
+        progressBarObjectName: "readerProgressBar"
     }
 
     // Bulk Operations Panel (multi-selection)

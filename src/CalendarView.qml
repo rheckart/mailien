@@ -527,14 +527,28 @@ Rectangle {
                     color: theme.textMuted
                 }
 
-                ListView {
-                    id: calendarsList
-                    objectName: "calendarsList"
+                Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    clip: true
-                    spacing: 2
-                    model: backend.calendarsModel
+
+                    ListView {
+                        id: calendarsList
+                        objectName: "calendarsList"
+                        anchors.fill: parent
+                        clip: true
+                        spacing: 2
+                        model: backend.calendarsModel
+                        boundsBehavior: Flickable.StopAtBounds
+                        maximumFlickVelocity: 5000
+                        flickDeceleration: 1800
+
+                        FastWheelHandler {
+                            flickable: calendarsList
+                            wheelStep: 150
+                            touchpadScale: 1.5
+                        }
+
+                        ScrollBar.vertical: ThemedScrollBar {}
 
                     delegate: Rectangle {
                         id: calRow
@@ -632,6 +646,13 @@ Rectangle {
                         text: qsTr("No calendars yet")
                         font.pixelSize: Math.max(11, theme.textSize - 1)
                         color: theme.textMuted
+                    }
+                    }
+
+                    ScrollEdgeFades {
+                        anchors.fill: calendarsList
+                        target: calendarsList
+                        fadeColor: theme.surfaceMuted
                     }
                 }
             }
@@ -924,11 +945,17 @@ Rectangle {
                                 contentWidth: width
                                 contentHeight: 24 * 52
                                 boundsBehavior: Flickable.StopAtBounds
+                                maximumFlickVelocity: 5000
+                                flickDeceleration: 1800
                                 Component.onCompleted: contentY = 7 * 52
 
-                                ScrollBar.vertical: ScrollBar {
-                                    policy: ScrollBar.AsNeeded
+                                FastWheelHandler {
+                                    flickable: dayTimelineFlick
+                                    wheelStep: 168
+                                    touchpadScale: 1.5
                                 }
+
+                                ScrollBar.vertical: ThemedScrollBar {}
 
                                 Item {
                                     width: dayTimelineFlick.width
@@ -1084,6 +1111,12 @@ Rectangle {
                                     }
                                 }
                             }
+
+                            ScrollEdgeFades {
+                                anchors.fill: dayTimelineFlick
+                                target: dayTimelineFlick
+                                fadeColor: theme.background
+                            }
                         }
                     }
 
@@ -1158,11 +1191,23 @@ Rectangle {
                                 Layout.fillHeight: true
 
                                 ListView {
+                                    id: dayDetailsList
                                     anchors.fill: parent
                                     anchors.margins: 10
                                     clip: true
                                     spacing: 8
                                     model: root.dayAllEvents
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    maximumFlickVelocity: 5000
+                                    flickDeceleration: 1800
+
+                                    FastWheelHandler {
+                                        flickable: dayDetailsList
+                                        wheelStep: 150
+                                        touchpadScale: 1.5
+                                    }
+
+                                    ScrollBar.vertical: ThemedScrollBar {}
 
                                     delegate: Rectangle {
                                         id: detailCard
@@ -1292,6 +1337,12 @@ Rectangle {
                                             onClicked: backend.openEditEvent(detailCard.modelData.eventId)
                                         }
                                     }
+                                }
+
+                                ScrollEdgeFades {
+                                    anchors.fill: dayDetailsList
+                                    target: dayDetailsList
+                                    fadeColor: theme.surfaceMuted
                                 }
 
                                 ColumnLayout {
@@ -1558,10 +1609,16 @@ Rectangle {
                             contentWidth: width
                             contentHeight: Math.max(height, wkColumnsRow.implicitHeight)
                             boundsBehavior: Flickable.StopAtBounds
+                            maximumFlickVelocity: 5000
+                            flickDeceleration: 1800
 
-                            ScrollBar.vertical: ScrollBar {
-                                policy: ScrollBar.AsNeeded
+                            FastWheelHandler {
+                                flickable: wkFlick
+                                wheelStep: 168
+                                touchpadScale: 1.5
                             }
+
+                            ScrollBar.vertical: ThemedScrollBar {}
 
                             RowLayout {
                                 id: wkColumnsRow
@@ -1966,15 +2023,50 @@ Rectangle {
                 Item {
                     id: agendaViewRoot
 
-                    ListView {
-                        id: agendaList
-                        objectName: "agendaList"
+                    ColumnLayout {
                         anchors.fill: parent
-                        clip: true
-                        model: backend.calendarOccurrencesModel
-                        spacing: 6
-                        topMargin: 10
-                        bottomMargin: 20
+                        spacing: 0
+
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+
+                            ListView {
+                                id: agendaList
+                                objectName: "agendaList"
+                                anchors.fill: parent
+                                clip: true
+                                model: backend.calendarOccurrencesModel
+                                spacing: 6
+                                topMargin: 10
+                                bottomMargin: 20
+                                boundsBehavior: Flickable.StopAtBounds
+                                maximumFlickVelocity: 5000
+                                flickDeceleration: 1800
+
+                                FastWheelHandler {
+                                    flickable: agendaList
+                                    wheelStep: 180
+                                    touchpadScale: 1.6
+                                }
+
+                                ScrollBar.vertical: ThemedScrollBar {
+                                    id: agendaScrollBar
+                                }
+
+                                footer: Item {
+                                    width: agendaList.width
+                                    height: agendaList.count > 0 ? 28 : 0
+
+                                    Label {
+                                        anchors.centerIn: parent
+                                        visible: agendaScrollFades.scrollable && agendaList.count > 0
+                                        text: qsTr("— End of list —")
+                                        font.family: theme.fontMono
+                                        font.pixelSize: Math.max(10, theme.textSize - 3)
+                                        color: theme.textFaint
+                                    }
+                                }
 
                         section.property: "dateIso"
                         section.criteria: ViewSection.FullString
@@ -2203,27 +2295,44 @@ Rectangle {
                         }
                     }
 
-                    // Agenda empty state
-                    ColumnLayout {
-                        anchors.centerIn: parent
-                        width: Math.min(parent.width - 48, 320)
-                        spacing: 12
-                        visible: agendaList.count === 0
+                            ScrollEdgeFades {
+                                id: agendaScrollFades
+                                anchors.fill: agendaList
+                                target: agendaList
+                                fadeColor: theme.background
+                            }
 
-                        Label {
-                            Layout.fillWidth: true
-                            horizontalAlignment: Text.AlignHCenter
-                            wrapMode: Text.Wrap
-                            text: qsTr("No upcoming events in this range")
-                            color: theme.textMuted
-                            font.pixelSize: theme.textSize + 1
+                            // Agenda empty state
+                            ColumnLayout {
+                                anchors.centerIn: parent
+                                width: Math.min(parent.width - 48, 320)
+                                spacing: 12
+                                visible: agendaList.count === 0
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    horizontalAlignment: Text.AlignHCenter
+                                    wrapMode: Text.Wrap
+                                    text: qsTr("No upcoming events in this range")
+                                    color: theme.textMuted
+                                    font.pixelSize: theme.textSize + 1
+                                }
+
+                                AccentButton {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: qsTr("+ New Event")
+                                    highlighted: true
+                                    onClicked: backend.openNewEvent(root.anchorDateIso, "09:00")
+                                }
+                            }
                         }
 
-                        AccentButton {
-                            Layout.alignment: Qt.AlignHCenter
-                            text: qsTr("+ New Event")
-                            highlighted: true
-                            onClicked: backend.openNewEvent(root.anchorDateIso, "09:00")
+                        ScrollPositionBar {
+                            id: agendaScrollPositionBar
+                            objectName: "agendaScrollPositionBar"
+                            target: agendaList
+                            metrics: agendaScrollFades
+                            showItemRange: true
                         }
                     }
                 }

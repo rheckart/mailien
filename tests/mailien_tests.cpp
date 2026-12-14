@@ -7297,6 +7297,176 @@ private slots:
             QVERIFY(inTrash);
         }
     }
+
+    void fastScrollingAndPositionIndicators() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        DbStore db(dir.filePath("scroll_indicators.db"));
+        QVERIFY(db.open());
+        DemoSeed::seed(&db);
+
+        const QString accId = db.accounts().first().id;
+        const MailboxRecord inboxMb = db.mailboxByRole(accId, "inbox");
+        QVERIFY(!inboxMb.id.isEmpty());
+
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        QVector<MessageRecord> msgs;
+        for (int i = 0; i < 30; ++i) {
+            MessageRecord m;
+            m.id = QString("%1::m::scroll_item_%2").arg(accId).arg(i);
+            m.accountId = accId;
+            m.remoteId = QString("scroll_item_%1").arg(i);
+            m.threadId = QString("%1::t::scroll_item_%2").arg(accId).arg(i);
+            m.remoteThreadId = QString("scroll_item_%1").arg(i);
+            m.subject = QString("Scrollable Subject Line #%1").arg(i + 1);
+            m.fromName = QString("Sender %1").arg(i + 1);
+            m.fromEmail = QString("sender%1@example.com").arg(i + 1);
+            m.to = {EmailAddress{"Maya", "maya@example.com"}};
+            m.dateMs = nowMs - (i + 1) * 60000;
+            m.snippet = QString("Preview snippet for scrollable conversation %1.").arg(i + 1);
+            m.bodyText = QString("Body text for message %1.").arg(i + 1);
+            m.isRead = (i % 2 == 0);
+            m.remoteMailboxIds = {inboxMb.remoteId};
+            msgs.append(m);
+        }
+
+        // Also seed a long 2-message thread for ReaderPane tests
+        QString longBody;
+        for (int i = 0; i < 70; ++i)
+            longBody += QString("Paragraph %1: Long email body text for testing fast wheel scroll and scroll position indicators.\n\n").arg(i + 1);
+        const QString longThreadId = accId + "::t::long_reader_thread";
+        MessageRecord rm1 = msgs.first();
+        rm1.id = accId + "::m::long_reader_m1";
+        rm1.remoteId = "long_reader_m1";
+        rm1.threadId = longThreadId;
+        rm1.remoteThreadId = "long_reader_thread";
+        rm1.subject = "Very Long Scrollable Email";
+        rm1.dateMs = nowMs - 2000;
+        rm1.bodyText = longBody;
+        MessageRecord rm2 = rm1;
+        rm2.id = accId + "::m::long_reader_m2";
+        rm2.remoteId = "long_reader_m2";
+        rm2.dateMs = nowMs - 1000;
+        msgs.append(rm1);
+        msgs.append(rm2);
+        QVERIFY(db.upsertMessagesBatch(accId, msgs, true));
+
+        Theme theme(dir.filePath("missing_theme"));
+        InMemorySecretStore secrets;
+        Backend backend(&theme, &db, &secrets, nullptr, true, false);
+
+        QQmlApplicationEngine engine;
+        QStringList qmlWarnings;
+        QObject::connect(&engine, &QQmlEngine::warnings, &engine, [&](const QList<QQmlError> &errs) {
+            for (const auto &e : errs)
+                qmlWarnings << e.toString();
+        });
+        Translator translator;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(window);
+        window->resize(1200, 640);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        std::function<QQuickItem *(QQuickItem *, const QString &)> findQuickItem =
+            [&](QQuickItem *parent, const QString &objName) -> QQuickItem * {
+            if (!parent)
+                return nullptr;
+            if (parent->objectName() == objName)
+                return parent;
+            for (QQuickItem *child : parent->childItems()) {
+                if (auto *found = findQuickItem(child, objName))
+                    return found;
+            }
+            return nullptr;
+        };
+
+        // 1. ThreadListPane: scrollbar, fades, position bar, fast wheel scroll, top/bottom jumps
+        QQuickItem *threadList = findQuickItem(window->contentItem(), "threadList");
+        QQuickItem *threadPosBar = findQuickItem(window->contentItem(), "threadScrollPositionBar");
+        QQuickItem *threadFades = findQuickItem(window->contentItem(), "threadScrollFades");
+        QObject *threadScrollBar = window->findChild<QObject *>("threadScrollBar");
+        QObject *threadPosLabel = window->findChild<QObject *>("threadScrollPosLabel");
+        QObject *threadRangeLabel = window->findChild<QObject *>("threadScrollRangeLabel");
+        QVERIFY(threadList && threadPosBar && threadFades && threadScrollBar && threadPosLabel && threadRangeLabel);
+
+        QTRY_VERIFY(threadFades->property("scrollable").toBool());
+        QTRY_VERIFY(threadPosBar->isVisible());
+        QTRY_VERIFY(threadScrollBar->property("overflows").toBool());
+        QTRY_COMPARE(threadFades->property("atTop").toBool(), true);
+        QTRY_COMPARE(threadFades->property("atBottom").toBool(), false);
+        QCOMPARE(threadPosLabel->property("text").toString(), QString("Top"));
+        QVERIFY(threadRangeLabel->property("text").toString().contains("/"));
+
+        // Single discrete wheel notch over threadList should advance rapidly (~180px)
+        const qreal startThreadY = threadList->property("contentY").toReal();
+        const QPointF listCenter = threadList->mapToScene(QPointF(threadList->width() * 0.5, threadList->height() * 0.5));
+        QWheelEvent listWheelDown(listCenter, window->mapToGlobal(listCenter), QPoint(), QPoint(0, -120),
+                                  Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(window, &listWheelDown);
+        QTRY_VERIFY2(threadList->property("contentY").toReal() - startThreadY >= 150.0,
+                     qPrintable(QString("Expected fast wheel step >= 150px, got %1")
+                                    .arg(threadList->property("contentY").toReal() - startThreadY)));
+        QTRY_COMPARE(threadFades->property("atTop").toBool(), false);
+        QVERIFY(threadPosLabel->property("text").toString().contains("%"));
+
+        // Jump to bottom and back to top via ScrollPositionBar actions
+        QVERIFY(QMetaObject::invokeMethod(threadPosBar, "jumpBottom"));
+        QTRY_COMPARE(threadFades->property("atBottom").toBool(), true);
+        QTRY_COMPARE(threadPosLabel->property("text").toString(), QString("Bottom"));
+
+        QVERIFY(QMetaObject::invokeMethod(threadPosBar, "jumpTop"));
+        QTRY_COMPARE(threadFades->property("atTop").toBool(), true);
+        QTRY_COMPARE(threadPosLabel->property("text").toString(), QString("Top"));
+
+        // 2. ReaderPane: fast wheel scroll, reading progress bar, position bar, Home/End shortcuts
+        backend.selectThread(longThreadId);
+        QTRY_COMPARE(backend.selectedThreadId(), longThreadId);
+
+        QQuickItem *msgList = findQuickItem(window->contentItem(), "threadMessagesList");
+        QQuickItem *readerFades = findQuickItem(window->contentItem(), "readerScrollFades");
+        QQuickItem *readerPosBar = findQuickItem(window->contentItem(), "readerScrollPositionBar");
+        QQuickItem *readerProgressBar = findQuickItem(window->contentItem(), "readerProgressBar");
+        QObject *readerPosLabel = window->findChild<QObject *>("readerScrollPosLabel");
+        QVERIFY(msgList && readerFades && readerPosBar && readerProgressBar && readerPosLabel);
+
+        QTRY_VERIFY(readerFades->property("scrollable").toBool());
+        QTRY_VERIFY(readerPosBar->isVisible());
+        QTRY_VERIFY(readerProgressBar->isVisible());
+        QCOMPARE(readerPosLabel->property("text").toString(), QString("Top"));
+
+        // Single discrete wheel notch over ReaderPane should advance rapidly (~180px)
+        const QPointF readerCenter = msgList->mapToScene(QPointF(msgList->width() * 0.5, msgList->height() * 0.5));
+        QWheelEvent readerWheelDown(readerCenter, window->mapToGlobal(readerCenter), QPoint(), QPoint(0, -120),
+                                    Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(window, &readerWheelDown);
+        QTRY_VERIFY2(msgList->property("contentY").toReal() >= 150.0,
+                     qPrintable(QString("Expected fast reader wheel step >= 150px, got %1")
+                                    .arg(msgList->property("contentY").toReal())));
+        QTRY_COMPARE(readerFades->property("atTop").toBool(), false);
+        QVERIFY(readerFades->property("progress").toReal() > 0.0);
+
+        // End / Home shortcuts jump straight to bottom and top
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTest::keyClick(window, Qt::Key_End);
+        QTRY_COMPARE(readerFades->property("atBottom").toBool(), true);
+        QTRY_COMPARE(readerPosLabel->property("text").toString(), QString("Bottom"));
+
+        QTest::keyClick(window, Qt::Key_Home);
+        QTRY_COMPARE(readerFades->property("atTop").toBool(), true);
+        QTRY_COMPARE(readerPosLabel->property("text").toString(), QString("Top"));
+
+        QCoreApplication::processEvents();
+        QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.join('\n')));
+    }
 };
 
 QTEST_MAIN(MailienTests)

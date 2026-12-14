@@ -175,8 +175,8 @@ Rectangle {
                 return
             }
             let dy = wheel.pixelDelta.y !== 0
-                     ? wheel.pixelDelta.y
-                     : (wheel.angleDelta.y / 120.0) * 72.0
+                     ? wheel.pixelDelta.y * 1.6
+                     : (wheel.angleDelta.y / 120.0) * 180.0
             if (dy === 0) {
                 wheel.accepted = false
                 return

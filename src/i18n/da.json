@@ -6,6 +6,10 @@
     "one": "%Ln samtale valgt",
     "other": "%Ln samtaler valgt"
   },
+  "%Ln messages": {
+    "one": "%Ln besked",
+    "other": "%Ln beskeder"
+  },
   "%Ln new emails": {
     "one": "%Ln ny e-mail",
     "other": "%Ln nye e-mails"
@@ -93,6 +97,7 @@
   "Birthday": "Fødselsdag",
   "Block by default (Recommended)": "Blokér som standard (anbefalet)",
   "Bold (Ctrl+B)": "Fed (Ctrl+B)",
+  "Bottom": "Bund",
   "Bulleted list": "Punktopstilling",
   "Calendar": "Kalender",
   "Calendar Invitation": "Kalenderinvitation",
@@ -239,6 +244,8 @@
   "JMAP session does not advertise mail capabilities.": "JMAP-sessionen annoncerer ikke e-mailfunktioner.",
   "JMAP sync failed.": "JMAP-synkronisering mislykkedes.",
   "Job title": "Stillingsbetegnelse",
+  "Jump to bottom": "Hop til bunden",
+  "Jump to top": "Hop til toppen",
   "Keep running in Omarchy system tray on close": "Kør videre i Omarchys statusbakke ved lukning",
   "Keyboard Shortcuts": "Tastaturgenveje",
   "Labels": "Etiketter",
@@ -299,6 +306,8 @@
     "other": "Flyttede %Ln samtaler til Papirkurv"
   },
   "Name": "Navn",
+  "Near bottom": "Nær bunden",
+  "Near top": "Nær toppen",
   "Never": "Aldrig",
   "New Contact": "Ny kontakt",
   "New Event": "Ny begivenhed",
@@ -354,11 +363,11 @@
   "Remote images are blocked to protect your privacy.": "Eksterne billeder er blokeret for at beskytte dit privatliv.",
   "Remove": "Fjern",
   "Remove allowed sender": "Fjern tilladt afsender",
+  "Remove trusted sender": "Fjern betroet afsender",
   "Removed star from %Ln conversations": {
     "one": "Fjernede stjerne fra %Ln samtale",
     "other": "Fjernede stjerne fra %Ln samtaler"
   },
-  "Remove trusted sender": "Fjern betroet afsender",
   "Repeat": "Gentag",
   "Reply": "Svar",
   "Reply / Reply All / Forward": "Svar / Svar alle / Videresend",
@@ -449,6 +458,7 @@
   "Today": "I dag",
   "Toggle sidebar": "Vis/skjul sidepanel",
   "Toggle sidebar ([)": "Vis/skjul sidepanel ([)",
+  "Top": "Top",
   "Trash": "Papirkurv",
   "Trusted senders (Scam Shield allowlist)": "Betroede afsendere (Scam Shield-tilladelsesliste)",
   "Underline (Ctrl+U)": "Understreget (Ctrl+U)",
@@ -483,5 +493,6 @@
   "reply": "svar",
   "trash": "papirkurv",
   "you@fastmail.com": "dig@fastmail.com",
-  "you@gmail.com": "dig@gmail.com"
+  "you@gmail.com": "dig@gmail.com",
+  "— End of list —": "— Slut på listen —"
 }

@@ -15,6 +15,20 @@ Rectangle {
         clip: true
         model: backend.sidebarModel
         spacing: 1
+        boundsBehavior: Flickable.StopAtBounds
+        maximumFlickVelocity: 5000
+        flickDeceleration: 1800
+
+        FastWheelHandler {
+            flickable: sidebarList
+            wheelStep: 150
+            touchpadScale: 1.5
+        }
+
+        ScrollBar.vertical: ThemedScrollBar {
+            id: sidebarScrollBar
+            objectName: "sidebarScrollBar"
+        }
 
         delegate: Item {
             id: rowRoot
@@ -40,7 +54,7 @@ Rectangle {
             Rectangle {
                 anchors.fill: parent
                 anchors.leftMargin: 6
-                anchors.rightMargin: 6
+                anchors.rightMargin: sidebarScrollBar.overflows ? 12 : 6
                 radius: Math.min(4, theme.radius)
                 color: rowRoot.selected
                        ? theme.selectionBg
@@ -165,6 +179,12 @@ Rectangle {
                 }
             }
         }
+    }
+
+    ScrollEdgeFades {
+        anchors.fill: sidebarList
+        target: sidebarList
+        fadeColor: theme.surfaceMuted
     }
 
     // Trailing 1px hairline

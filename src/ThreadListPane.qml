@@ -167,6 +167,35 @@ Rectangle {
                 clip: true
                 model: backend.threadListModel
                 currentIndex: -1
+                boundsBehavior: Flickable.StopAtBounds
+                maximumFlickVelocity: 5000
+                flickDeceleration: 1800
+
+                FastWheelHandler {
+                    flickable: threadList
+                    wheelStep: 180
+                    touchpadScale: 1.6
+                }
+
+                ScrollBar.vertical: ThemedScrollBar {
+                    id: threadScrollBar
+                    objectName: "threadScrollBar"
+                }
+
+                footer: Item {
+                    width: threadList.width
+                    height: threadList.count > 0 ? 28 : 0
+
+                    Label {
+                        objectName: "threadListEndLabel"
+                        anchors.centerIn: parent
+                        visible: threadScrollFades.scrollable && threadList.count > 0
+                        text: qsTr("— End of list —")
+                        font.family: theme.fontMono
+                        font.pixelSize: Math.max(10, theme.textSize - 3)
+                        color: theme.textFaint
+                    }
+                }
 
                 delegate: Rectangle {
                     id: row
@@ -211,7 +240,7 @@ Rectangle {
                         anchors.right: parent.right
                         anchors.top: parent.top
                         anchors.leftMargin: 14
-                        anchors.rightMargin: 14
+                        anchors.rightMargin: threadScrollBar.overflows ? 18 : 14
                         anchors.topMargin: 8
                         spacing: 3
 
@@ -466,6 +495,16 @@ Rectangle {
                 }
             }
 
+            ScrollEdgeFades {
+                id: threadScrollFades
+                objectName: "threadScrollFades"
+                anchors.fill: threadList
+                target: threadList
+                fadeColor: theme.background
+                topFadeObjectName: "threadListTopFade"
+                bottomFadeObjectName: "threadListBottomFade"
+            }
+
             // Empty state
             ColumnLayout {
                 anchors.centerIn: parent
@@ -508,6 +547,18 @@ Rectangle {
                     }
                 }
             }
+        }
+
+        ScrollPositionBar {
+            id: threadScrollPositionBar
+            objectName: "threadScrollPositionBar"
+            target: threadList
+            metrics: threadScrollFades
+            showItemRange: true
+            positionLabelObjectName: "threadScrollPosLabel"
+            rangeLabelObjectName: "threadScrollRangeLabel"
+            topButtonObjectName: "threadScrollTopBtn"
+            bottomButtonObjectName: "threadScrollBottomBtn"
         }
     }
 

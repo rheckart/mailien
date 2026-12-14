@@ -6,6 +6,10 @@
     "one": "%Ln conversation selected",
     "other": "%Ln conversations selected"
   },
+  "%Ln messages": {
+    "one": "%Ln message",
+    "other": "%Ln messages"
+  },
   "%Ln new emails": {
     "one": "%Ln new email",
     "other": "%Ln new emails"
@@ -93,6 +97,7 @@
   "Birthday": "Birthday",
   "Block by default (Recommended)": "Block by default (Recommended)",
   "Bold (Ctrl+B)": "Bold (Ctrl+B)",
+  "Bottom": "Bottom",
   "Bulleted list": "Bulleted list",
   "Calendar": "Calendar",
   "Calendar Invitation": "Calendar Invitation",
@@ -239,6 +244,8 @@
   "JMAP session does not advertise mail capabilities.": "JMAP session does not advertise mail capabilities.",
   "JMAP sync failed.": "JMAP sync failed.",
   "Job title": "Job title",
+  "Jump to bottom": "Jump to bottom",
+  "Jump to top": "Jump to top",
   "Keep running in Omarchy system tray on close": "Keep running in Omarchy system tray on close",
   "Keyboard Shortcuts": "Keyboard Shortcuts",
   "Labels": "Labels",
@@ -299,6 +306,8 @@
     "other": "Moved %Ln conversations to Trash"
   },
   "Name": "Name",
+  "Near bottom": "Near bottom",
+  "Near top": "Near top",
   "Never": "Never",
   "New Contact": "New Contact",
   "New Event": "New Event",
@@ -354,11 +363,11 @@
   "Remote images are blocked to protect your privacy.": "Remote images are blocked to protect your privacy.",
   "Remove": "Remove",
   "Remove allowed sender": "Remove allowed sender",
+  "Remove trusted sender": "Remove trusted sender",
   "Removed star from %Ln conversations": {
     "one": "Removed star from %Ln conversation",
     "other": "Removed star from %Ln conversations"
   },
-  "Remove trusted sender": "Remove trusted sender",
   "Repeat": "Repeat",
   "Reply": "Reply",
   "Reply / Reply All / Forward": "Reply / Reply All / Forward",
@@ -449,6 +458,7 @@
   "Today": "Today",
   "Toggle sidebar": "Toggle sidebar",
   "Toggle sidebar ([)": "Toggle sidebar ([)",
+  "Top": "Top",
   "Trash": "Trash",
   "Trusted senders (Scam Shield allowlist)": "Trusted senders (Scam Shield allowlist)",
   "Underline (Ctrl+U)": "Underline (Ctrl+U)",
@@ -483,5 +493,6 @@
   "reply": "reply",
   "trash": "trash",
   "you@fastmail.com": "you@fastmail.com",
-  "you@gmail.com": "you@gmail.com"
+  "you@gmail.com": "you@gmail.com",
+  "— End of list —": "— End of list —"
 }

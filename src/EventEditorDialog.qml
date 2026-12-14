@@ -286,14 +286,22 @@ Popup {
 
         // Scrollable form body
         ScrollView {
+            id: eventFormScroll
             Layout.fillWidth: true
             Layout.fillHeight: true
             contentWidth: availableWidth
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            ScrollBar.vertical: ThemedScrollBar {}
 
             ColumnLayout {
                 width: parent.width
                 spacing: 0
+
+                FastWheelHandler {
+                    flickable: eventFormScroll.contentItem as Flickable
+                    wheelStep: 160
+                    touchpadScale: 1.5
+                }
 
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -587,10 +595,12 @@ Popup {
                             clip: true
 
                             ScrollView {
+                                id: eventDescScroll
                                 anchors.fill: parent
                                 anchors.margins: 1
                                 contentWidth: availableWidth
                                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                                ScrollBar.vertical: ThemedScrollBar {}
 
                                 T.TextArea {
                                     id: descriptionEditor
@@ -615,6 +625,13 @@ Popup {
                                         wrapMode: Text.Wrap
                                     }
                                 }
+                            }
+
+                            FastWheelHandler {
+                                flickable: eventDescScroll.contentItem as Flickable
+                                wheelStep: 120
+                                touchpadScale: 1.4
+                                chainAtBounds: true
                             }
                         }
                     }
