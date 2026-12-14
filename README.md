@@ -65,6 +65,7 @@ sudo pacman -U "$(curl -fsSL https://api.github.com/repos/rheckart/mailien/relea
 - **Multi-select & bulk actions:** Select multiple conversations (`Ctrl+Click`, `Shift+Click`, `Ctrl+A`, `Shift+J`/`K`) to bulk Archive, Trash/Restore/Delete Forever, Mark Read/Unread, Star/Unstar, toggle tristate Labels, or mark Spam; right-click any sidebar label or mailbox to **Mark all as read** across Fastmail JMAP, Gmail OAuth API, and Gmail IMAP.
 - **Mailien Scam Shield:** Fast local heuristic scanning cross-references sender display names against your contacts and correspondence history, checks authentication headers, and optionally escalates suspicious emails to Gemini, OpenAI, OpenRouter, Anthropic, or Ollama. High-risk messages are automatically tagged on the server (default `Scam Check` label so warnings also appear on your phone) and trigger desktop alerts, with one-click **Looks Safe (Trust)** and **Scam** actions.
 - **One-time verification codes (OTP):** Automatically extracts 2FA/verification codes from incoming emails and gives you one-click **Copy code** and **Copy & delete email** (or **Copy & delete forever** in Trash) right from OS desktop notifications and a sticky reader banner.
+- **Fast scrolling & position indicators:** Snappy wheel and touchpad scrolling across every list, email body, calendar, and dialog, paired with always-visible themed scrollbars, top/bottom overflow fades, a reader progress hairline, and compact position bars with live item range, `Top` / `%` / `Bottom` status, click-to-scrub mini-track, and one-click `↑`/`↓` jumps.
 - **Privacy & security:** Credentials stored in the OS Secret Service (`libsecret`), HTML sanitized, JavaScript disabled in the reader, and remote images blocked by default with one-click per-thread loading or persistent **Always allow sender** rules.
 
 ### Calendar, Contacts & Desktop Integration
@@ -97,6 +98,7 @@ Mailien ships with a full-service Model Context Protocol (MCP) server (28 tools,
 | --- | --- |
 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Switch between Mail, Calendar, and Contacts |
 | `j` / `k` | Next / previous conversation |
+| `PgUp` / `PgDn` / `Home` / `End` | Scroll active email by page or jump to top / bottom |
 | `Ctrl+A` | Select all conversations |
 | `Shift+J` / `Shift+K` | Extend selection |
 | `e` | Archive conversation (keeps custom labels) |

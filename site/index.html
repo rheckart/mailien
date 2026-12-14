@@ -608,7 +608,7 @@
         <img class="hero-icon" src="assets/icon.png" alt="Mailien logo">
         <div class="pill">
           <span class="dot" aria-hidden="true"></span>
-          <span><strong data-version>v0.6.0</strong> · C++ / Qt 6 Quick · Arch &amp; Omarchy Linux</span>
+          <span><strong data-version>v0.6.1</strong> · C++ / Qt 6 Quick · Arch &amp; Omarchy Linux</span>
         </div>
         <h1>Native email, calendar, and contacts for Omarchy.</h1>
         <p class="lead">
@@ -617,8 +617,8 @@
         </p>
         <div class="hero-ctas">
           <a class="btn btn-primary" href="#install">Install via Pacman</a>
-          <a class="btn" data-pkg-link href="https://github.com/rheckart/mailien/releases/download/v0.6.0/mailien-0.6.0-1-x86_64.pkg.tar.zst">
-            Download <span data-version>v0.6.0</span> (.pkg.tar.zst)
+          <a class="btn" data-pkg-link href="https://github.com/rheckart/mailien/releases/download/v0.6.1/mailien-0.6.1-1-x86_64.pkg.tar.zst">
+            Download <span data-version>v0.6.1</span> (.pkg.tar.zst)
           </a>
           <a class="btn" href="https://github.com/rheckart/mailien/releases" target="_blank" rel="noopener">Release Notes</a>
         </div>
@@ -699,7 +699,7 @@ EOF</code></pre>
           <div class="card">
             <div class="card-header">
               <h3>Direct Release Package</h3>
-              <span class="badge" data-version>v0.6.0</span>
+              <span class="badge" data-version>v0.6.1</span>
             </div>
             <p class="desc">
               Prefer not to add a custom repo? Install the latest prebuilt <code>x86_64</code> package directly from GitHub Releases — <code>pacman</code> still handles all Qt 6, libsecret, and SQLite dependencies.
@@ -707,13 +707,13 @@ EOF</code></pre>
 
             <span class="step-label">Install latest release with pacman -U</span>
             <div class="code-block">
-              <pre><code data-pacman-u>sudo pacman -U https://github.com/rheckart/mailien/releases/download/v0.6.0/mailien-0.6.0-1-x86_64.pkg.tar.zst</code></pre>
+              <pre><code data-pacman-u>sudo pacman -U https://github.com/rheckart/mailien/releases/download/v0.6.1/mailien-0.6.1-1-x86_64.pkg.tar.zst</code></pre>
               <button class="copy-btn" type="button">Copy</button>
             </div>
 
             <div class="inline-links">
-              <a data-pkg-link href="https://github.com/rheckart/mailien/releases/download/v0.6.0/mailien-0.6.0-1-x86_64.pkg.tar.zst">.pkg.tar.zst</a>
-              <a data-sums-link href="https://github.com/rheckart/mailien/releases/download/v0.6.0/SHA256SUMS">SHA256SUMS</a>
+              <a data-pkg-link href="https://github.com/rheckart/mailien/releases/download/v0.6.1/mailien-0.6.1-1-x86_64.pkg.tar.zst">.pkg.tar.zst</a>
+              <a data-sums-link href="https://github.com/rheckart/mailien/releases/download/v0.6.1/SHA256SUMS">SHA256SUMS</a>
               <a href="x86_64/">Browse repo</a>
               <a href="https://github.com/rheckart/mailien/releases" target="_blank" rel="noopener">All releases</a>
             </div>
@@ -785,9 +785,9 @@ EOF</code></pre>
           </article>
 
           <article class="feature-card">
-            <span class="feature-tag">OMARCHY &amp; PRIVACY</span>
-            <h3>Live Theme &amp; Hardened Reader</h3>
-            <p>Follows <code>colors.toml</code>, <code>shell.toml</code> fonts, Hyprland window rounding, and <code>mailto:</code> links live. Credentials stay in <code>libsecret</code>; HTML is sanitized with JavaScript disabled and remote images blocked until loaded once or <strong>Always allow sender</strong> is enabled.</p>
+            <span class="feature-tag">OMARCHY &amp; CRAFT</span>
+            <h3>Live Theme, Fast Scroll &amp; Hardened Reader</h3>
+            <p>Follows <code>colors.toml</code>, <code>shell.toml</code> fonts, and Hyprland rounding live. Features snappy wheel/touchpad scrolling with always-visible scrollbars, edge overflow fades, reading progress bar, and Top/Bottom quick-jump bars — plus sanitized JS-free HTML and blocked remote images.</p>
           </article>
         </div>
       </div>
@@ -864,6 +864,7 @@ EOF</code></pre>
             <ul class="shortcut-list">
               <li><span>Switch Mail / Calendar / Contacts</span><div class="keys"><kbd>Ctrl+1</kbd><kbd>Ctrl+2</kbd><kbd>Ctrl+3</kbd></div></li>
               <li><span>Next / previous conversation</span><div class="keys"><kbd>j</kbd><kbd>k</kbd></div></li>
+              <li><span>Scroll email / jump to top or bottom</span><div class="keys"><kbd>PgUp</kbd><kbd>PgDn</kbd><kbd>Home</kbd><kbd>End</kbd></div></li>
               <li><span>Select all / extend selection</span><div class="keys"><kbd>Ctrl+A</kbd><kbd>Shift+J</kbd><kbd>Shift+K</kbd></div></li>
               <li><span>Archive (preserves custom labels)</span><div class="keys"><kbd>e</kbd></div></li>
               <li><span>Move to Trash / delete forever</span><div class="keys"><kbd>#</kbd><kbd>Delete</kbd><kbd>Shift+Delete</kbd></div></li>
