@@ -3138,6 +3138,91 @@ private slots:
             ddMgr.setCalendarDeduplicateEvents(false);
             QCOMPARE(occModel->rowCount(), rawCount);
         }
+
+        // Phase2Manager calendar date rollover across midnight / month boundary
+        {
+            QTemporaryDir rollDir;
+            QVERIFY(rollDir.isValid());
+            DbStore rollDb(rollDir.path() + "/rollover.sqlite");
+            QVERIFY(rollDb.open());
+
+            AccountRecord acc;
+            acc.id = "roll_acc";
+            acc.provider = "fastmail_jmap";
+            acc.email = "roll@example.com";
+            QVERIFY(rollDb.upsertAccount(acc));
+
+            CalendarRecord cal;
+            cal.id = "roll_acc::cal::default";
+            cal.accountId = acc.id;
+            cal.remoteId = "/cal/default/";
+            cal.name = "Calendar";
+            cal.color = "#529972";
+            cal.visible = true;
+            cal.isDefault = true;
+            QVERIFY(rollDb.upsertCalendars(acc.id, {cal}));
+
+            auto makeLocalMs = [](int y, int mo, int d, int h, int mi) {
+                return QDateTime(QDate(y, mo, d), QTime(h, mi), QTimeZone::LocalTime).toMSecsSinceEpoch();
+            };
+
+            CalendarEventRecord dec31Ev;
+            dec31Ev.id = cal.id + "::ev::dec31";
+            dec31Ev.accountId = acc.id;
+            dec31Ev.calendarId = cal.id;
+            dec31Ev.uid = "uid-dec31@test";
+            dec31Ev.title = "New Year's Eve";
+            dec31Ev.startMs = makeLocalMs(2026, 12, 31, 18, 0);
+            dec31Ev.endMs = makeLocalMs(2026, 12, 31, 19, 0);
+
+            CalendarEventRecord jan1Ev;
+            jan1Ev.id = cal.id + "::ev::jan1";
+            jan1Ev.accountId = acc.id;
+            jan1Ev.calendarId = cal.id;
+            jan1Ev.uid = "uid-jan1@test";
+            jan1Ev.title = "New Year's Day";
+            jan1Ev.startMs = makeLocalMs(2027, 1, 1, 10, 0);
+            jan1Ev.endMs = makeLocalMs(2027, 1, 1, 11, 0);
+
+            QVERIFY(rollDb.upsertCalendarEvents(acc.id, cal.id, {dec31Ev, jan1Ev}, true));
+
+            InMemorySecretStore rollSecrets;
+            SyncEngine rollSync(&rollDb, &rollSecrets);
+            Phase2Manager rollMgr(&rollDb, &rollSecrets, &rollSync, true);
+            auto *occModel = qobject_cast<CalendarOccurrencesModel *>(rollMgr.calendarOccurrencesModel());
+            QVERIFY(occModel);
+
+            // Start tracking 2026-12-31 in agenda mode
+            rollMgr.setCalendarViewMode("agenda");
+            rollMgr.refreshCurrentDate(QDate(2026, 12, 31));
+            rollMgr.setCalendarAnchorDate("2026-12-31");
+            QCOMPARE(rollMgr.calendarTodayDate(), QString("2026-12-31"));
+            QCOMPARE(rollMgr.calendarAnchorDate(), QString("2026-12-31"));
+            QCOMPARE(occModel->rowCount(), 2);
+
+            QSignalSpy viewSpy(&rollMgr, &Phase2Manager::calendarViewChanged);
+
+            // Calling refreshCurrentDate with the same date is a no-op
+            rollMgr.refreshCurrentDate(QDate(2026, 12, 31));
+            QCOMPARE(viewSpy.count(), 0);
+
+            // Roll over midnight to 2027-01-01 while anchor is tracking today:
+            // both calendarTodayDate and calendarAnchorDate advance and occurrences refresh
+            rollMgr.refreshCurrentDate(QDate(2027, 1, 1));
+            QCOMPARE(viewSpy.count(), 1);
+            QCOMPARE(rollMgr.calendarTodayDate(), QString("2027-01-01"));
+            QCOMPARE(rollMgr.calendarAnchorDate(), QString("2027-01-01"));
+            QCOMPARE(occModel->rowCount(), 1);
+            QCOMPARE(occModel->occurrences().first().title, QString("New Year's Day"));
+
+            // If user explicitly navigated to another date, rollover updates today without moving anchor
+            rollMgr.setCalendarAnchorDate("2027-01-10");
+            viewSpy.clear();
+            rollMgr.refreshCurrentDate(QDate(2027, 1, 2));
+            QCOMPARE(viewSpy.count(), 1);
+            QCOMPARE(rollMgr.calendarTodayDate(), QString("2027-01-02"));
+            QCOMPARE(rollMgr.calendarAnchorDate(), QString("2027-01-10"));
+        }
     }
 
     void phase2QmlModulesAndRsvp() {
@@ -3269,6 +3354,52 @@ private slots:
         const QString todayIso = QDate::currentDate().toString("yyyy-MM-dd");
         QTest::keyClick(window, 't');
         QTRY_COMPARE(backend.calendarAnchorDate(), todayIso);
+
+        // Verify CalendarView's reactive todayIso / anchorDateIso / weekDays update on date rollover
+        {
+            QQuickItem *calView = findQuickItem(window->contentItem(), "calendarView");
+            QVERIFY(calView);
+            QCOMPARE(calView->property("todayIso").toString(), todayIso);
+            QCOMPARE(calView->property("anchorDateIso").toString(), todayIso);
+
+            const QDate tomorrow = QDate::currentDate().addDays(1);
+            const QString tomorrowIso = tomorrow.toString("yyyy-MM-dd");
+            backend.refreshCurrentDateForTest(tomorrow);
+            QTRY_COMPARE(calView->property("todayIso").toString(), tomorrowIso);
+            QCOMPARE(calView->property("anchorDateIso").toString(), tomorrowIso);
+            QCOMPARE(calView->property("miniMonthIso").toString(), tomorrowIso.left(7) + "-01");
+
+            const QVariantList weekDays = calView->property("weekDays").toList();
+            QCOMPARE(weekDays.size(), 7);
+            bool foundTomorrowAsToday = false;
+            for (const QVariant &v : weekDays) {
+                const QVariantMap dayMap = v.toMap();
+                if (dayMap.value("iso").toString() == tomorrowIso) {
+                    QVERIFY(dayMap.value("isToday").toBool());
+                    QVERIFY(dayMap.value("isAnchor").toBool());
+                    foundTomorrowAsToday = true;
+                } else {
+                    QVERIFY(!dayMap.value("isToday").toBool());
+                }
+            }
+            QVERIFY(foundTomorrowAsToday);
+
+            // Navigate away from today, then roll forward again: todayIso moves, anchorDateIso stays
+            const QDate customAnchor = tomorrow.addDays(5);
+            const QString customAnchorIso = customAnchor.toString("yyyy-MM-dd");
+            backend.setCalendarAnchorDate(customAnchorIso);
+            const QDate dayAfter = tomorrow.addDays(1);
+            const QString dayAfterIso = dayAfter.toString("yyyy-MM-dd");
+            backend.refreshCurrentDateForTest(dayAfter);
+            QTRY_COMPARE(calView->property("todayIso").toString(), dayAfterIso);
+            QCOMPARE(calView->property("anchorDateIso").toString(), customAnchorIso);
+
+            // Restore to actual today for remaining checks
+            backend.refreshCurrentDateForTest(QDate::currentDate());
+            backend.calendarGoToday();
+            QTRY_COMPARE(calView->property("todayIso").toString(), todayIso);
+            QTRY_COMPARE(calView->property("anchorDateIso").toString(), todayIso);
+        }
 
         QTest::keyClick(window, 'n');
         QTRY_VERIFY(backend.eventEditorOpen());

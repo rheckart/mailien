@@ -17,7 +17,9 @@ Rectangle {
         when: root.rightToLeft
     }
 
-    readonly property string todayIso: Qt.formatDate(new Date(), "yyyy-MM-dd")
+    readonly property string todayIso: (backend.calendarTodayDate && backend.calendarTodayDate.length >= 10)
+                                       ? backend.calendarTodayDate
+                                       : Qt.formatDate(new Date(), "yyyy-MM-dd")
     readonly property string anchorDateIso: (backend.calendarAnchorDate && backend.calendarAnchorDate.length >= 10)
                                             ? backend.calendarAnchorDate
                                             : todayIso
@@ -31,7 +33,7 @@ Rectangle {
     readonly property int firstDow: Qt.locale().firstDayOfWeek % 7
     readonly property var miniMonthDays: buildMonthGrid(miniMonthIso, firstDow)
     readonly property var monthGridDays: buildMonthGrid(anchorDateIso, firstDow)
-    readonly property var weekDays: buildWeekDays(anchorDateIso, firstDow)
+    readonly property var weekDays: buildWeekDays(anchorDateIso, firstDow, todayIso)
     readonly property bool weekHasAllDay: hasAnyAllDay(weekDays, occRevision)
     readonly property var dayAllEvents: occurrencesForDate(anchorDateIso, occRevision)
     readonly property var dayAllDayEvents: dayAllEvents.filter(function(ev) { return ev.allDay })
@@ -103,7 +105,7 @@ Rectangle {
         return cells
     }
 
-    function buildWeekDays(anchorIso, startDow) {
+    function buildWeekDays(anchorIso, startDow, todayIsoValue) {
         let dt = parseIsoDate(anchorIso)
         let offset = (dt.getDay() - startDow + 7) % 7
         let start = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() - offset, 12, 0, 0, 0)
@@ -115,8 +117,8 @@ Rectangle {
                 iso: iso,
                 dayNum: d.getDate(),
                 weekdayShort: Qt.locale().dayName(jsDowToQtDow(d.getDay()), Locale.ShortFormat),
-                isToday: iso === todayIso,
-                isAnchor: iso === anchorDateIso
+                isToday: iso === todayIsoValue,
+                isAnchor: iso === anchorIso
             })
         }
         return days

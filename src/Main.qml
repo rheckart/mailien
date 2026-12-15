@@ -31,6 +31,16 @@ ApplicationWindow {
                                    || labelPicker.opened
                                    || help.opened
 
+    onActiveChanged: {
+        if (active && backend)
+            backend.refreshCurrentDate()
+    }
+
+    onVisibleChanged: {
+        if (visible && backend)
+            backend.refreshCurrentDate()
+    }
+
     onClosing: function(close) {
         if (!win.forceQuitRequested && backend && backend.keepInTray && backend.trayAvailable) {
             close.accepted = false

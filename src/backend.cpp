@@ -2791,6 +2791,16 @@ void Backend::calendarGoToday() {
         m_phase2->calendarGoToday();
 }
 
+void Backend::refreshCurrentDate() {
+    if (m_phase2)
+        m_phase2->refreshCurrentDate();
+}
+
+void Backend::refreshCurrentDateForTest(const QDate &today) {
+    if (m_phase2)
+        m_phase2->refreshCurrentDate(today);
+}
+
 void Backend::toggleCalendarVisible(const QString &calendarId) {
     if (m_phase2)
         m_phase2->toggleCalendarVisible(calendarId);

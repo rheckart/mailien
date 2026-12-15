@@ -156,6 +156,7 @@ class Backend : public QObject {
 
     // Calendar & Contacts
     Q_PROPERTY(QString calendarViewMode READ calendarViewMode WRITE setCalendarViewMode NOTIFY calendarViewChanged)
+    Q_PROPERTY(QString calendarTodayDate READ calendarTodayDate NOTIFY calendarViewChanged)
     Q_PROPERTY(QString calendarAnchorDate READ calendarAnchorDate WRITE setCalendarAnchorDate NOTIFY calendarViewChanged)
     Q_PROPERTY(QString calendarHeaderTitle READ calendarHeaderTitle NOTIFY calendarViewChanged)
     Q_PROPERTY(bool calendarDeduplicateEvents READ calendarDeduplicateEvents NOTIFY calendarViewChanged)
@@ -310,6 +311,7 @@ public:
     QString scamAiTestResult() const { return m_scamAiTestResult; }
 
     QString calendarViewMode() const { return m_phase2->calendarViewMode(); }
+    QString calendarTodayDate() const { return m_phase2->calendarTodayDate(); }
     QString calendarAnchorDate() const { return m_phase2->calendarAnchorDate(); }
     QString calendarHeaderTitle() const { return m_phase2->calendarHeaderTitle(); }
     bool calendarDeduplicateEvents() const { return m_phase2->calendarDeduplicateEvents(); }
@@ -437,6 +439,8 @@ public:
     Q_INVOKABLE void setCalendarDeduplicateEvents(bool enabled);
     Q_INVOKABLE void calendarStepPeriod(int delta);
     Q_INVOKABLE void calendarGoToday();
+    Q_INVOKABLE void refreshCurrentDate();
+    void refreshCurrentDateForTest(const QDate &today);
     Q_INVOKABLE void toggleCalendarVisible(const QString &calendarId);
     Q_INVOKABLE void syncCalendarsNow();
     Q_INVOKABLE void openNewEvent(const QString &isoDate = {}, const QString &startTime = {});
