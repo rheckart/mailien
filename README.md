@@ -41,8 +41,9 @@ Future releases install automatically when you run `sudo pacman -Syu`. To uninst
 Install the latest prebuilt `x86_64` package directly without adding a repository:
 
 ```sh
-sudo pacman -U "$(curl -fsSL https://api.github.com/repos/rheckart/mailien/releases/latest \
+PKG_URL="$(curl -fsSL https://api.github.com/repos/rheckart/mailien/releases/latest \
   | grep -oE 'https://[^"]+\.pkg\.tar\.zst' | head -n1)"
+curl -fLO "$PKG_URL" && sudo pacman -U "./$(basename "$PKG_URL")"
 ```
 
 > **Note:** If you previously installed Mailien locally into `~/.local`, remove it with `xargs rm < build/install_manifest.txt` once the package is installed so `~/.local/share/applications/mailien.desktop` doesn't shadow `/usr/share/applications/mailien.desktop`.

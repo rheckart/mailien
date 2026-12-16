@@ -102,7 +102,9 @@
             el.href = pkgAsset.browser_download_url;
           });
           document.querySelectorAll('[data-pacman-u]').forEach(function (el) {
-            el.textContent = 'sudo pacman -U ' + pkgAsset.browser_download_url;
+            el.textContent =
+              'curl -fLO ' + pkgAsset.browser_download_url + '\n' +
+              'sudo pacman -U ./' + pkgAsset.name;
           });
         }
         if (sumsAsset && sumsAsset.browser_download_url) {
