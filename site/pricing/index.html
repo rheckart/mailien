@@ -126,6 +126,23 @@
             </div>
           </article>
         </div>
+
+        <div class="card" style="margin-top: 18px;">
+          <div class="card-header">
+            <h2 style="margin: 0;">Self-Host Free via Docker</h2>
+            <span class="badge">Self-Hosted · Docker Compose</span>
+          </div>
+          <p class="desc">
+            Prefer to run your own backend? Deploy <code>mailien-api</code> + PostgreSQL 16 with Docker Compose
+            (<code>SELF_HOSTED=true</code>) and zero Stripe keys. Lock sign-ins with <code>ALLOWED_EMAILS</code>, get
+            E2EE Cross-Device Sync plus optional Managed AI (Gemini, OpenRouter, or Ollama), and connect via
+            <strong>Custom Server URL</strong> in <strong>Mailien → Settings → Mailien Pro</strong>.
+          </p>
+          <div class="card-actions">
+            <a class="btn" href="https://github.com/rheckart/mailien/blob/main/docs/self-hosting.md" target="_blank" rel="noopener noreferrer">Read Self-Hosting Guide</a>
+            <a class="btn" href="https://github.com/rheckart/mailien/blob/main/cloud/docker-compose.selfhost.yml" target="_blank" rel="noopener noreferrer">docker-compose.selfhost.yml</a>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -315,6 +332,18 @@
               (API keys and OAuth/IMAP tokens are strictly excluded and rejected on merge). Only messages scoring &ge; 25 locally
               are sent to Managed AI, with 24-hour fingerprint deduplication across machines. At 1,500 checks/mo, Mailien falls back
               to local heuristics or BYOK until the next month resets.
+            </p>
+          </article>
+
+          <article class="card prose-card">
+            <h3>Can I self-host Mailien Cloud instead of subscribing to Pro?</h3>
+            <p>
+              <strong>Yes.</strong> Run <code>mailien-api</code> + PostgreSQL 16 free via Docker Compose
+              (<code>SELF_HOSTED=true</code>) with zero Stripe configuration. Restrict access with <code>ALLOWED_EMAILS</code>,
+              read 6-digit OTP login codes from <code>docker logs</code> (or optional SMTP), enable E2EE Cross-Device Sync
+              plus optional Gemini, OpenRouter, or Ollama AI, and set your <strong>Custom Server URL</strong> in
+              <strong>Settings → Mailien Pro</strong>.
+              <a href="https://github.com/rheckart/mailien/blob/main/docs/self-hosting.md" target="_blank" rel="noopener noreferrer">Read the self-hosting guide →</a>
             </p>
           </article>
         </div>

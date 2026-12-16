@@ -1,6 +1,6 @@
 # Mailien Cloud API (`mailien-api`)
 
-Tier 1 MVP backend for **Mailien Pro** (`https://mailien-api.caballus.tech`), built in Go 1.23+ for deployment alongside Traefik and an existing PostgreSQL instance on a Hostinger KVM2 VPS.
+Tier 1 MVP backend for **Mailien Pro** (`https://mailien-api.caballus.tech`) and self-hosted Mailien Cloud servers, built in Go 1.24+ for deployment via Docker Compose alongside PostgreSQL.
 
 ## Architecture & Guarantees
 
@@ -9,7 +9,20 @@ Tier 1 MVP backend for **Mailien Pro** (`https://mailien-api.caballus.tech`), bu
 - **E2EE state sync (`GET/POST/DELETE /v1/sync`)**: Stores opaque XChaCha20-Poly1305 snapshots and deltas with strictly monotonic per-user `BIGSERIAL` sequence allocation (`FOR UPDATE` + `nextval`), `409 Conflict` delta recovery, and automatic compaction hints (`>50` deltas).
 - **Shared Stripe account isolation**: Checkout/Portal sessions tag `metadata.app = "mailien"`, Billing Portal uses a scoped `STRIPE_PORTAL_CONFIG_ID` (`bpc_...`), and `/v1/webhooks/stripe` drops non-Mailien events (`{"received":true,"ignored":true}`) before touching Postgres.
 
-## Initial VPS Provisioning
+## Self-Hosting (Docker)
+
+You can self-host `mailien-api` for free with Docker Compose (`SELF_HOSTED=true`) for E2EE cross-device sync and optional AI scam checks — with no Stripe keys required, automatic `/data/jwt_ed25519.pem` key generation, `ALLOWED_EMAILS` access control, and log-based 6-digit OTP codes by default.
+
+```sh
+cp .env.selfhost.example .env
+chmod 600 .env
+# Edit POSTGRES_PASSWORD and ALLOWED_EMAILS in .env
+docker compose -f docker-compose.selfhost.yml up -d
+```
+
+See [docs/self-hosting.md](../docs/self-hosting.md) and [`docker-compose.selfhost.yml`](docker-compose.selfhost.yml) for HTTPS reverse-proxy setup (Tailscale Serve, Caddy, Traefik), optional Gemini/OpenRouter/Ollama config, SMTP, and backups.
+
+## Initial VPS Provisioning (Hosted SaaS)
 
 ### 1. Provision isolated PostgreSQL database & role
 
@@ -81,7 +94,7 @@ BACKUP_AGE_IDENTITY=/root/mailien-backup.key DRILL_USE_DOCKER=1 ./scripts/restor
 
 ```sh
 # Unit tests (MemoryStore, rate limiting, Stripe signature & app filter, AI fallback, sync validation)
-docker run --rm -v "$PWD/..:/src" -v mailien-gomodcache:/go/pkg/mod -w /src/cloud golang:1.23-alpine \
+docker run --rm -v "$PWD/..:/src" -v mailien-gomodcache:/go/pkg/mod -w /src/cloud golang:1.24-alpine \
   sh -c "apk add --no-cache gcc musl-dev && CGO_ENABLED=1 go test -race -v ./..."
 
 # Container image build
