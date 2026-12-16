@@ -53,7 +53,7 @@ jobs:
           pacman -S --noconfirm --needed \
             base-devel cmake dbus pkgconf pacman-contrib \
             qt6-base qt6-declarative qt6-svg qt6-wayland qt6-webengine \
-            libsecret sqlite hicolor-icon-theme xdg-desktop-portal
+            libsecret libsodium sqlite zlib hicolor-icon-theme xdg-desktop-portal
 
       - name: Set up builder user and UTF-8 locale
         run: |
@@ -85,6 +85,7 @@ jobs:
           depends=(
             'hicolor-icon-theme'
             'libsecret'
+            'libsodium'
             'qt6-base'
             'qt6-declarative'
             'qt6-svg'
@@ -92,6 +93,7 @@ jobs:
             'qt6-webengine'
             'sqlite'
             'xdg-desktop-portal'
+            'zlib'
           )
           makedepends=('cmake')
           checkdepends=('dbus')
