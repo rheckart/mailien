@@ -6673,6 +6673,7 @@ private slots:
             QJsonObject snapshotObj;
             QList<QJsonObject> deltas;
             bool logoutAllDevicesSeen = false;
+            bool failCheckout = false;
         } srv;
 
         MiniHttpServer mockCloud;
@@ -6736,6 +6737,11 @@ private slots:
                 return MiniHttpServer::Resp{204, {}, {}, {}};
             }
             if (pathOnly == "/v1/billing/checkout" && req.method == "POST") {
+                if (srv.failCheckout) {
+                    return makeJson(502, QJsonObject{
+                        {"error", QJsonObject{{"code", "billing_unavailable"}, {"message", "Unable to create Stripe checkout session."}}}
+                    });
+                }
                 srv.plan = body.value("plan").toString("pro_monthly");
                 srv.status = "active";
                 return makeJson(200, QJsonObject{
@@ -6869,18 +6875,73 @@ private slots:
         QCOMPARE(backendA.cloudUserId(), QString("usr_ui_1"));
         QVERIFY(!backendA.cloudIsProEntitled());
 
-        // 2. Billing checkout + polling activates Pro entitlement, portal opens Stripe URL
+        // 1b. Verify Free-tier SettingsDialog UX: Refresh status label, visible Checkout 502 error inside modal,
+        //     and disabled/dimmed vault initialization controls with Pro-required notice.
+        {
+            Translator translator;
+            QQmlApplicationEngine engine;
+            QStringList qmlWarnings;
+            connect(&engine, &QQmlApplicationEngine::warnings, this, [&](const QList<QQmlError> &errs) {
+                for (const auto &e : errs)
+                    qmlWarnings << e.toString();
+            });
+            engine.rootContext()->setContextProperty("translator", &translator);
+            engine.rootContext()->setContextProperty("theme", &themeA);
+            engine.rootContext()->setContextProperty("backend", &backendA);
+            engine.load(QUrl("qrc:/Main.qml"));
+            QVERIFY(!engine.rootObjects().isEmpty());
+
+            QObject *dlg = engine.rootObjects().constFirst()->findChild<QObject *>("settingsDialog");
+            QVERIFY(dlg);
+            backendA.setSettingsTab(6);
+            backendA.setSettingsOpen(true);
+            QTRY_VERIFY_WITH_TIMEOUT(dlg->property("opened").toBool(), 2000);
+            QCoreApplication::processEvents();
+
+            auto *statusLbl = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudAccountStatusLabel")));
+            auto *errLbl = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudAccountErrorLabel")));
+            auto *proReqLbl = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudSyncProRequiredLabel")));
+            auto *passField = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudVaultPassphraseField")));
+            auto *initBtn = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudInitVaultBtn")));
+            auto *resetBtn = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudResetVaultBtn")));
+            QVERIFY(statusLbl && errLbl && proReqLbl && passField && initBtn && resetBtn);
+
+            QVERIFY(proReqLbl->isVisible());
+            QVERIFY(!passField->isEnabled());
+            QVERIFY(!initBtn->isEnabled());
+            QVERIFY(initBtn->opacity() < 1.0);
+            QVERIFY(!resetBtn->isEnabled());
+            QVERIFY(resetBtn->opacity() < 1.0);
+
+            backendA.refreshCloudAccount();
+            QTRY_COMPARE_WITH_TIMEOUT(backendA.cloudAccountStatus(), QString("Account status updated."), 3000);
+            QCoreApplication::processEvents();
+            QVERIFY(statusLbl->isVisible());
+
+            srv.failCheckout = true;
+            backendA.startCloudCheckout("pro_monthly");
+            QTRY_VERIFY_WITH_TIMEOUT(!backendA.cloudBillingBusy() && !backendA.cloudAccountError().isEmpty(), 3000);
+            QCoreApplication::processEvents();
+            QVERIFY(errLbl->isVisible());
+            QVERIFY(errLbl->property("text").toString().contains("Unable to create Stripe checkout session."));
+            srv.failCheckout = false;
+            QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.join('\n')));
+        }
+
+        // 2. Billing checkout + polling activates Pro entitlement, exposes fallback link until active, and portal opens Stripe URL
         TestUrlCapture urlCap;
         QDesktopServices::setUrlHandler(QStringLiteral("https"), &urlCap, "handle");
         backendA.startCloudCheckout("pro_monthly");
+        QTRY_VERIFY_WITH_TIMEOUT(urlCap.opened.contains(QString("https://checkout.stripe.test/cs_ui_1")), 3000);
         QTRY_VERIFY_WITH_TIMEOUT(backendA.cloudIsProEntitled(), 3000);
         QCOMPARE(backendA.cloudPlan(), QString("pro_monthly"));
         QCOMPARE(backendA.cloudSubscriptionStatus(), QString("active"));
         QVERIFY(!backendA.cloudCheckoutPolling());
-        QVERIFY(urlCap.opened.contains(QString("https://checkout.stripe.test/cs_ui_1")));
+        QVERIFY(backendA.cloudBillingUrl().isEmpty());
 
         backendA.openCloudBillingPortal();
         QTRY_VERIFY_WITH_TIMEOUT(urlCap.opened.contains(QString("https://billing.stripe.test/p_ui_1")), 3000);
+        QCOMPARE(backendA.cloudBillingUrl(), QString("https://billing.stripe.test/p_ui_1"));
         QDesktopServices::unsetUrlHandler(QStringLiteral("https"));
 
         // 3. "mailien_cloud" ScamShield provider works without BYOK key & increments AI usage

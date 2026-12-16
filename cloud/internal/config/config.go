@@ -23,8 +23,9 @@ const (
 	DefaultGeminiBaseURL     = "https://generativelanguage.googleapis.com/v1beta"
 	DefaultOpenRouterModel   = "google/gemini-2.5-flash"
 	DefaultOpenRouterBaseURL = "https://openrouter.ai/api/v1"
-	DefaultAIMonthlyQuotaPro = 1500
-	DefaultSMTPPort          = 587
+	DefaultAIMonthlyQuotaPro     = 1500
+	DefaultSMTPPort              = 587
+	DefaultStripeManagedPayments = true
 )
 
 // Config holds all validated runtime configuration for mailien-api.
@@ -47,6 +48,7 @@ type Config struct {
 	StripePriceProMonthly string
 	StripePriceProAnnual  string
 	StripePortalConfigID  string
+	StripeManagedPayments bool
 	SMTPHost              string
 	SMTPPort              int
 	SMTPUser              string
@@ -161,6 +163,15 @@ func LoadFromEnv(lookup func(string) (string, bool)) (Config, error) {
 	if stripePortalConfigID == "" {
 		errs = append(errs, "STRIPE_PORTAL_CONFIG_ID is required")
 	}
+	stripeManagedPayments := DefaultStripeManagedPayments
+	if mpRaw := get("STRIPE_MANAGED_PAYMENTS"); mpRaw != "" {
+		parsed, ok := parseBoolFlag(mpRaw)
+		if !ok {
+			errs = append(errs, fmt.Sprintf("STRIPE_MANAGED_PAYMENTS must be a boolean (got %q)", mpRaw))
+		} else {
+			stripeManagedPayments = parsed
+		}
+	}
 
 	smtpHost := get("SMTP_HOST")
 	if smtpHost == "" {
@@ -211,6 +222,7 @@ func LoadFromEnv(lookup func(string) (string, bool)) (Config, error) {
 		StripePriceProMonthly: stripePriceMonthly,
 		StripePriceProAnnual:  stripePriceAnnual,
 		StripePortalConfigID:  stripePortalConfigID,
+		StripeManagedPayments: stripeManagedPayments,
 		SMTPHost:              smtpHost,
 		SMTPPort:              smtpPort,
 		SMTPUser:              smtpUser,
@@ -292,6 +304,17 @@ func validateHTTPURL(name, raw string) error {
 		return fmt.Errorf("%s must be a valid http/https URL (got %q)", name, raw)
 	}
 	return nil
+}
+
+func parseBoolFlag(raw string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true", "1", "yes":
+		return true, true
+	case "false", "0", "no":
+		return false, true
+	default:
+		return false, false
+	}
 }
 
 func parseLogLevel(raw string) (slog.Level, error) {

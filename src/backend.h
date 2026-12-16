@@ -165,6 +165,10 @@ class Backend : public QObject {
     Q_PROPERTY(QString cloudAiUsagePeriod READ cloudAiUsagePeriod NOTIFY cloudAccountChanged)
     Q_PROPERTY(bool cloudCheckoutPolling READ cloudCheckoutPolling NOTIFY cloudAccountChanged)
     Q_PROPERTY(bool cloudBillingBusy READ cloudBillingBusy NOTIFY cloudAccountChanged)
+    Q_PROPERTY(bool cloudAccountBusy READ cloudAccountBusy NOTIFY cloudAccountChanged)
+    Q_PROPERTY(QString cloudAccountStatus READ cloudAccountStatus NOTIFY cloudAccountChanged)
+    Q_PROPERTY(QString cloudAccountError READ cloudAccountError NOTIFY cloudAccountChanged)
+    Q_PROPERTY(QString cloudBillingUrl READ cloudBillingUrl NOTIFY cloudAccountChanged)
     Q_PROPERTY(bool cloudSyncUnlocked READ cloudSyncUnlocked NOTIFY cloudSyncChanged)
     Q_PROPERTY(bool cloudSyncBusy READ cloudSyncBusy NOTIFY cloudSyncChanged)
     Q_PROPERTY(bool cloudSyncPaused READ cloudSyncPaused NOTIFY cloudSyncChanged)
@@ -338,6 +342,10 @@ public:
     QString cloudAiUsagePeriod() const { return m_cloudClient ? m_cloudClient->aiUsagePeriod() : QString(); }
     bool cloudCheckoutPolling() const { return m_cloudClient ? m_cloudClient->isCheckoutPolling() : false; }
     bool cloudBillingBusy() const { return m_cloudBillingBusy; }
+    bool cloudAccountBusy() const { return m_cloudAccountBusy; }
+    QString cloudAccountStatus() const { return m_cloudAccountStatus; }
+    QString cloudAccountError() const { return m_cloudAccountError; }
+    QString cloudBillingUrl() const { return m_cloudBillingUrl; }
     bool cloudSyncUnlocked() const { return m_cloudClient ? m_cloudClient->hasSyncMasterKey() : false; }
     bool cloudSyncBusy() const { return m_cloudVaultBusy || (m_cloudSync && m_cloudSync->isSyncing()); }
     bool cloudSyncPaused() const { return m_cloudSync ? m_cloudSync->isPaused() : false; }
@@ -670,6 +678,10 @@ private:
     QString m_cloudAuthError;
     QString m_cloudChallengeId;
     bool m_cloudBillingBusy = false;
+    bool m_cloudAccountBusy = false;
+    QString m_cloudAccountStatus;
+    QString m_cloudAccountError;
+    QString m_cloudBillingUrl;
     bool m_cloudVaultBusy = false;
     QString m_cloudSyncUiError;
     QString m_cloudRecoveryKeyDisplay;

@@ -191,6 +191,11 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
         emit scamShieldChanged();
     });
     connect(m_cloudClient, &CloudClient::accountStateChanged, this, [this]() {
+        if (m_cloudClient && m_cloudClient->isProEntitled() && !m_cloudBillingUrl.isEmpty()) {
+            m_cloudBillingUrl.clear();
+            m_cloudAccountStatus.clear();
+            m_cloudAccountError.clear();
+        }
         emit cloudAccountChanged();
         emit cloudSyncChanged();
     });
@@ -198,12 +203,19 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
         m_cloudAuthBusy = false;
         m_cloudAuthStatus.clear();
         m_cloudAuthError = tr("Your Mailien Cloud session expired. Please sign in again.");
+        m_cloudAccountBusy = false;
+        m_cloudAccountStatus.clear();
+        m_cloudAccountError.clear();
+        m_cloudBillingUrl.clear();
         emit cloudAuthChanged();
         emit cloudAccountChanged();
         emit cloudSyncChanged();
     });
     connect(m_cloudClient, &CloudClient::checkoutCompleted, this, [this]() {
         m_cloudBillingBusy = false;
+        m_cloudBillingUrl.clear();
+        m_cloudAccountStatus.clear();
+        m_cloudAccountError.clear();
         emit cloudAccountChanged();
         showToast(tr("Mailien Pro subscription active"));
     });
@@ -2784,6 +2796,10 @@ void Backend::verifyCloudAuth(const QString &codeOrToken, const QString &deviceN
         self->m_cloudChallengeId.clear();
         self->m_cloudAuthError.clear();
         self->m_cloudAuthStatus.clear();
+        self->m_cloudAccountBusy = false;
+        self->m_cloudAccountStatus.clear();
+        self->m_cloudAccountError.clear();
+        self->m_cloudBillingUrl.clear();
         emit self->cloudAuthChanged();
         emit self->cloudAccountChanged();
         emit self->cloudSyncChanged();
@@ -2814,6 +2830,10 @@ void Backend::signOutCloud(bool allDevices) {
     m_cloudAuthStatus.clear();
     m_cloudAuthError.clear();
     m_cloudBillingBusy = false;
+    m_cloudAccountBusy = false;
+    m_cloudAccountStatus.clear();
+    m_cloudAccountError.clear();
+    m_cloudBillingUrl.clear();
     m_cloudVaultBusy = false;
     m_cloudSyncUiError.clear();
     m_cloudRecoveryKeyDisplay.clear();
@@ -2835,14 +2855,26 @@ void Backend::signOutCloud(bool allDevices) {
 }
 
 void Backend::refreshCloudAccount() {
-    if (!m_cloudClient || !m_cloudClient->isSignedIn())
+    if (!m_cloudClient || !m_cloudClient->isSignedIn() || m_cloudAccountBusy)
         return;
+    m_cloudAccountBusy = true;
+    m_cloudAccountError.clear();
+    m_cloudAccountStatus = tr("Refreshing account status...");
+    emit cloudAccountChanged();
+
     QPointer<Backend> self(this);
     m_cloudClient->fetchMe([self](bool ok, const CloudApiError &err) {
         if (!self)
             return;
-        if (!ok && !err.message.isEmpty())
-            self->showToast(err.message);
+        self->m_cloudAccountBusy = false;
+        if (ok) {
+            self->m_cloudAccountError.clear();
+            self->m_cloudAccountStatus = tr("Account status updated.");
+        } else {
+            self->m_cloudAccountStatus.clear();
+            self->m_cloudAccountError = err.message.isEmpty() ? tr("Failed to refresh account status.") : err.message;
+            self->showToast(self->m_cloudAccountError);
+        }
         emit self->cloudAccountChanged();
         emit self->cloudSyncChanged();
     });
@@ -2853,6 +2885,9 @@ void Backend::startCloudCheckout(const QString &plan) {
         return;
     const QString targetPlan = plan.trimmed().isEmpty() ? QStringLiteral("pro_monthly") : plan.trimmed();
     m_cloudBillingBusy = true;
+    m_cloudAccountError.clear();
+    m_cloudBillingUrl.clear();
+    m_cloudAccountStatus = tr("Opening Stripe Checkout...");
     emit cloudAccountChanged();
 
     QPointer<Backend> self(this);
@@ -2861,11 +2896,21 @@ void Backend::startCloudCheckout(const QString &plan) {
             return;
         self->m_cloudBillingBusy = false;
         if (!ok) {
+            self->m_cloudAccountStatus.clear();
+            self->m_cloudAccountError = err.message.isEmpty() ? tr("Failed to start checkout.") : err.message;
             emit self->cloudAccountChanged();
-            self->showToast(err.message.isEmpty() ? tr("Failed to start checkout.") : err.message);
+            self->showToast(self->m_cloudAccountError);
             return;
         }
-        QDesktopServices::openUrl(QUrl(checkoutUrl));
+        self->m_cloudBillingUrl = checkoutUrl;
+        const bool opened = QDesktopServices::openUrl(QUrl(checkoutUrl));
+        if (opened) {
+            self->m_cloudAccountError.clear();
+            self->m_cloudAccountStatus = tr("Checkout opened in your browser. Waiting for confirmation...");
+        } else {
+            self->m_cloudAccountStatus.clear();
+            self->m_cloudAccountError = tr("Could not open your browser automatically. Use Copy Link below to open Stripe Checkout.");
+        }
         if (self->m_cloudClient)
             self->m_cloudClient->startCheckoutPolling();
         emit self->cloudAccountChanged();
@@ -2876,6 +2921,9 @@ void Backend::openCloudBillingPortal() {
     if (!m_cloudClient || !m_cloudClient->isSignedIn())
         return;
     m_cloudBillingBusy = true;
+    m_cloudAccountError.clear();
+    m_cloudBillingUrl.clear();
+    m_cloudAccountStatus = tr("Opening Stripe Billing Portal...");
     emit cloudAccountChanged();
 
     QPointer<Backend> self(this);
@@ -2884,11 +2932,21 @@ void Backend::openCloudBillingPortal() {
             return;
         self->m_cloudBillingBusy = false;
         if (!ok) {
+            self->m_cloudAccountStatus.clear();
+            self->m_cloudAccountError = err.message.isEmpty() ? tr("Failed to open billing portal.") : err.message;
             emit self->cloudAccountChanged();
-            self->showToast(err.message.isEmpty() ? tr("Failed to open billing portal.") : err.message);
+            self->showToast(self->m_cloudAccountError);
             return;
         }
-        QDesktopServices::openUrl(QUrl(portalUrl));
+        self->m_cloudBillingUrl = portalUrl;
+        const bool opened = QDesktopServices::openUrl(QUrl(portalUrl));
+        if (opened) {
+            self->m_cloudAccountError.clear();
+            self->m_cloudAccountStatus = tr("Billing portal opened in your browser.");
+        } else {
+            self->m_cloudAccountStatus.clear();
+            self->m_cloudAccountError = tr("Could not open your browser automatically. Use Copy Link below to open the Billing Portal.");
+        }
         emit self->cloudAccountChanged();
     });
 }

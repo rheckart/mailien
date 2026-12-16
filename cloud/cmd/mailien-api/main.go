@@ -134,6 +134,7 @@ func runServer() error {
 		PriceProMonthly: cfg.StripePriceProMonthly,
 		PriceProAnnual:  cfg.StripePriceProAnnual,
 		PortalConfigID:  cfg.StripePortalConfigID,
+		ManagedPayments: cfg.StripeManagedPayments,
 		WebBaseURL:      cfg.WebBaseURL,
 		Logger:          logger,
 	})

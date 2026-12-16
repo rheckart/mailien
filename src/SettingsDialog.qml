@@ -1557,8 +1557,9 @@ Popup {
 
                                         AccentButton {
                                             objectName: "cloudRefreshBtn"
-                                            text: qsTr("Refresh")
+                                            text: backend.cloudAccountBusy ? qsTr("Refreshing...") : qsTr("Refresh")
                                             flat: true
+                                            enabled: !backend.cloudAccountBusy
                                             onClicked: backend.refreshCloudAccount()
                                         }
                                         AccentButton {
@@ -1656,6 +1657,46 @@ Popup {
                                             text: qsTr("Waiting for checkout confirmation...")
                                         }
                                     }
+
+                                    Label {
+                                        objectName: "cloudAccountStatusLabel"
+                                        Layout.fillWidth: true
+                                        visible: backend.cloudAccountStatus.length > 0
+                                        text: backend.cloudAccountStatus
+                                        wrapMode: Text.Wrap
+                                        color: theme.textMuted
+                                        font.pixelSize: Math.max(11, theme.textSize - 1)
+                                    }
+
+                                    RowLayout {
+                                        objectName: "cloudBillingUrlFallbackRow"
+                                        Layout.fillWidth: true
+                                        visible: backend.cloudBillingUrl.length > 0
+                                        spacing: 8
+
+                                        AccentButton {
+                                            objectName: "cloudOpenBillingUrlBtn"
+                                            text: qsTr("Open Link")
+                                            onClicked: backend.openExternalLink(backend.cloudBillingUrl)
+                                        }
+
+                                        AccentButton {
+                                            objectName: "cloudCopyBillingUrlBtn"
+                                            text: qsTr("Copy Link")
+                                            flat: true
+                                            onClicked: backend.copyToClipboard(backend.cloudBillingUrl, qsTr("Billing link copied"))
+                                        }
+                                    }
+
+                                    Label {
+                                        objectName: "cloudAccountErrorLabel"
+                                        Layout.fillWidth: true
+                                        visible: backend.cloudAccountError.length > 0
+                                        text: backend.cloudAccountError
+                                        wrapMode: Text.Wrap
+                                        color: theme.danger
+                                        font.pixelSize: Math.max(11, theme.textSize - 1)
+                                    }
                                 }
                             }
 
@@ -1737,6 +1778,16 @@ Popup {
                                         color: theme.textMuted
                                         font.pixelSize: Math.max(11, theme.textSize - 1)
                                         text: qsTr("Zero-knowledge end-to-end encryption (Argon2id + XChaCha20-Poly1305). Your Sync Recovery Key never leaves your devices. Syncs trusted senders, image allowlists, scam verdicts, and safe non-secret preferences — never API keys, tokens, or emails.")
+                                    }
+
+                                    Label {
+                                        objectName: "cloudSyncProRequiredLabel"
+                                        Layout.fillWidth: true
+                                        visible: !backend.cloudIsProEntitled && !backend.cloudSyncUnlocked
+                                        wrapMode: Text.Wrap
+                                        color: theme.warning
+                                        font.pixelSize: Math.max(11, theme.textSize - 1)
+                                        text: qsTr("Active Mailien Pro subscription required to initialize or reset encrypted sync.")
                                     }
 
                                     Rectangle {
@@ -1830,7 +1881,7 @@ Popup {
                                                 Layout.fillWidth: true
                                                 echoMode: TextInput.Password
                                                 placeholderText: qsTr("Optional custom passphrase (leave blank for generated key)")
-                                                enabled: !backend.cloudSyncBusy
+                                                enabled: !backend.cloudSyncBusy && backend.cloudIsProEntitled
                                             }
 
                                             AccentButton {

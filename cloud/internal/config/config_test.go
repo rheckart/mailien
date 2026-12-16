@@ -77,6 +77,26 @@ func TestLoadFromEnv_Valid(t *testing.T) {
 	if cfg.AIMonthlyQuotaPro != 1500 || cfg.SMTPPort != 587 {
 		t.Fatalf("unexpected numeric defaults: quota=%d smtpPort=%d", cfg.AIMonthlyQuotaPro, cfg.SMTPPort)
 	}
+	if !cfg.StripeManagedPayments {
+		t.Fatal("expected StripeManagedPayments default to true")
+	}
+
+	env["STRIPE_MANAGED_PAYMENTS"] = "false"
+	cfg, err = LoadFromEnv(func(k string) (string, bool) {
+		v, ok := env[k]
+		return v, ok
+	})
+	if err != nil || cfg.StripeManagedPayments {
+		t.Fatalf("expected StripeManagedPayments=false when overridden, err=%v val=%v", err, cfg.StripeManagedPayments)
+	}
+
+	env["STRIPE_MANAGED_PAYMENTS"] = "invalid"
+	if _, err := LoadFromEnv(func(k string) (string, bool) {
+		v, ok := env[k]
+		return v, ok
+	}); err == nil || !strings.Contains(err.Error(), "STRIPE_MANAGED_PAYMENTS") {
+		t.Fatalf("expected error on invalid STRIPE_MANAGED_PAYMENTS, got %v", err)
+	}
 }
 
 func TestLoadFromEnv_DefaultsAndErrors(t *testing.T) {

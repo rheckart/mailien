@@ -4,6 +4,7 @@ import QtQuick.Controls.Material
 
 Button {
     id: btn
+    opacity: btn.enabled ? 1.0 : 0.45
     Material.roundedScale: theme.radius
     focusPolicy: Qt.NoFocus
     topInset: 0
@@ -22,8 +23,8 @@ Button {
         color: btn.highlighted
                ? theme.accent
                : (btn.flat
-                  ? (btn.hovered ? theme.surfaceRaised : "transparent")
-                  : (btn.hovered ? theme.surfaceRaised : theme.surfaceMuted))
+                  ? ((btn.enabled && btn.hovered) ? theme.surfaceRaised : "transparent")
+                  : ((btn.enabled && btn.hovered) ? theme.surfaceRaised : theme.surfaceMuted))
         border.color: (btn.highlighted || btn.flat) ? "transparent" : theme.borderStrong
         border.width: (btn.highlighted || btn.flat) ? 0 : 1
     }

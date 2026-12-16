@@ -13,9 +13,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/rheckart/mailien/cloud/internal/httpx"
 	"github.com/rheckart/mailien/cloud/internal/store"
-	"github.com/stripe/stripe-go/v81"
-	"github.com/stripe/stripe-go/v81/client"
-	"github.com/stripe/stripe-go/v81/webhook"
+	"github.com/stripe/stripe-go/v87"
+	"github.com/stripe/stripe-go/v87/client"
+	"github.com/stripe/stripe-go/v87/webhook"
 )
 
 const (
@@ -31,7 +31,7 @@ type StripeGateway interface {
 	CreatePortalSession(ctx context.Context, params *stripe.BillingPortalSessionParams) (string, error)
 }
 
-// LiveStripeGateway calls the official Stripe v81 client.
+// LiveStripeGateway calls the official Stripe v87 client.
 type LiveStripeGateway struct {
 	api *client.API
 }
@@ -84,6 +84,7 @@ type Service struct {
 	priceProMonthly string
 	priceProAnnual  string
 	portalConfigID  string
+	managedPayments bool
 	webBaseURL      string
 	logger          *slog.Logger
 	nowFunc         func() time.Time
@@ -97,6 +98,7 @@ type Config struct {
 	PriceProMonthly string
 	PriceProAnnual  string
 	PortalConfigID  string
+	ManagedPayments bool
 	WebBaseURL      string
 	Logger          *slog.Logger
 	NowFunc         func() time.Time
@@ -125,6 +127,7 @@ func NewService(cfg Config) (*Service, error) {
 		priceProMonthly: cfg.PriceProMonthly,
 		priceProAnnual:  cfg.PriceProAnnual,
 		portalConfigID:  cfg.PortalConfigID,
+		managedPayments: cfg.ManagedPayments,
 		webBaseURL:      strings.TrimRight(cfg.WebBaseURL, "/"),
 		logger:          logger,
 		nowFunc:         nowFn,
@@ -195,19 +198,9 @@ func (s *Service) HandleCheckout(w http.ResponseWriter, r *http.Request) {
 	}
 
 	params := &stripe.CheckoutSessionParams{
-		Mode:      stripe.String(string(stripe.CheckoutSessionModeSubscription)),
-		Customer:  stripe.String(customerID),
-		LineItems: []*stripe.CheckoutSessionLineItemParams{{Price: stripe.String(priceID), Quantity: stripe.Int64(1)}},
-		AutomaticTax: &stripe.CheckoutSessionAutomaticTaxParams{
-			Enabled: stripe.Bool(true),
-		},
-		CustomerUpdate: &stripe.CheckoutSessionCustomerUpdateParams{
-			Address: stripe.String("auto"),
-			Name:    stripe.String("auto"),
-		},
-		TaxIDCollection: &stripe.CheckoutSessionTaxIDCollectionParams{
-			Enabled: stripe.Bool(true),
-		},
+		Mode:                stripe.String(string(stripe.CheckoutSessionModeSubscription)),
+		Customer:            stripe.String(customerID),
+		LineItems:           []*stripe.CheckoutSessionLineItemParams{{Price: stripe.String(priceID), Quantity: stripe.Int64(1)}},
 		AllowPromotionCodes: stripe.Bool(true),
 		ClientReferenceID:   stripe.String(user.ID.String()),
 		Metadata: map[string]string{
@@ -223,6 +216,26 @@ func (s *Service) HandleCheckout(w http.ResponseWriter, r *http.Request) {
 		},
 		SuccessURL: stripe.String(s.webBaseURL + "/billing/success?session_id={CHECKOUT_SESSION_ID}"),
 		CancelURL:  stripe.String(s.webBaseURL + "/billing/cancel"),
+	}
+	if s.managedPayments {
+		// Managed Payments controls tax calculation, tax IDs, and customer details automatically.
+		params.ManagedPayments = &stripe.CheckoutSessionManagedPaymentsParams{
+			Enabled: stripe.Bool(true),
+		}
+	} else {
+		params.ManagedPayments = &stripe.CheckoutSessionManagedPaymentsParams{
+			Enabled: stripe.Bool(false),
+		}
+		params.AutomaticTax = &stripe.CheckoutSessionAutomaticTaxParams{
+			Enabled: stripe.Bool(true),
+		}
+		params.CustomerUpdate = &stripe.CheckoutSessionCustomerUpdateParams{
+			Address: stripe.String("auto"),
+			Name:    stripe.String("auto"),
+		}
+		params.TaxIDCollection = &stripe.CheckoutSessionTaxIDCollectionParams{
+			Enabled: stripe.Bool(true),
+		}
 	}
 
 	checkoutURL, err := s.gateway.CreateCheckoutSession(r.Context(), params)
@@ -308,6 +321,7 @@ func (s *Service) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		IgnoreAPIVersionMismatch: true,
 	})
 	if err != nil {
+		s.logger.Warn("stripe webhook verification failed", "error", err)
 		httpx.WriteError(w, http.StatusBadRequest, "invalid_signature", "Invalid Stripe webhook signature.", 0)
 		return
 	}
@@ -396,7 +410,8 @@ func (s *Service) isMailienEvent(event stripe.Event) (bool, any, error) {
 		if inv.Metadata["app"] == "mailien" {
 			return true, &inv, nil
 		}
-		if inv.SubscriptionDetails != nil && inv.SubscriptionDetails.Metadata["app"] == "mailien" {
+		_, parentMeta := extractInvoiceSubscriptionDetails(&inv)
+		if parentMeta["app"] == "mailien" {
 			return true, &inv, nil
 		}
 		if inv.Lines != nil {
@@ -404,10 +419,8 @@ func (s *Service) isMailienEvent(event stripe.Event) (bool, any, error) {
 				if line.Metadata["app"] == "mailien" {
 					return true, &inv, nil
 				}
-				if line.Price != nil && s.isMailienPrice(line.Price.ID) {
-					return true, &inv, nil
-				}
-				if line.Plan != nil && s.isMailienPrice(line.Plan.ID) {
+				if line.Pricing != nil && line.Pricing.PriceDetails != nil && line.Pricing.PriceDetails.Price != nil &&
+					s.isMailienPrice(line.Pricing.PriceDetails.Price.ID) {
 					return true, &inv, nil
 				}
 			}
@@ -461,8 +474,9 @@ func (s *Service) applyEventTx(ctx context.Context, tx store.StripeTx, eventID, 
 			return err
 		}
 
+		periodStart, periodEnd := extractSubscriptionPeriod(v)
 		if eventType == string(stripe.EventTypeCustomerSubscriptionDeleted) {
-			return tx.MarkSubscriptionCanceled(ctx, *uid, v.ID, unixToTimePtr(v.CurrentPeriodEnd), now)
+			return tx.MarkSubscriptionCanceled(ctx, *uid, v.ID, periodEnd, now)
 		}
 
 		priceID := extractSubscriptionPriceID(v)
@@ -479,8 +493,8 @@ func (s *Service) applyEventTx(ctx context.Context, tx store.StripeTx, eventID, 
 		var gracePtr *time.Time
 		if status == "past_due" {
 			base := now
-			if pEnd := unixToTimePtr(v.CurrentPeriodEnd); pEnd != nil && pEnd.After(now) {
-				base = *pEnd
+			if periodEnd != nil && periodEnd.After(now) {
+				base = *periodEnd
 			}
 			g := base.Add(7 * 24 * time.Hour)
 			gracePtr = &g
@@ -491,25 +505,20 @@ func (s *Service) applyEventTx(ctx context.Context, tx store.StripeTx, eventID, 
 			StripePriceID:        pricePtr,
 			PlanTier:             planTier,
 			Status:               status,
-			CurrentPeriodStart:   unixToTimePtr(v.CurrentPeriodStart),
-			CurrentPeriodEnd:     unixToTimePtr(v.CurrentPeriodEnd),
+			CurrentPeriodStart:   periodStart,
+			CurrentPeriodEnd:     periodEnd,
 			CancelAtPeriodEnd:    v.CancelAtPeriodEnd,
 			GraceUntil:           gracePtr,
 			UpdatedAt:            now,
 		})
 
 	case *stripe.Invoice:
-		var customerID, subID string
+		var customerID string
 		if v.Customer != nil {
 			customerID = v.Customer.ID
 		}
-		if v.Subscription != nil {
-			subID = v.Subscription.ID
-		}
-		var metaUserID string
-		if v.SubscriptionDetails != nil {
-			metaUserID = v.SubscriptionDetails.Metadata["user_id"]
-		}
+		subID, parentMeta := extractInvoiceSubscriptionDetails(v)
+		metaUserID := parentMeta["user_id"]
 		if metaUserID == "" {
 			metaUserID = v.Metadata["user_id"]
 		}
@@ -569,6 +578,46 @@ func resolveUserID(ctx context.Context, tx store.StripeTx, metaUserID, clientRef
 		return tx.FindUserIDBySubscription(ctx, subID)
 	}
 	return nil, nil
+}
+
+func extractSubscriptionPeriod(sub *stripe.Subscription) (*time.Time, *time.Time) {
+	if sub == nil || sub.Items == nil {
+		return nil, nil
+	}
+	var maxStart, minEnd int64
+	for _, item := range sub.Items.Data {
+		if item.CurrentPeriodStart > maxStart {
+			maxStart = item.CurrentPeriodStart
+		}
+		if item.CurrentPeriodEnd > 0 && (minEnd == 0 || item.CurrentPeriodEnd < minEnd) {
+			minEnd = item.CurrentPeriodEnd
+		}
+	}
+	return unixToTimePtr(maxStart), unixToTimePtr(minEnd)
+}
+
+func extractInvoiceSubscriptionDetails(inv *stripe.Invoice) (string, map[string]string) {
+	if inv == nil {
+		return "", nil
+	}
+	var subID string
+	var meta map[string]string
+	if inv.Parent != nil && inv.Parent.SubscriptionDetails != nil {
+		if inv.Parent.SubscriptionDetails.Subscription != nil {
+			subID = inv.Parent.SubscriptionDetails.Subscription.ID
+		}
+		meta = inv.Parent.SubscriptionDetails.Metadata
+	}
+	if subID == "" && inv.Lines != nil {
+		for _, line := range inv.Lines.Data {
+			if line.Parent != nil && line.Parent.SubscriptionItemDetails != nil &&
+				line.Parent.SubscriptionItemDetails.Subscription != "" {
+				subID = line.Parent.SubscriptionItemDetails.Subscription
+				break
+			}
+		}
+	}
+	return subID, meta
 }
 
 func extractSubscriptionPriceID(sub *stripe.Subscription) string {

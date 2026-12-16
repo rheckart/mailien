@@ -12,8 +12,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/rheckart/mailien/cloud/internal/httpx"
 	"github.com/rheckart/mailien/cloud/internal/store"
-	"github.com/stripe/stripe-go/v81"
-	"github.com/stripe/stripe-go/v81/webhook"
+	"github.com/stripe/stripe-go/v87"
+	"github.com/stripe/stripe-go/v87/webhook"
 )
 
 type mockStripeGateway struct {
@@ -87,6 +87,7 @@ func TestCheckoutPortalAndWebhooks(t *testing.T) {
 		PriceProMonthly: "price_monthly_test",
 		PriceProAnnual:  "price_annual_test",
 		PortalConfigID:  "bpc_mailien_test",
+		ManagedPayments: true,
 		WebBaseURL:      "https://mailien.caballus.tech",
 		NowFunc:         func() time.Time { return now },
 	})
@@ -94,7 +95,7 @@ func TestCheckoutPortalAndWebhooks(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 
-	// 1. Checkout creates customer + passes exact Stripe Tax & metadata params
+	// 1. Checkout creates customer + passes Managed Payments params (without restricted AutomaticTax/TaxID/CustomerUpdate)
 	req := httptest.NewRequest(http.MethodPost, "/v1/billing/checkout", strings.NewReader(`{"plan":"pro_annual"}`))
 	req = req.WithContext(httpx.WithUserID(req.Context(), user.ID))
 	rec := httptest.NewRecorder()
@@ -108,14 +109,49 @@ func TestCheckoutPortalAndWebhooks(t *testing.T) {
 	if gw.lastCheckout.Metadata["app"] != "mailien" || gw.lastCheckout.Metadata["user_id"] != user.ID.String() {
 		t.Fatalf("unexpected checkout metadata: %+v", gw.lastCheckout.Metadata)
 	}
-	if !*gw.lastCheckout.AutomaticTax.Enabled || !*gw.lastCheckout.TaxIDCollection.Enabled {
-		t.Fatal("expected Stripe Tax & tax_id_collection enabled")
+	if gw.lastCheckout.ManagedPayments == nil || gw.lastCheckout.ManagedPayments.Enabled == nil || !*gw.lastCheckout.ManagedPayments.Enabled {
+		t.Fatal("expected ManagedPayments enabled when ManagedPayments=true")
+	}
+	if gw.lastCheckout.AutomaticTax != nil || gw.lastCheckout.TaxIDCollection != nil || gw.lastCheckout.CustomerUpdate != nil {
+		t.Fatalf("expected AutomaticTax/TaxIDCollection/CustomerUpdate omitted when ManagedPayments=true, got tax=%+v tid=%+v upd=%+v",
+			gw.lastCheckout.AutomaticTax, gw.lastCheckout.TaxIDCollection, gw.lastCheckout.CustomerUpdate)
 	}
 	if *gw.lastCheckout.LineItems[0].Price != "price_annual_test" {
 		t.Fatalf("expected annual price, got %q", *gw.lastCheckout.LineItems[0].Price)
 	}
 	if *gw.lastCheckout.SuccessURL != "https://mailien.caballus.tech/billing/success?session_id={CHECKOUT_SESSION_ID}" {
 		t.Fatalf("unexpected success url: %q", *gw.lastCheckout.SuccessURL)
+	}
+
+	// Non-Managed-Payments mode sets ManagedPayments=false + AutomaticTax + TaxIDCollection + CustomerUpdate
+	svcDirect, err := NewService(Config{
+		Store:           ms,
+		Gateway:         gw,
+		WebhookSecret:   whSecret,
+		PriceProMonthly: "price_monthly_test",
+		PriceProAnnual:  "price_annual_test",
+		PortalConfigID:  "bpc_mailien_test",
+		ManagedPayments: false,
+		WebBaseURL:      "https://mailien.caballus.tech",
+		NowFunc:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService direct: %v", err)
+	}
+	req = httptest.NewRequest(http.MethodPost, "/v1/billing/checkout", strings.NewReader(`{"plan":"pro_monthly"}`))
+	req = req.WithContext(httpx.WithUserID(req.Context(), user.ID))
+	rec = httptest.NewRecorder()
+	svcDirect.HandleCheckout(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("direct checkout expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if gw.lastCheckout.ManagedPayments == nil || gw.lastCheckout.ManagedPayments.Enabled == nil || *gw.lastCheckout.ManagedPayments.Enabled {
+		t.Fatal("expected ManagedPayments explicitly disabled when ManagedPayments=false")
+	}
+	if gw.lastCheckout.AutomaticTax == nil || !*gw.lastCheckout.AutomaticTax.Enabled ||
+		gw.lastCheckout.TaxIDCollection == nil || !*gw.lastCheckout.TaxIDCollection.Enabled ||
+		gw.lastCheckout.CustomerUpdate == nil {
+		t.Fatal("expected Stripe Tax, tax_id_collection, and customer_update enabled when ManagedPayments=false")
 	}
 
 	// Second checkout reuses existing stripe_customer_id
@@ -152,6 +188,7 @@ func TestCheckoutPortalAndWebhooks(t *testing.T) {
 	unrelatedPayload, _ := json.Marshal(map[string]any{
 		"id":          "evt_other_app_1",
 		"type":        "customer.subscription.created",
+		"object":      "event",
 		"api_version": stripe.APIVersion,
 		"data": map[string]any{
 			"object": map[string]any{
@@ -174,6 +211,7 @@ func TestCheckoutPortalAndWebhooks(t *testing.T) {
 	checkoutEvt, _ := json.Marshal(map[string]any{
 		"id":          "evt_cs_1",
 		"type":        "checkout.session.completed",
+		"object":      "event",
 		"api_version": stripe.APIVersion,
 		"data": map[string]any{
 			"object": map[string]any{
@@ -199,17 +237,20 @@ func TestCheckoutPortalAndWebhooks(t *testing.T) {
 	subEvt, _ := json.Marshal(map[string]any{
 		"id":          "evt_sub_1",
 		"type":        "customer.subscription.created",
+		"object":      "event",
 		"api_version": stripe.APIVersion,
 		"data": map[string]any{
 			"object": map[string]any{
-				"id":                   "sub_mailien_1",
-				"customer":             "cus_test_123",
-				"status":               "active",
-				"current_period_start": now.Unix(),
-				"current_period_end":   periodEnd,
-				"metadata":             map[string]string{"app": "mailien", "user_id": user.ID.String()},
+				"id":       "sub_mailien_1",
+				"customer": "cus_test_123",
+				"status":   "active",
+				"metadata": map[string]string{"app": "mailien", "user_id": user.ID.String()},
 				"items": map[string]any{
-					"data": []map[string]any{{"price": map[string]any{"id": "price_annual_test"}}},
+					"data": []map[string]any{{
+						"current_period_start": now.Unix(),
+						"current_period_end":   periodEnd,
+						"price":                map[string]any{"id": "price_annual_test"},
+					}},
 				},
 			},
 		},
@@ -219,7 +260,7 @@ func TestCheckoutPortalAndWebhooks(t *testing.T) {
 		t.Fatalf("subscription created failed: %d", rec.Code)
 	}
 	_, sub, err := ms.GetUserAndSubscription(context.Background(), user.ID)
-	if err != nil || sub.PlanTier != "pro_annual" || sub.Status != "active" {
+	if err != nil || sub.PlanTier != "pro_annual" || sub.Status != "active" || sub.CurrentPeriodEnd == nil || sub.CurrentPeriodEnd.Unix() != periodEnd {
 		t.Fatalf("unexpected subscription state: %+v err=%v", sub, err)
 	}
 
@@ -227,14 +268,18 @@ func TestCheckoutPortalAndWebhooks(t *testing.T) {
 	failEvt, _ := json.Marshal(map[string]any{
 		"id":          "evt_inv_fail_1",
 		"type":        "invoice.payment_failed",
+		"object":      "event",
 		"api_version": stripe.APIVersion,
 		"data": map[string]any{
 			"object": map[string]any{
-				"id":           "in_fail_1",
-				"customer":     "cus_test_123",
-				"subscription": "sub_mailien_1",
-				"subscription_details": map[string]any{
-					"metadata": map[string]string{"app": "mailien", "user_id": user.ID.String()},
+				"id":       "in_fail_1",
+				"customer": "cus_test_123",
+				"parent": map[string]any{
+					"type": "subscription_details",
+					"subscription_details": map[string]any{
+						"subscription": "sub_mailien_1",
+						"metadata":     map[string]string{"app": "mailien", "user_id": user.ID.String()},
+					},
 				},
 			},
 		},
@@ -255,15 +300,26 @@ func TestCheckoutPortalAndWebhooks(t *testing.T) {
 	paidEvt, _ := json.Marshal(map[string]any{
 		"id":          "evt_inv_paid_1",
 		"type":        "invoice.paid",
+		"object":      "event",
 		"api_version": stripe.APIVersion,
 		"data": map[string]any{
 			"object": map[string]any{
-				"id":           "in_paid_1",
-				"customer":     "cus_test_123",
-				"subscription": "sub_mailien_1",
+				"id":       "in_paid_1",
+				"customer": "cus_test_123",
+				"parent": map[string]any{
+					"type": "subscription_details",
+					"subscription_details": map[string]any{
+						"subscription": "sub_mailien_1",
+					},
+				},
 				"lines": map[string]any{
 					"data": []map[string]any{{
-						"price":  map[string]any{"id": "price_annual_test"},
+						"pricing": map[string]any{
+							"type": "price_details",
+							"price_details": map[string]any{
+								"price": "price_annual_test",
+							},
+						},
 						"period": map[string]any{"start": now.Unix(), "end": periodEnd},
 					}},
 				},
@@ -283,14 +339,19 @@ func TestCheckoutPortalAndWebhooks(t *testing.T) {
 	delEvt, _ := json.Marshal(map[string]any{
 		"id":          "evt_sub_del_1",
 		"type":        "customer.subscription.deleted",
+		"object":      "event",
 		"api_version": stripe.APIVersion,
 		"data": map[string]any{
 			"object": map[string]any{
-				"id":                 "sub_mailien_1",
-				"customer":           "cus_test_123",
-				"status":             "canceled",
-				"current_period_end": periodEnd,
-				"metadata":           map[string]string{"app": "mailien"},
+				"id":       "sub_mailien_1",
+				"customer": "cus_test_123",
+				"status":   "canceled",
+				"metadata": map[string]string{"app": "mailien"},
+				"items": map[string]any{
+					"data": []map[string]any{{
+						"current_period_end": periodEnd,
+					}},
+				},
 			},
 		},
 	})

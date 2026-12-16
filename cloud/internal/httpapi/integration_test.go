@@ -23,8 +23,8 @@ import (
 	"github.com/rheckart/mailien/cloud/internal/billing"
 	"github.com/rheckart/mailien/cloud/internal/store"
 	syncsvc "github.com/rheckart/mailien/cloud/internal/sync"
-	"github.com/stripe/stripe-go/v81"
-	"github.com/stripe/stripe-go/v81/webhook"
+	"github.com/stripe/stripe-go/v87"
+	"github.com/stripe/stripe-go/v87/webhook"
 )
 
 type testMailer struct {
@@ -293,13 +293,21 @@ func TestPostgres16Integration(t *testing.T) {
 	unrelatedEvt, _ := json.Marshal(map[string]any{
 		"id":          "evt_unrelated_pg_1",
 		"type":        "invoice.paid",
+		"object":      "event",
 		"api_version": stripe.APIVersion,
 		"data": map[string]any{
 			"object": map[string]any{
 				"id":       "in_unrelated",
 				"customer": "cus_unrelated",
 				"metadata": map[string]string{"app": "other_site"},
-				"lines":    map[string]any{"data": []map[string]any{{"price": map[string]any{"id": "price_other"}}}},
+				"lines": map[string]any{
+					"data": []map[string]any{{
+						"pricing": map[string]any{
+							"type":          "price_details",
+							"price_details": map[string]any{"price": "price_other"},
+						},
+					}},
+				},
 			},
 		},
 	})
@@ -317,6 +325,7 @@ func TestPostgres16Integration(t *testing.T) {
 	csEvt, _ := json.Marshal(map[string]any{
 		"id":          "evt_pg_cs_1",
 		"type":        "checkout.session.completed",
+		"object":      "event",
 		"api_version": stripe.APIVersion,
 		"data": map[string]any{
 			"object": map[string]any{
@@ -339,14 +348,18 @@ func TestPostgres16Integration(t *testing.T) {
 	failEvt, _ := json.Marshal(map[string]any{
 		"id":          "evt_pg_fail_1",
 		"type":        "invoice.payment_failed",
+		"object":      "event",
 		"api_version": stripe.APIVersion,
 		"data": map[string]any{
 			"object": map[string]any{
-				"id":           "in_pg_fail_1",
-				"customer":     custID,
-				"subscription": "sub_pg_1",
-				"subscription_details": map[string]any{
-					"metadata": map[string]string{"app": "mailien", "user_id": sess.User.ID},
+				"id":       "in_pg_fail_1",
+				"customer": custID,
+				"parent": map[string]any{
+					"type": "subscription_details",
+					"subscription_details": map[string]any{
+						"subscription": "sub_pg_1",
+						"metadata":     map[string]string{"app": "mailien", "user_id": sess.User.ID},
+					},
 				},
 			},
 		},
@@ -363,15 +376,24 @@ func TestPostgres16Integration(t *testing.T) {
 	paidEvt, _ := json.Marshal(map[string]any{
 		"id":          "evt_pg_paid_1",
 		"type":        "invoice.paid",
+		"object":      "event",
 		"api_version": stripe.APIVersion,
 		"data": map[string]any{
 			"object": map[string]any{
-				"id":           "in_pg_paid_1",
-				"customer":     custID,
-				"subscription": "sub_pg_1",
+				"id":       "in_pg_paid_1",
+				"customer": custID,
+				"parent": map[string]any{
+					"type": "subscription_details",
+					"subscription_details": map[string]any{
+						"subscription": "sub_pg_1",
+					},
+				},
 				"lines": map[string]any{
 					"data": []map[string]any{{
-						"price": map[string]any{"id": "price_pg_monthly"},
+						"pricing": map[string]any{
+							"type":          "price_details",
+							"price_details": map[string]any{"price": "price_pg_monthly"},
+						},
 					}},
 				},
 			},
