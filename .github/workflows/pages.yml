@@ -186,6 +186,7 @@ jobs:
                 <p><strong>Arch &amp; Omarchy Linux Pacman Repo:</strong><br>
                 <code>Server = https://rheckart.github.io/mailien/$arch</code> remains active here{release_note}.</p>
                 <p><a href="./x86_64/">Browse ./x86_64/ pacman repository &rarr;</a></p>
+                <p><strong>What&rsquo;s New in v0.7.0:</strong> Optional Mailien Pro (Managed AI Scam Shield + Argon2id/XChaCha20-Poly1305 E2EE cross-device sync), free Self-Hosted Docker mode, plus all <code>v0.6.x</code> fast-scrolling, calendar rollover, and OTP/bulk-action upgrades. <a href="https://github.com/rheckart/mailien/releases/latest">View release notes &rarr;</a></p>
                 <p><strong>Self-Host Free via Docker:</strong> Run your own <code>mailien-api</code> + PostgreSQL 16 stack (<code>SELF_HOSTED=true</code>, E2EE sync, optional AI) without Stripe.</p>
                 <p style="margin-bottom:0;"><a href="./self-host/">Open GitHub Pages self-hosting guide &rarr;</a> &middot; <a href="https://mailien.caballus.tech/self-host/">mailien.caballus.tech/self-host/</a></p>
               </div>

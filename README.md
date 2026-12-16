@@ -6,6 +6,13 @@ A native, keyboard-first email, calendar, and contacts client for Omarchy Linux 
 
 **Website:** [mailien.caballus.tech](https://mailien.caballus.tech/) · **Self-Hosting Walkthrough:** [mailien.caballus.tech/self-host](https://mailien.caballus.tech/self-host/) ([docs/self-hosting.md](docs/self-hosting.md)) · **Arch Pacman Repo (GitHub Pages):** [rheckart.github.io/mailien](https://rheckart.github.io/mailien/)
 
+## What's New in v0.7.0
+
+- **Optional Mailien Pro (Zero-Credential Cloud):** Passwordless 6-digit email OTP sign-in and Stripe checkout/portal inside **Settings → Mailien Pro** unlock Managed AI Scam Shield (1,500 checks/mo via Gemini 2.5 Flash + OpenRouter zero-data-retention fallback with 24h cross-device verdict deduplication) and client-side E2EE Cross-Device State Sync (`Argon2id` + `HKDF-SHA256` + `XChaCha20-Poly1305`) for trusted senders, remote-image allowlists, scam verdicts, and 14 safe preferences — without ever uploading email bodies or Fastmail/Gmail credentials.
+- **Self-Hosted Mailien Pro (Docker):** Run your own private `mailien-api` + PostgreSQL 16 backend (`SELF_HOSTED=true`, `ALLOWED_EMAILS`, zero Stripe config, container-log OTP codes, auto-generated persistent Ed25519 JWT keys, multi-arch `linux/amd64` + `linux/arm64` GHCR image, optional Gemini / OpenRouter / Ollama AI) and connect Mailien Desktop via **Settings → Mailien Pro → Self-Hosted Server** (or `MAILIEN_CLOUD_API_URL`). See [docs/self-hosting.md](docs/self-hosting.md) and [mailien.caballus.tech/self-host](https://mailien.caballus.tech/self-host/).
+- **All `v0.6.x` Desktop Upgrades Included:** Fast wheel/touchpad scrolling with always-visible scrollbars, overflow fades, and position bars (including the new Mailien Pro tab), automatic midnight calendar date rollover, multi-select bulk actions, sidebar **Mark all as read**, and one-click OTP **Copy code** / **Copy & delete** actions.
+- **100% MIT Open-Source Core Stays Free:** Direct Fastmail/Gmail sync, local Scam Shield heuristics, BYOK AI, and the 28-tool MCP server require no account or subscription (Arch packaging now links `libsodium` and `zlib` for client-side E2EE sync).
+
 ## Install (Arch & Omarchy Linux)
 
 ### Pacman Repository (Recommended — automatic updates via `pacman -Syu`)

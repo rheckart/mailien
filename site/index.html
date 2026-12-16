@@ -28,6 +28,7 @@
         <span>Mailien</span>
       </a>
       <nav class="nav-links" id="primaryNav" aria-label="Primary">
+        <a href="#whats-new">What's New</a>
         <a href="#install">Install</a>
         <a href="#features">Capabilities</a>
         <a href="#pricing">Pricing</a>
@@ -49,7 +50,7 @@
         <img class="hero-icon" src="assets/icon.png" alt="Mailien logo">
         <div class="pill">
           <span class="dot" aria-hidden="true"></span>
-          <span><strong data-version>v0.6.2</strong> · C++ / Qt 6 Quick · MIT Open-Source</span>
+          <span><strong data-version>v0.7.0</strong> · C++ / Qt 6 Quick · MIT Open-Source</span>
         </div>
         <h1>Native email, calendar, and contacts for Omarchy.</h1>
         <p class="lead">
@@ -58,8 +59,8 @@
         </p>
         <div class="hero-ctas">
           <a class="btn btn-primary" href="#install">Install via Pacman</a>
-          <a class="btn" data-pkg-link href="https://github.com/rheckart/mailien/releases/download/v0.6.2/mailien-0.6.2-1-x86_64.pkg.tar.zst">
-            Download <span data-version>v0.6.2</span> (.pkg.tar.zst)
+          <a class="btn" data-pkg-link href="https://github.com/rheckart/mailien/releases/download/v0.7.0/mailien-0.7.0-1-x86_64.pkg.tar.zst">
+            Download <span data-version>v0.7.0</span> (.pkg.tar.zst)
           </a>
           <a class="btn" href="#pricing">Open-Core &amp; Pro</a>
         </div>
@@ -92,6 +93,44 @@
         </div>
       </div>
     </div>
+
+    <section id="whats-new">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">What's New in v0.7.0</span>
+          <h2>Mailien Pro, Self-Hosted Docker Sync, and every v0.6.x upgrade.</h2>
+          <p>
+            Our biggest release yet brings optional zero-credential cloud sync and Managed AI Scam Shield — hosted or self-hosted via Docker — alongside every desktop enhancement from v0.6.x.
+          </p>
+        </div>
+
+        <div class="features-grid">
+          <article class="feature-card">
+            <span class="feature-tag">MAILIEN PRO · ZERO-CREDENTIAL CLOUD</span>
+            <h3>Managed AI &amp; E2EE Cross-Device Sync</h3>
+            <p>Passwordless 6-digit email OTP sign-in and Stripe checkout inside <strong>Settings → Mailien Pro</strong> unlock 1,500 Managed AI Scam Shield checks/mo (with 24h cross-device deduplication) and client-side Argon2id + XChaCha20-Poly1305 encrypted sync for trusted senders, image allowlists, scam verdicts, and 14 safe preferences — never uploading email bodies or provider tokens.</p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-tag">SELF-HOSTED · DOCKER COMPOSE</span>
+            <h3>Run Your Own Private Pro Server</h3>
+            <p>Deploy <code>mailien-api</code> + PostgreSQL 16 free with <code>SELF_HOSTED=true</code>, <code>ALLOWED_EMAILS</code>, container-log OTP codes, persistent auto-generated Ed25519 JWT keys, multi-arch <code>amd64</code>/<code>arm64</code> GHCR images, zero Stripe config, and optional Gemini / OpenRouter / Ollama AI. Point Mailien Desktop at it via <strong>Settings → Mailien Pro → Self-Hosted Server</strong> (or <code>MAILIEN_CLOUD_API_URL</code>).</p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-tag">DESKTOP · v0.6.x INCLUDED</span>
+            <h3>Fast Scroll, Rollover &amp; 100% Free MIT Core</h3>
+            <p>Bundles every <code>v0.6.x</code> improvement — snappy scrolling with themed scrollbars, overflow fades, and position bars (including the Mailien Pro tab), automatic midnight calendar rollover, multi-select bulk actions, sidebar <strong>Mark all as read</strong>, and OTP <strong>Copy &amp; delete</strong> — while keeping local sync, Scam Shield heuristics, BYOK AI, and the 28-tool MCP server 100% free.</p>
+          </article>
+        </div>
+
+        <div class="note">
+          <a href="https://github.com/rheckart/mailien/releases/tag/v0.7.0" target="_blank" rel="noopener noreferrer">View full v0.7.0 release notes →</a>
+          · <a href="self-host/">Self-hosting walkthrough →</a>
+          · <a href="pricing/">Compare Desktop vs Pro →</a>
+        </div>
+      </div>
+    </section>
 
     <section id="install">
       <div class="container">
@@ -140,7 +179,7 @@ EOF</code></pre>
           <div class="card">
             <div class="card-header">
               <h3>Direct Release Package</h3>
-              <span class="badge" data-version>v0.6.2</span>
+              <span class="badge" data-version>v0.7.0</span>
             </div>
             <p class="desc">
               Prefer not to add a custom repo? Install the latest prebuilt <code>x86_64</code> package directly from GitHub Releases — <code>pacman</code> still handles all Qt 6, libsecret, and SQLite dependencies.
@@ -148,13 +187,13 @@ EOF</code></pre>
 
             <span class="step-label">Install latest release with pacman -U</span>
             <div class="code-block">
-              <pre><code data-pacman-u>sudo pacman -U https://github.com/rheckart/mailien/releases/download/v0.6.2/mailien-0.6.2-1-x86_64.pkg.tar.zst</code></pre>
+              <pre><code data-pacman-u>sudo pacman -U https://github.com/rheckart/mailien/releases/download/v0.7.0/mailien-0.7.0-1-x86_64.pkg.tar.zst</code></pre>
               <button class="copy-btn" type="button">Copy</button>
             </div>
 
             <div class="inline-links">
-              <a data-pkg-link href="https://github.com/rheckart/mailien/releases/download/v0.6.2/mailien-0.6.2-1-x86_64.pkg.tar.zst">.pkg.tar.zst</a>
-              <a data-sums-link href="https://github.com/rheckart/mailien/releases/download/v0.6.2/SHA256SUMS">SHA256SUMS</a>
+              <a data-pkg-link href="https://github.com/rheckart/mailien/releases/download/v0.7.0/mailien-0.7.0-1-x86_64.pkg.tar.zst">.pkg.tar.zst</a>
+              <a data-sums-link href="https://github.com/rheckart/mailien/releases/download/v0.7.0/SHA256SUMS">SHA256SUMS</a>
               <a href="https://rheckart.github.io/mailien/x86_64/">Browse repo</a>
               <a href="https://github.com/rheckart/mailien/releases" target="_blank" rel="noopener noreferrer">All releases</a>
             </div>
