@@ -1,0 +1,74 @@
+name: mailien-selfhost
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mailien_cloud
+      POSTGRES_USER: mailien
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - mailien_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mailien -d mailien_cloud"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  mailien-api:
+    image: ${MAILIEN_API_IMAGE:-ghcr.io/rheckart/mailien-cloud-api:latest}
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    mem_limit: 256m
+    pids_limit: 128
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${MAILIEN_BIND_ADDR:-127.0.0.1}:${MAILIEN_PORT:-8080}:8080"
+    volumes:
+      - mailien_data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      SELF_HOSTED: "true"
+      DATA_DIR: "/data"
+      PORT: "8080"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+      DATABASE_URL: "postgres://mailien:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/mailien_cloud?sslmode=disable"
+      ALLOWED_EMAILS: "${ALLOWED_EMAILS:?Set ALLOWED_EMAILS in .env}"
+      ALLOW_OPEN_REGISTRATION: "${ALLOW_OPEN_REGISTRATION:-false}"
+      APP_BASE_URL: "${APP_BASE_URL:-}"
+      WEB_BASE_URL: "${WEB_BASE_URL:-}"
+      JWT_ED25519_PRIVATE_KEY_B64: "${JWT_ED25519_PRIVATE_KEY_B64:-}"
+      SMTP_MODE: "${SMTP_MODE:-}"
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_PORT: "${SMTP_PORT:-587}"
+      SMTP_USER: "${SMTP_USER:-}"
+      SMTP_PASS: "${SMTP_PASS:-}"
+      SMTP_FROM: "${SMTP_FROM:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      GEMINI_MODEL: "${GEMINI_MODEL:-}"
+      GEMINI_BASE_URL: "${GEMINI_BASE_URL:-}"
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+      OPENROUTER_MODEL: "${OPENROUTER_MODEL:-}"
+      OPENROUTER_BASE_URL: "${OPENROUTER_BASE_URL:-}"
+      AI_MONTHLY_QUOTA_PRO: "${AI_MONTHLY_QUOTA_PRO:-100000}"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/mailien-api", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  mailien_pgdata:
+  mailien_data:
