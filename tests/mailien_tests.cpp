@@ -7081,6 +7081,272 @@ private slots:
         QVERIFY(localRec.isFlagged());
         QCOMPARE(localRec.effectiveRiskLevel(), QString("likely_scam"));
     }
+
+    void settingsDialogSelfHostedServerUrlAndProUi() {
+        struct EnvGuard {
+            bool had = qEnvironmentVariableIsSet("MAILIEN_CLOUD_API_URL");
+            QByteArray prev = qgetenv("MAILIEN_CLOUD_API_URL");
+            ~EnvGuard() {
+                if (had)
+                    qputenv("MAILIEN_CLOUD_API_URL", prev);
+                else
+                    qunsetenv("MAILIEN_CLOUD_API_URL");
+            }
+        } envGuard;
+        qunsetenv("MAILIEN_CLOUD_API_URL");
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Theme theme(dir.path());
+        DbStore db(dir.filePath("selfhost_ui.db"));
+        QVERIFY(db.open());
+        InMemorySecretStore secrets;
+
+        // Seed local account + BYOK key to verify switching server URL never touches local state
+        AccountRecord localAcc;
+        localAcc.id = "acc_sh_local";
+        localAcc.provider = "fastmail_jmap";
+        localAcc.email = "local@example.me";
+        QVERIFY(db.upsertAccount(localAcc));
+
+        int aiLimit = 0;
+        int aiUsed = 0;
+        qint64 latestSeq = 0;
+        MiniHttpServer mockSelfHost;
+        auto makeJson = [](int status, const QJsonObject &obj) {
+            return MiniHttpServer::Resp{status, QJsonDocument(obj).toJson(QJsonDocument::Compact), "application/json", {}};
+        };
+        mockSelfHost.richHandler = [&](const MiniHttpServer::Req &req) -> MiniHttpServer::Resp {
+            const QString pathOnly = req.path.section('?', 0, 0);
+            if (pathOnly == "/v1/auth/start" && req.method == "POST") {
+                return makeJson(202, QJsonObject{{"challenge_id", "chg_sh_1"}, {"expires_in_sec", 600}});
+            }
+            if (pathOnly == "/v1/auth/verify" && req.method == "POST") {
+                return makeJson(200, QJsonObject{
+                    {"access_token", "jwt_sh_1"},
+                    {"expires_in_sec", 900},
+                    {"refresh_token", "mlr_sh_1"},
+                    {"user", QJsonObject{
+                        {"id", "usr_sh_1"},
+                        {"email", "selfhost@example.com"},
+                        {"plan", "self_hosted"},
+                        {"status", "active"}
+                    }}
+                });
+            }
+            if (pathOnly == "/v1/auth/me" && req.method == "GET") {
+                return makeJson(200, QJsonObject{
+                    {"user", QJsonObject{{"id", "usr_sh_1"}, {"email", "selfhost@example.com"}}},
+                    {"subscription", QJsonObject{
+                        {"plan", "self_hosted"},
+                        {"status", "active"},
+                        {"cancel_at_period_end", false}
+                    }},
+                    {"ai_usage", QJsonObject{
+                        {"period", "2026-12"},
+                        {"used", aiUsed},
+                        {"limit", aiLimit}
+                    }},
+                    {"sync", QJsonObject{
+                        {"latest_seq", latestSeq},
+                        {"key_version", 1},
+                        {"snapshot_bytes", 0}
+                    }}
+                });
+            }
+            if (pathOnly == "/v1/auth/logout" && req.method == "POST") {
+                return MiniHttpServer::Resp{204, {}, {}, {}};
+            }
+            return MiniHttpServer::Resp{404, {}, {}, {}};
+        };
+        QVERIFY(mockSelfHost.start());
+        const QString serverUrl = QStringLiteral("http://127.0.0.1:%1").arg(mockSelfHost.serverPort());
+
+        Backend backend(&theme, &db, &secrets, nullptr, false, false);
+        backend.scamShield()->saveApiKey("keep-local-byok-key", "gemini");
+        backend.setMcpEnabled(true);
+        QVERIFY(!backend.cloudApiUrlEnvOverridden());
+        QVERIFY(!backend.cloudIsCustomServer());
+        QCOMPARE(backend.cloudApiUrl(), backend.cloudDefaultApiUrl());
+        QCOMPARE(backend.scamDefaultBaseUrlForProvider("mailien_cloud"), backend.cloudDefaultApiUrl());
+
+        Translator translator;
+        QQmlApplicationEngine engine;
+        QStringList qmlWarnings;
+        connect(&engine, &QQmlApplicationEngine::warnings, this, [&](const QList<QQmlError> &errs) {
+            for (const auto &e : errs)
+                qmlWarnings << e.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        QObject *win = engine.rootObjects().constFirst();
+        QObject *dlg = win->findChild<QObject *>("settingsDialog");
+        QVERIFY(dlg);
+
+        backend.setSettingsTab(6);
+        backend.setSettingsOpen(true);
+        QTRY_VERIFY_WITH_TIMEOUT(dlg->property("opened").toBool(), 2000);
+        QCoreApplication::processEvents();
+
+        auto *serverToggleBtn = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudServerToggleBtn")));
+        auto *serverConfigBox = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudServerConfigBox")));
+        auto *apiUrlField = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudApiUrlField")));
+        auto *saveApiBtn = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudSaveApiUrlBtn")));
+        auto *resetApiBtn = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudResetApiUrlBtn")));
+        auto *envNotice = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudApiUrlEnvNotice")));
+        auto *serverStatusLbl = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudServerStatusLabel")));
+        auto *serverErrorLbl = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudServerErrorLabel")));
+        QVERIFY(serverToggleBtn && serverConfigBox && apiUrlField && saveApiBtn && resetApiBtn && envNotice && serverStatusLbl && serverErrorLbl);
+
+        // Collapsed by default on default server URL
+        QVERIFY(!serverConfigBox->isVisible());
+        QVERIFY(!resetApiBtn->isEnabled());
+        QVERIFY(!envNotice->isVisible());
+
+        // Toggle expand via button
+        QVERIFY(QMetaObject::invokeMethod(serverToggleBtn, "clicked"));
+        QCoreApplication::processEvents();
+        QVERIFY(serverConfigBox->isVisible());
+
+        // Invalid URL shows error and preserves default URL
+        apiUrlField->setProperty("text", QStringLiteral("not-a-valid-url"));
+        QVERIFY(QMetaObject::invokeMethod(saveApiBtn, "clicked"));
+        QCoreApplication::processEvents();
+        QVERIFY(serverErrorLbl->isVisible());
+        QVERIFY(!backend.cloudServerError().isEmpty());
+        QCOMPARE(backend.cloudApiUrl(), backend.cloudDefaultApiUrl());
+
+        // Valid custom URL normalizes trailing slash, enables Reset, and updates Scam Shield default URL
+        apiUrlField->setProperty("text", serverUrl + QStringLiteral("/"));
+        QVERIFY(QMetaObject::invokeMethod(saveApiBtn, "clicked"));
+        QCoreApplication::processEvents();
+        QVERIFY(!serverErrorLbl->isVisible());
+        QVERIFY(serverStatusLbl->isVisible());
+        QCOMPARE(backend.cloudApiUrl(), serverUrl);
+        QVERIFY(backend.cloudIsCustomServer());
+        QCOMPARE(apiUrlField->property("text").toString(), serverUrl);
+        QVERIFY(resetApiBtn->isEnabled());
+        QCOMPARE(backend.scamDefaultBaseUrlForProvider("mailien_cloud"), serverUrl);
+
+        // Sign in to self-hosted server (plan: "self_hosted", ai_usage.limit == 0)
+        backend.startCloudAuth("selfhost@example.com");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.cloudChallengeId(), QString("chg_sh_1"), 3000);
+        backend.verifyCloudAuth("123456", "selfhost-desktop");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.cloudSignedIn() && backend.cloudIsSelfHosted(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.cloudIsProEntitled(), 3000);
+        QCoreApplication::processEvents();
+
+        auto *planBadgeLbl = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudPlanBadgeLabel")));
+        auto *statusBadgeLbl = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudStatusBadgeLabel")));
+        auto *subMonthlyBtn = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudSubMonthlyBtn")));
+        auto *subAnnualBtn = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudSubAnnualBtn")));
+        auto *manageBillingBtn = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudManageBillingBtn")));
+        auto *inactiveNotice = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudInactiveNotice")));
+        auto *pastDueBanner = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudPastDueBanner")));
+        auto *quotaCard = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudQuotaCard")));
+        auto *quotaLabel = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudQuotaLabel")));
+        auto *quotaBar = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudQuotaBar")));
+        auto *selfHostedNoAiLbl = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudSelfHostedNoAiLabel")));
+        auto *initVaultBtn = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("cloudInitVaultBtn")));
+        QVERIFY(planBadgeLbl && statusBadgeLbl && subMonthlyBtn && subAnnualBtn && manageBillingBtn
+                && inactiveNotice && pastDueBanner && quotaCard && quotaLabel && quotaBar
+                && selfHostedNoAiLbl && initVaultBtn);
+
+        QCOMPARE(planBadgeLbl->property("text").toString(), QString("Self-Hosted"));
+        QCOMPARE(statusBadgeLbl->property("text").toString(), QString("Active"));
+        QVERIFY(!subMonthlyBtn->isVisible());
+        QVERIFY(!subAnnualBtn->isVisible());
+        QVERIFY(!manageBillingBtn->isVisible());
+        QVERIFY(!inactiveNotice->isVisible());
+        QVERIFY(!pastDueBanner->isVisible());
+        QVERIFY(quotaCard->isVisible());
+        QVERIFY(selfHostedNoAiLbl->isVisible());
+        QVERIFY(!quotaLabel->isVisible());
+        QVERIFY(!quotaBar->isVisible());
+        QVERIFY(initVaultBtn->isEnabled());
+
+        // Check Tab 5 (Scam Shield) status row when self-hosted has ai_usage.limit == 0
+        backend.setScamShieldAiProvider("mailien_cloud");
+        backend.setSettingsTab(5);
+        QCoreApplication::processEvents();
+        auto *scamStatusLbl = qobject_cast<QQuickItem *>(findQmlObject(dlg, QStringLiteral("scamCloudStatusLabel")));
+        QVERIFY(scamStatusLbl);
+        QVERIFY(scamStatusLbl->isVisible());
+        QVERIFY(scamStatusLbl->property("text").toString().contains("not configured"));
+        QVERIFY(!scamStatusLbl->property("text").toString().contains("1500"));
+
+        // When self-hosted server configures AI (limit > 0), quota bar & Tab 5 usage display update dynamically
+        aiLimit = 100000;
+        aiUsed = 3;
+        backend.refreshCloudAccount();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.cloudAiUsageLimit(), 100000, 3000);
+        QCoreApplication::processEvents();
+        QVERIFY(scamStatusLbl->property("text").toString().contains("3 / 100000"));
+
+        backend.setSettingsTab(6);
+        QCoreApplication::processEvents();
+        QVERIFY(!selfHostedNoAiLbl->isVisible());
+        QVERIFY(quotaLabel->isVisible());
+        QVERIFY(quotaBar->isVisible());
+        QVERIFY(quotaLabel->property("text").toString().contains("3 / 100000"));
+
+        // Reset to Default while signed in -> signs out cleanly without touching local account / BYOK key / MCP
+        QVERIFY(QMetaObject::invokeMethod(resetApiBtn, "clicked"));
+        QCoreApplication::processEvents();
+        QVERIFY(!backend.cloudSignedIn());
+        QVERIFY(!backend.cloudIsCustomServer());
+        QCOMPARE(backend.cloudApiUrl(), backend.cloudDefaultApiUrl());
+        QCOMPARE(apiUrlField->property("text").toString(), backend.cloudDefaultApiUrl());
+        QVERIFY(!resetApiBtn->isEnabled());
+        QVERIFY(backend.hasAccounts());
+        QCOMPARE(db.accounts().size(), 1);
+        QVERIFY(backend.scamShield()->hasApiKey("gemini"));
+        QVERIFY(backend.mcpEnabled());
+        QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.join('\n')));
+
+        // Env override locks URL controls in SettingsDialog
+        qputenv("MAILIEN_CLOUD_API_URL", serverUrl.toUtf8());
+        Backend envBackend(&theme, &db, &secrets, nullptr, false, false);
+        QVERIFY(envBackend.cloudApiUrlEnvOverridden());
+        QCOMPARE(envBackend.cloudApiUrl(), serverUrl);
+        QVERIFY(!envBackend.setCloudApiUrl(QStringLiteral("https://other.example.com")));
+        QVERIFY(!envBackend.cloudServerError().isEmpty());
+
+        QQmlApplicationEngine envEngine;
+        QStringList envWarnings;
+        connect(&envEngine, &QQmlApplicationEngine::warnings, this, [&](const QList<QQmlError> &errs) {
+            for (const auto &e : errs)
+                envWarnings << e.toString();
+        });
+        envEngine.rootContext()->setContextProperty("translator", &translator);
+        envEngine.rootContext()->setContextProperty("theme", &theme);
+        envEngine.rootContext()->setContextProperty("backend", &envBackend);
+        envEngine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!envEngine.rootObjects().isEmpty());
+        QObject *envDlg = envEngine.rootObjects().constFirst()->findChild<QObject *>("settingsDialog");
+        QVERIFY(envDlg);
+        envBackend.setSettingsTab(6);
+        envBackend.setSettingsOpen(true);
+        QTRY_VERIFY_WITH_TIMEOUT(envDlg->property("opened").toBool(), 2000);
+        QCoreApplication::processEvents();
+
+        auto *envBox = qobject_cast<QQuickItem *>(findQmlObject(envDlg, QStringLiteral("cloudServerConfigBox")));
+        auto *envField = qobject_cast<QQuickItem *>(findQmlObject(envDlg, QStringLiteral("cloudApiUrlField")));
+        auto *envSaveBtn = qobject_cast<QQuickItem *>(findQmlObject(envDlg, QStringLiteral("cloudSaveApiUrlBtn")));
+        auto *envResetBtn = qobject_cast<QQuickItem *>(findQmlObject(envDlg, QStringLiteral("cloudResetApiUrlBtn")));
+        auto *envNoticeLbl = qobject_cast<QQuickItem *>(findQmlObject(envDlg, QStringLiteral("cloudApiUrlEnvNotice")));
+        QVERIFY(envBox && envField && envSaveBtn && envResetBtn && envNoticeLbl);
+        QVERIFY(envBox->isVisible());
+        QVERIFY(envNoticeLbl->isVisible());
+        QVERIFY(!envField->isEnabled());
+        QVERIFY(!envSaveBtn->isEnabled());
+        QVERIFY(!envResetBtn->isEnabled());
+        QVERIFY2(envWarnings.isEmpty(), qPrintable(envWarnings.join('\n')));
+    }
 };
 
 QTEST_MAIN(MailienTests)

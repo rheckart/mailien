@@ -147,6 +147,13 @@ class Backend : public QObject {
     Q_PROPERTY(QString scamAiTestResult READ scamAiTestResult NOTIFY scamShieldChanged)
 
     // Mailien Cloud / Pro (Auth, Subscription & E2EE Sync)
+    Q_PROPERTY(QString cloudApiUrl READ cloudApiUrl NOTIFY cloudAccountChanged)
+    Q_PROPERTY(QString cloudDefaultApiUrl READ cloudDefaultApiUrl CONSTANT)
+    Q_PROPERTY(bool cloudApiUrlEnvOverridden READ cloudApiUrlEnvOverridden NOTIFY cloudAccountChanged)
+    Q_PROPERTY(bool cloudIsCustomServer READ cloudIsCustomServer NOTIFY cloudAccountChanged)
+    Q_PROPERTY(bool cloudIsSelfHosted READ cloudIsSelfHosted NOTIFY cloudAccountChanged)
+    Q_PROPERTY(QString cloudServerStatus READ cloudServerStatus NOTIFY cloudAccountChanged)
+    Q_PROPERTY(QString cloudServerError READ cloudServerError NOTIFY cloudAccountChanged)
     Q_PROPERTY(bool cloudSignedIn READ cloudSignedIn NOTIFY cloudAuthChanged)
     Q_PROPERTY(bool cloudAuthBusy READ cloudAuthBusy NOTIFY cloudAuthChanged)
     Q_PROPERTY(QString cloudAuthStatus READ cloudAuthStatus NOTIFY cloudAuthChanged)
@@ -324,6 +331,13 @@ public:
     QString scamAiTestResult() const { return m_scamAiTestResult; }
 
     // Mailien Cloud / Pro getters
+    QString cloudApiUrl() const { return m_cloudClient ? m_cloudClient->baseUrl() : cloudDefaultApiUrl(); }
+    QString cloudDefaultApiUrl() const { return QString::fromLatin1(CloudClient::kDefaultBaseUrl); }
+    bool cloudApiUrlEnvOverridden() const { return m_cloudClient ? m_cloudClient->isBaseUrlEnvOverridden() : false; }
+    bool cloudIsCustomServer() const { return m_cloudClient ? m_cloudClient->isCustomBaseUrl() : false; }
+    bool cloudIsSelfHosted() const { return m_cloudClient ? m_cloudClient->isSelfHosted() : false; }
+    QString cloudServerStatus() const { return m_cloudServerStatus; }
+    QString cloudServerError() const { return m_cloudServerError; }
     bool cloudSignedIn() const { return m_cloudClient ? m_cloudClient->isSignedIn() : false; }
     bool cloudAuthBusy() const { return m_cloudAuthBusy; }
     QString cloudAuthStatus() const { return m_cloudAuthStatus; }
@@ -492,6 +506,8 @@ public:
     Q_INVOKABLE void syncContactsNow();
 
     // Mailien Cloud / Pro
+    Q_INVOKABLE bool setCloudApiUrl(const QString &url);
+    Q_INVOKABLE void resetCloudApiUrl();
     Q_INVOKABLE void startCloudAuth(const QString &email);
     Q_INVOKABLE void verifyCloudAuth(const QString &codeOrToken, const QString &deviceName = {});
     Q_INVOKABLE void cancelCloudAuth();
@@ -673,6 +689,8 @@ private:
     QString m_scamAiTestResult;
     QTimer m_scamScanTimer;
 
+    QString m_cloudServerStatus;
+    QString m_cloudServerError;
     bool m_cloudAuthBusy = false;
     QString m_cloudAuthStatus;
     QString m_cloudAuthError;

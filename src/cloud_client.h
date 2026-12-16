@@ -84,13 +84,20 @@ class CloudClient : public QObject {
     Q_OBJECT
 public:
     static constexpr const char *kDefaultBaseUrl = "https://mailien-api.caballus.tech";
+    static constexpr const char *kApiUrlSettingKey = "mailien_cloud_api_url";
     static constexpr const char *kSecretAccountId = "_mailien_cloud";
 
     CloudClient(DbStore *db, SecretStore *secrets, QObject *parent = nullptr);
     ~CloudClient() override = default;
 
+    static QString normalizeApiUrl(const QString &raw, QString *errorOut = nullptr);
+
     void setBaseUrl(const QString &url);
+    bool updateBaseUrl(const QString &url, QString *errorOut = nullptr);
     QString baseUrl() const { return m_baseUrl; }
+    bool isBaseUrlEnvOverridden() const { return m_baseUrlEnvOverridden; }
+    bool isCustomBaseUrl() const { return m_baseUrl != QLatin1String(kDefaultBaseUrl); }
+    bool isSelfHosted() const { return m_plan == QLatin1String("self_hosted"); }
     QString deviceId() const { return m_deviceId; }
 
     // Auth & account state getters
@@ -158,6 +165,7 @@ public:
                    std::function<void(bool ok, const QJsonObject &responseJson, const CloudScamQuota &quota, const CloudApiError &err)> cb);
 
 signals:
+    void baseUrlChanged();
     void accountStateChanged();
     void sessionExpired();
     void authChanged();
@@ -192,6 +200,7 @@ private:
     QNetworkAccessManager m_nam;
 
     QString m_baseUrl;
+    bool m_baseUrlEnvOverridden = false;
     QString m_deviceId;
 
     QString m_accessToken;
