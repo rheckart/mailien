@@ -19,12 +19,13 @@ import (
 
 // Dependencies bundles all services mounted onto the HTTP router.
 type Dependencies struct {
-	Store   store.Store
-	Auth    *auth.Service
-	Billing *billing.Service
-	AI      *ai.Service
-	Sync    *syncsvc.Service
-	Logger  *slog.Logger
+	Store      store.Store
+	Auth       *auth.Service
+	Billing    *billing.Service
+	AI         *ai.Service
+	Sync       *syncsvc.Service
+	SelfHosted bool
+	Logger     *slog.Logger
 }
 
 // NewRouter builds the chi router with privacy-safe logging, panic recovery,
@@ -49,6 +50,13 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	// Public health endpoints
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		if deps.SelfHosted {
+			httpx.WriteJSON(w, http.StatusOK, map[string]bool{
+				"ok":          true,
+				"self_hosted": true,
+			})
+			return
+		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
@@ -67,11 +75,19 @@ func NewRouter(deps Dependencies) http.Handler {
 		})
 	})
 
+	billingDisabledHandler := func(w http.ResponseWriter, r *http.Request) {
+		httpx.WriteError(w, http.StatusNotImplemented, "billing_disabled", "Billing is disabled on self-hosted Mailien servers.", 0)
+	}
+
 	// Public auth & Stripe webhook routes
 	r.Post("/v1/auth/start", deps.Auth.HandleStart)
 	r.Post("/v1/auth/verify", deps.Auth.HandleVerify)
 	r.Post("/v1/auth/refresh", deps.Auth.HandleRefresh)
-	r.Post("/v1/webhooks/stripe", deps.Billing.HandleWebhook)
+	if deps.Billing != nil {
+		r.Post("/v1/webhooks/stripe", deps.Billing.HandleWebhook)
+	} else {
+		r.Post("/v1/webhooks/stripe", billingDisabledHandler)
+	}
 
 	// Authenticated routes
 	r.Group(func(pr chi.Router) {
@@ -80,8 +96,13 @@ func NewRouter(deps Dependencies) http.Handler {
 		pr.Post("/v1/auth/logout", deps.Auth.HandleLogout)
 		pr.Get("/v1/auth/me", deps.Auth.HandleMe)
 
-		pr.Post("/v1/billing/checkout", deps.Billing.HandleCheckout)
-		pr.Post("/v1/billing/portal", deps.Billing.HandlePortal)
+		if deps.Billing != nil {
+			pr.Post("/v1/billing/checkout", deps.Billing.HandleCheckout)
+			pr.Post("/v1/billing/portal", deps.Billing.HandlePortal)
+		} else {
+			pr.Post("/v1/billing/checkout", billingDisabledHandler)
+			pr.Post("/v1/billing/portal", billingDisabledHandler)
+		}
 
 		pr.Post("/v1/ai/scam-check", deps.AI.HandleScamCheck)
 

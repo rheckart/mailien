@@ -27,16 +27,18 @@ const (
 
 // Service implements GET/POST/DELETE /v1/sync for encrypted state sync.
 type Service struct {
-	store   store.Store
-	logger  *slog.Logger
-	nowFunc func() time.Time
+	store      store.Store
+	selfHosted bool
+	logger     *slog.Logger
+	nowFunc    func() time.Time
 }
 
 // Config configures the sync Service.
 type Config struct {
-	Store   store.Store
-	Logger  *slog.Logger
-	NowFunc func() time.Time
+	Store      store.Store
+	SelfHosted bool
+	Logger     *slog.Logger
+	NowFunc    func() time.Time
 }
 
 // NewService constructs a sync Service.
@@ -53,9 +55,10 @@ func NewService(cfg Config) (*Service, error) {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
 	return &Service{
-		store:   cfg.Store,
-		logger:  logger,
-		nowFunc: nowFn,
+		store:      cfg.Store,
+		selfHosted: cfg.SelfHosted,
+		logger:     logger,
+		nowFunc:    nowFn,
 	}, nil
 }
 
@@ -106,6 +109,9 @@ func (s *Service) HandleGetSync(w http.ResponseWriter, r *http.Request) {
 		s.logger.Error("get sync load user failed", "user_id", userID.String(), "error", err)
 		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to verify subscription.", 0)
 		return
+	}
+	if s.selfHosted {
+		sub = billing.SelfHostedSubscription(userID)
 	}
 	if !billing.CanReadSync(sub, now) {
 		httpx.WriteError(w, http.StatusPaymentRequired, "subscription_inactive", "Active Mailien Pro subscription required to read cloud sync.", 0)
@@ -193,6 +199,9 @@ func (s *Service) HandlePostSync(w http.ResponseWriter, r *http.Request) {
 		s.logger.Error("post sync load user failed", "user_id", userID.String(), "error", err)
 		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to verify subscription.", 0)
 		return
+	}
+	if s.selfHosted {
+		sub = billing.SelfHostedSubscription(userID)
 	}
 	if !billing.CanWriteSync(sub, now) {
 		httpx.WriteError(w, http.StatusPaymentRequired, "subscription_inactive", "Active Mailien Pro subscription required to push cloud sync updates.", 0)

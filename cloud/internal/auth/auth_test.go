@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lestrrat-go/jwx/v2/jwa"
+	"github.com/lestrrat-go/jwx/v2/jwt"
 	"github.com/rheckart/mailien/cloud/internal/store"
 )
 
@@ -298,5 +300,212 @@ func TestAuth_RateLimitPerIPAndEmail(t *testing.T) {
 	svc.HandleStart(rec, req)
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 on 6th email request, got %d", rec.Code)
+	}
+}
+
+func TestAuth_SelfHostedAllowlistPlanAndAIDisabled(t *testing.T) {
+	now := time.Date(2026, 12, 16, 14, 0, 0, 0, time.UTC)
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	pub := priv.Public().(ed25519.PublicKey)
+	ms := store.NewMemoryStore()
+	mm := &mockMailer{}
+
+	svc, err := NewService(Config{
+		Store:          ms,
+		Mailer:         mm,
+		PrivateKey:     priv,
+		Issuer:         "http://localhost:8080",
+		WebBaseURL:     "http://localhost:8080",
+		AIMonthlyQuota: 100000,
+		SelfHosted:     true,
+		AllowedEmails:  []string{"Alice@Example.com"},
+		AIDisabled:     true,
+		NowFunc:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	// 1. Disallowed email rejected with 403 email_not_allowed before mailer or rate limiter.
+	req := httptest.NewRequest(http.MethodPost, "/v1/auth/start", strings.NewReader(`{"email":"intruder@example.com"}`))
+	req.RemoteAddr = "127.0.0.1:4000"
+	rec := httptest.NewRecorder()
+	svc.HandleStart(rec, req)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"email_not_allowed"`) {
+		t.Fatalf("expected 403 email_not_allowed, got %d: %s", rec.Code, rec.Body.String())
+	}
+	mm.mu.Lock()
+	sentCount := len(mm.sent)
+	mm.mu.Unlock()
+	if sentCount != 0 {
+		t.Fatalf("expected mailer not to be called for disallowed email, got %d calls", sentCount)
+	}
+
+	// 2. Allowed email (case-insensitive) succeeds.
+	req = httptest.NewRequest(http.MethodPost, "/v1/auth/start", strings.NewReader(`{"email":"ALICE@example.com"}`))
+	req.RemoteAddr = "127.0.0.1:4001"
+	rec = httptest.NewRecorder()
+	svc.HandleStart(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for allowed email, got %d: %s", rec.Code, rec.Body.String())
+	}
+	ch := mm.last()
+
+	// 3. Verify returns plan=self_hosted, status=active in JSON and JWT claims.
+	devID := uuid.NewString()
+	req = httptest.NewRequest(http.MethodPost, "/v1/auth/verify", strings.NewReader(`{"challenge_id":"`+ch.challengeID+`","code":"`+ch.code+`","device_id":"`+devID+`"}`))
+	rec = httptest.NewRecorder()
+	svc.HandleVerify(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 verify, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var sess authSessionResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &sess)
+	if sess.User.Plan != "self_hosted" || sess.User.Status != "active" {
+		t.Fatalf("expected plan=self_hosted status=active, got %+v", sess.User)
+	}
+
+	tok, err := jwt.Parse([]byte(sess.AccessToken), jwt.WithKey(jwa.EdDSA, pub), jwt.WithClock(jwt.ClockFunc(func() time.Time { return now })))
+	if err != nil {
+		t.Fatalf("parse JWT: %v", err)
+	}
+	if plan, _ := tok.Get("plan"); plan != "self_hosted" {
+		t.Fatalf("expected JWT plan=self_hosted, got %v", plan)
+	}
+	if status, _ := tok.Get("status"); status != "active" {
+		t.Fatalf("expected JWT status=active, got %v", status)
+	}
+
+	// 4. /v1/auth/me reports self_hosted/active and ai_usage.limit=0 when AIDisabled=true.
+	meHandler := svc.RequireAuth(http.HandlerFunc(svc.HandleMe))
+	req = httptest.NewRequest(http.MethodGet, "/v1/auth/me", nil)
+	req.Header.Set("Authorization", "Bearer "+sess.AccessToken)
+	rec = httptest.NewRecorder()
+	meHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 /v1/auth/me, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var me meResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &me)
+	if me.Subscription.Plan != "self_hosted" || me.Subscription.Status != "active" || me.AIUsage.Limit != 0 {
+		t.Fatalf("unexpected /v1/auth/me response: %+v", me)
+	}
+
+	// 5. Refresh maintains self_hosted/active.
+	req = httptest.NewRequest(http.MethodPost, "/v1/auth/refresh", strings.NewReader(`{"refresh_token":"`+sess.RefreshToken+`","device_id":"`+devID+`"}`))
+	rec = httptest.NewRecorder()
+	svc.HandleRefresh(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 refresh, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var rotated authSessionResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &rotated)
+	if rotated.User.Plan != "self_hosted" || rotated.User.Status != "active" {
+		t.Fatalf("unexpected rotated user: %+v", rotated.User)
+	}
+
+	// 6. Removing user from allowlist blocks HandleMe, HandleRefresh, and pending HandleVerify.
+	req = httptest.NewRequest(http.MethodPost, "/v1/auth/start", strings.NewReader(`{"email":"alice@example.com"}`))
+	req.RemoteAddr = "127.0.0.1:4002"
+	rec = httptest.NewRecorder()
+	svc.HandleStart(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for pending challenge start, got %d", rec.Code)
+	}
+	pendingCh := mm.last()
+
+	restrictedSvc, err := NewService(Config{
+		Store:          ms,
+		Mailer:         mm,
+		PrivateKey:     priv,
+		Issuer:         "http://localhost:8080",
+		WebBaseURL:     "http://localhost:8080",
+		AIMonthlyQuota: 100000,
+		SelfHosted:     true,
+		AllowedEmails:  []string{"other@example.com"},
+		NowFunc:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService restricted: %v", err)
+	}
+
+	restrictedMe := restrictedSvc.RequireAuth(http.HandlerFunc(restrictedSvc.HandleMe))
+	req = httptest.NewRequest(http.MethodGet, "/v1/auth/me", nil)
+	req.Header.Set("Authorization", "Bearer "+rotated.AccessToken)
+	rec = httptest.NewRecorder()
+	restrictedMe.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"email_not_allowed"`) {
+		t.Fatalf("expected 403 email_not_allowed on HandleMe after removal, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/v1/auth/refresh", strings.NewReader(`{"refresh_token":"`+rotated.RefreshToken+`","device_id":"`+devID+`"}`))
+	rec = httptest.NewRecorder()
+	restrictedSvc.HandleRefresh(rec, req)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"email_not_allowed"`) {
+		t.Fatalf("expected 403 email_not_allowed on HandleRefresh after removal, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/v1/auth/verify", strings.NewReader(`{"challenge_id":"`+pendingCh.challengeID+`","code":"`+pendingCh.code+`","device_id":"`+devID+`"}`))
+	rec = httptest.NewRecorder()
+	restrictedSvc.HandleVerify(rec, req)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"email_not_allowed"`) {
+		t.Fatalf("expected 403 email_not_allowed on HandleVerify after removal, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAuth_SelfHostedOpenRegistrationWithAIEnabled(t *testing.T) {
+	now := time.Date(2026, 12, 16, 14, 0, 0, 0, time.UTC)
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	ms := store.NewMemoryStore()
+	mm := &mockMailer{}
+
+	svc, err := NewService(Config{
+		Store:          ms,
+		Mailer:         mm,
+		PrivateKey:     priv,
+		Issuer:         "http://localhost:8080",
+		WebBaseURL:     "http://localhost:8080",
+		AIMonthlyQuota: 100000,
+		SelfHosted:     true,
+		AIDisabled:     false,
+		NowFunc:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/auth/start", strings.NewReader(`{"email":"anyone@example.com"}`))
+	req.RemoteAddr = "127.0.0.1:4010"
+	rec := httptest.NewRecorder()
+	svc.HandleStart(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 with open registration, got %d: %s", rec.Code, rec.Body.String())
+	}
+	ch := mm.last()
+
+	req = httptest.NewRequest(http.MethodPost, "/v1/auth/verify", strings.NewReader(`{"challenge_id":"`+ch.challengeID+`","code":"`+ch.code+`","device_id":"`+uuid.NewString()+`"}`))
+	rec = httptest.NewRecorder()
+	svc.HandleVerify(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 verify, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var sess authSessionResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &sess)
+
+	meHandler := svc.RequireAuth(http.HandlerFunc(svc.HandleMe))
+	req = httptest.NewRequest(http.MethodGet, "/v1/auth/me", nil)
+	req.Header.Set("Authorization", "Bearer "+sess.AccessToken)
+	rec = httptest.NewRecorder()
+	meHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 /v1/auth/me, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var me meResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &me)
+	if me.Subscription.Plan != "self_hosted" || me.AIUsage.Limit != 100000 {
+		t.Fatalf("expected limit=100000 when AI enabled, got %+v", me)
 	}
 }

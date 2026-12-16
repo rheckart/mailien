@@ -252,3 +252,174 @@ func TestScamCheck_GeminiCacheQuotaFallbackAndZeroContentLogging(t *testing.T) {
 		t.Fatalf("email content leaked into logs: %s", logs)
 	}
 }
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestScamCheck_SelfHosted_NoProviderReturns503(t *testing.T) {
+	now := time.Date(2026, 12, 16, 15, 0, 0, 0, time.UTC)
+	ms := store.NewMemoryStore()
+	freeUser := ms.SeedUser("selfhost@example.com", nil)
+
+	svc, err := NewService(Config{
+		Store:             ms,
+		SelfHosted:        true,
+		OpenRouterBaseURL: "https://openrouter.ai/api/v1",
+		OpenRouterModel:   "google/gemini-2.5-flash",
+		MonthlyQuota:      100000,
+		NowFunc:           func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if svc.HasProvider() {
+		t.Fatal("expected HasProvider()=false when no keys and default openrouter URL")
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/ai/scam-check", strings.NewReader(`{"context":{"body_text":"hello"}}`))
+	req = req.WithContext(httpx.WithUserID(req.Context(), freeUser.ID))
+	rec := httptest.NewRecorder()
+	svc.HandleScamCheck(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 ai_not_configured, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"ai_not_configured"`) {
+		t.Fatalf("expected code ai_not_configured, got %s", rec.Body.String())
+	}
+
+	usage, err := ms.GetAIUsageMonthly(req.Context(), freeUser.ID, now.Format("2006-01"))
+	if err != nil || usage.RequestsCount != 0 {
+		t.Fatalf("expected zero quota reserved on 503, got count=%d err=%v", usage.RequestsCount, err)
+	}
+}
+
+func TestScamCheck_SelfHosted_OpenAICompatibleWithoutAPIKey(t *testing.T) {
+	now := time.Date(2026, 12, 16, 15, 0, 0, 0, time.UTC)
+	ms := store.NewMemoryStore()
+	freeUser := ms.SeedUser("ollama@example.com", nil)
+
+	var seenAuth string
+	var seenReferer string
+	var seenTitle string
+	var hasProviderField bool
+
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		seenReferer = r.Header.Get("HTTP-Referer")
+		seenTitle = r.Header.Get("X-Title")
+
+		raw, _ := io.ReadAll(r.Body)
+		var bodyMap map[string]any
+		if err := json.Unmarshal(raw, &bodyMap); err != nil {
+			t.Fatalf("unmarshal payload: %v", err)
+		}
+		_, hasProviderField = bodyMap["provider"]
+
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]string{
+					"content": `{"verdict":"safe","confidence":0.92,"red_flags":[],"summary":"Routine local newsletter."}`,
+				},
+			}},
+			"usage": map[string]int{
+				"prompt_tokens":     150,
+				"completion_tokens": 35,
+			},
+		})
+	}))
+	defer ollamaSrv.Close()
+
+	svc, err := NewService(Config{
+		Store:             ms,
+		SelfHosted:        true,
+		OpenRouterModel:   "llama3.1",
+		OpenRouterBaseURL: ollamaSrv.URL,
+		MonthlyQuota:      100000,
+		NowFunc:           func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if !svc.HasProvider() {
+		t.Fatal("expected HasProvider()=true for self-hosted OpenAI-compatible endpoint")
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/ai/scam-check", strings.NewReader(`{"message_fingerprint":"sha256:local1","context":{"body_text":"meeting notes"}}`))
+	req = req.WithContext(httpx.WithUserID(req.Context(), freeUser.ID))
+	rec := httptest.NewRecorder()
+	svc.HandleScamCheck(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from OpenAI-compatible upstream, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if seenAuth != "" || seenReferer != "" || seenTitle != "" || hasProviderField {
+		t.Fatalf("expected OpenRouter-specific headers/provider omitted for non-OpenRouter self-hosted URL, got auth=%q referer=%q title=%q hasProvider=%v",
+			seenAuth, seenReferer, seenTitle, hasProviderField)
+	}
+
+	var resp scamCheckResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	if resp.Verdict != "safe" || resp.Model != "llama3.1" || resp.Usage.Limit != 100000 || resp.Usage.Used != 1 {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+}
+
+func TestScamCheck_SelfHosted_OpenRouterKeepsHeadersAndDataCollectionDeny(t *testing.T) {
+	now := time.Date(2026, 12, 16, 15, 0, 0, 0, time.UTC)
+	ms := store.NewMemoryStore()
+	freeUser := ms.SeedUser("or-selfhost@example.com", nil)
+
+	var seenAuth string
+	var seenReferer string
+	var seenTitle string
+	var seenDataCollection string
+
+	client := &http.Client{
+		Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			seenAuth = r.Header.Get("Authorization")
+			seenReferer = r.Header.Get("HTTP-Referer")
+			seenTitle = r.Header.Get("X-Title")
+			raw, _ := io.ReadAll(r.Body)
+			var parsed struct {
+				Provider map[string]string `json:"provider"`
+			}
+			_ = json.Unmarshal(raw, &parsed)
+			seenDataCollection = parsed.Provider["data_collection"]
+
+			respBody := `{"choices":[{"message":{"content":"{\"verdict\":\"safe\",\"confidence\":0.9,\"red_flags\":[],\"summary\":\"Safe.\"}"}}],"usage":{"prompt_tokens":100,"completion_tokens":20}}`
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(respBody)),
+			}, nil
+		}),
+	}
+
+	svc, err := NewService(Config{
+		Store:             ms,
+		SelfHosted:        true,
+		OpenRouterAPIKey:  "or-selfhost-key",
+		OpenRouterModel:   "google/gemini-2.5-flash",
+		OpenRouterBaseURL: "https://openrouter.ai/api/v1",
+		MonthlyQuota:      100000,
+		HTTPClient:        client,
+		NowFunc:           func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/ai/scam-check", strings.NewReader(`{"context":{"body_text":"hello"}}`))
+	req = req.WithContext(httpx.WithUserID(req.Context(), freeUser.ID))
+	rec := httptest.NewRecorder()
+	svc.HandleScamCheck(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if seenAuth != "Bearer or-selfhost-key" || seenReferer != "https://mailien.caballus.tech" || seenTitle != "Mailien Scam Shield" || seenDataCollection != "deny" {
+		t.Fatalf("expected OpenRouter headers and provider.data_collection=deny, got auth=%q referer=%q title=%q data_collection=%q",
+			seenAuth, seenReferer, seenTitle, seenDataCollection)
+	}
+}

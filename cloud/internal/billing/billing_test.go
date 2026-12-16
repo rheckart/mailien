@@ -71,6 +71,15 @@ func TestEntitlementHelpers(t *testing.T) {
 	if CanUseAI(canceledOld, now) || CanWriteSync(canceledOld, now) || CanReadSync(canceledOld, now) {
 		t.Fatal("canceled after 30d should revoke read sync too")
 	}
+
+	uid := uuid.New()
+	shSub := SelfHostedSubscription(uid)
+	if shSub.UserID != uid || shSub.PlanTier != "self_hosted" || shSub.Status != "active" {
+		t.Fatalf("unexpected SelfHostedSubscription: %+v", shSub)
+	}
+	if !CanUseAI(shSub, now) || !CanWriteSync(shSub, now) || !CanReadSync(shSub, now) {
+		t.Fatal("self_hosted active subscription should have all entitlements")
+	}
 }
 
 func TestCheckoutPortalAndWebhooks(t *testing.T) {
