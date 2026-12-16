@@ -8443,6 +8443,23 @@ private slots:
         QVERIFY(!envResetBtn->isEnabled());
         QVERIFY2(envWarnings.isEmpty(), qPrintable(envWarnings.join('\n')));
     }
+
+    void backendOwnedDbAndSecretsCleanTeardown() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Theme theme(dir.path());
+        // Matches src/main.cpp where Backend owns DbStore and SecretStore (m_ownsDb/m_ownsSecrets = true).
+        // Previously, Backend::~Backend() deleted m_db before QObject::~QObject() destroyed m_cloudSync,
+        // causing CloudSyncManager::~CloudSyncManager() to write to freed DbStore memory.
+        for (int i = 0; i < 4; ++i) {
+            Backend backend(&theme, nullptr, nullptr, nullptr, true, false);
+            QVERIFY(backend.hasAccounts());
+            backend.setRemoteImagesDefault(QStringLiteral("allow"));
+            backend.allowRemoteImagesForSender();
+            backend.selectThreadByIndex(0);
+            QCoreApplication::processEvents();
+        }
+    }
 };
 
 QTEST_MAIN(MailienTests)

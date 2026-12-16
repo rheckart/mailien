@@ -308,9 +308,9 @@ public:
     bool defaultMailClient() const { return m_defaultMailClient; }
     bool notificationsEnabled() const { return m_notificationsEnabled; }
     QString remoteImagesDefault() const { return m_remoteImagesDefault; }
-    bool keepInTray() const { return m_phase2->keepInTray(); }
-    bool trayAvailable() const { return m_phase2->trayAvailable(); }
-    bool eventRemindersEnabled() const { return m_phase2->eventRemindersEnabled(); }
+    bool keepInTray() const { return m_phase2 ? m_phase2->keepInTray() : false; }
+    bool trayAvailable() const { return m_phase2 ? m_phase2->trayAvailable() : false; }
+    bool eventRemindersEnabled() const { return m_phase2 ? m_phase2->eventRemindersEnabled() : false; }
     bool oauthBusy() const { return m_oauthBusy; }
     QString oauthStatusText() const { return m_oauthStatusText; }
     QString oauthAuthUrl() const { return m_oauthAuthUrl; }

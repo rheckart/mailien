@@ -397,12 +397,49 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
 }
 
 Backend::~Backend() {
+    blockSignals(true);
+    m_scamScanTimer.stop();
+    m_toastTimer.stop();
+    m_draftAutosaveTimer.stop();
+
     if (m_db)
         m_db->setSyncableMutationCallback(nullptr);
-    if (m_ownsDb)
+
+    auto destroyChild = [this](auto *&child) {
+        if (!child)
+            return;
+        child->disconnect(this);
+        delete child;
+        child = nullptr;
+    };
+
+    // Destroy QObject child services in reverse dependency order before freeing
+    // m_db and m_secrets so destructors (e.g., CloudSyncManager::~CloudSyncManager)
+    // never touch freed DbStore/SecretStore/sibling pointers.
+    destroyChild(m_mcpHttpServer);
+    destroyChild(m_mcpSocketServer);
+    destroyChild(m_mcpServer);
+    destroyChild(m_scamShield);
+    destroyChild(m_cloudSync);
+    destroyChild(m_cloudClient);
+    destroyChild(m_phase2);
+    destroyChild(m_syncEngine);
+    if (m_webProfile)
+        m_webProfile->setUrlRequestInterceptor(nullptr);
+    destroyChild(m_webProfile);
+    destroyChild(m_interceptor);
+    if (m_ownsPicker)
+        destroyChild(m_filePicker);
+
+    m_threadMessagesModel.setDbStore(nullptr);
+    if (m_ownsDb) {
         delete m_db;
-    if (m_ownsSecrets)
+        m_db = nullptr;
+    }
+    if (m_ownsSecrets) {
         delete m_secrets;
+        m_secrets = nullptr;
+    }
 }
 
 QObject *Backend::urlInterceptor() const {
