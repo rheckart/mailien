@@ -633,6 +633,9 @@ section.page-hero {
   min-width: 680px;
   font-size: 0.9rem;
 }
+.compare-table.four-tier {
+  min-width: 780px;
+}
 .compare-table th,
 .compare-table td {
   padding: 13px 16px;
@@ -650,6 +653,10 @@ section.page-hero {
 .compare-table th.tier-col {
   text-align: center;
   width: 18%;
+}
+.compare-table.four-tier th.tier-col,
+.compare-table.four-tier td.tier-col {
+  width: 14.5%;
 }
 .compare-table tbody tr:last-child td {
   border-bottom: none;
@@ -704,12 +711,25 @@ section.page-hero {
 .prose-card p:last-child {
   margin-bottom: 0;
 }
-.prose-card ul {
+.prose-card ul,
+.prose-card ol {
   margin: 8px 0 0;
   padding-left: 20px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+.prose-card .code-block {
+  margin: 10px 0 12px;
+}
+.prose-card h3:not(:first-child) {
+  margin: 16px 0 8px;
+  font-size: 0.98rem;
+}
+.prose-card .split-grid > div > h3:first-child {
+  margin: 0 0 8px;
+  font-size: 0.94rem;
+  color: var(--text-muted);
 }
 .prose-card strong {
   color: var(--text);

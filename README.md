@@ -4,7 +4,7 @@
 
 A native, keyboard-first email, calendar, and contacts client for Omarchy Linux (C++ / Qt 6 Quick / Qt WebEngine), built with an Omamail-inspired flat UI and direct server-verified sync for Fastmail and Gmail.
 
-**Website & Pacman Repo:** [rheckart.github.io/mailien](https://rheckart.github.io/mailien/)
+**Website:** [mailien.caballus.tech](https://mailien.caballus.tech/) · **Self-Hosting Walkthrough:** [mailien.caballus.tech/self-host](https://mailien.caballus.tech/self-host/) ([docs/self-hosting.md](docs/self-hosting.md)) · **Arch Pacman Repo (GitHub Pages):** [rheckart.github.io/mailien](https://rheckart.github.io/mailien/)
 
 ## Install (Arch & Omarchy Linux)
 
@@ -70,8 +70,12 @@ sudo pacman -U "$(curl -fsSL https://api.github.com/repos/rheckart/mailien/relea
 - **System Tray & Reminders:** D-Bus `StatusNotifierItem` (`com.canonical.dbusmenu`) tray icon with unread count, `--background` launch mode, close-to-tray option, and desktop notifications for upcoming event reminders.
 - **Live Omarchy integration:** Follows `~/.local/state/omarchy/current/theme/colors.toml`, `shell.toml` font settings, Hyprland window rounding, Omarchy language selection, desktop notifications, and `mailto:` links.
 
+### Scam Shield (Local Heuristics + Optional AI)
+- **Zero-cost local phishing analysis:** Checks known-contact mismatches, display-name lookalikes, SPF/DKIM/DMARC authentication results, and suspicious link hosts locally with automatic `"Scam Check"` labeling and desktop notifications.
+- **BYOK AI triage (free forever):** Escalate flagged messages to your own API key (Google Gemini, OpenAI, OpenRouter, Anthropic) or a local Ollama server.
+
 ### Built-in MCP Server (Antigravity & LLM Integration)
-Mailien ships with a full-service Model Context Protocol (MCP) server (26 tools, plus resources and prompts) for reading, searching, organizing, deleting, drafting, replying, forwarding, syncing mail, and managing calendars and contacts across all configured Fastmail and Gmail accounts.
+Mailien ships with a full-service Model Context Protocol (MCP) server (28 tools, plus resources and prompts) for reading, searching, organizing, deleting, drafting, replying, forwarding, syncing mail, and managing calendars and contacts across all configured Fastmail and Gmail accounts.
 
 - **Stdio transport (Recommended):** Add Mailien to Antigravity, Claude Desktop, Claude Code, Cursor, or T3 Code:
   ```json
@@ -87,6 +91,19 @@ Mailien ships with a full-service Model Context Protocol (MCP) server (26 tools,
   When the Mailien desktop app is open, `mailien --mcp` automatically bridges over a user-only local UNIX socket so changes update the UI live and share existing provider connections. When Mailien is closed, it runs seamlessly in headless mode.
 - **Optional Localhost HTTP transport (Streamable HTTP):** Enable in **Settings → MCP** (`http://127.0.0.1:41937/mcp`, protected by a Bearer token stored in Secret Service) and copy the ready-to-paste client JSON config, or adjust safety toggles (**Allow sending emails**, **Allow permanent deletion**).
 - **Try with demo data:** `mailien --mcp --demo`
+
+## Mailien Pro & Self-Hosting (Docker)
+
+Mailien Desktop stays **100% MIT open-source and free forever** — local Fastmail/Gmail sync, Scam Shield heuristics, BYOK AI, and the 28-tool local MCP server never require an account or subscription.
+
+- **Optional Hosted Mailien Pro (`$6/mo` or `$58/yr`):** Sign in inside **Settings → Mailien Pro** with a passwordless 6-digit email code for zero-setup Managed AI Scam Shield (1,500 checks/mo) and zero-knowledge E2EE Cross-Device State Sync (Argon2id + HKDF-SHA256 + XChaCha20-Poly1305). Email bodies and Fastmail/Gmail tokens never leave your devices.
+- **Self-Host Free via Docker:** Run your own private `mailien-api` + PostgreSQL 16 backend (`SELF_HOSTED=true`, zero Stripe configuration) locked down via `ALLOWED_EMAILS`, with OTP codes logged cleanly to container logs (`docker logs`), optional outbound SMTP, auto-generated persistent Ed25519 JWT keys, E2EE sync, and optional Gemini / OpenRouter / Ollama AI:
+  ```sh
+  cd cloud
+  cp .env.selfhost.example .env   # set POSTGRES_PASSWORD and ALLOWED_EMAILS
+  docker compose -f docker-compose.selfhost.yml up -d
+  ```
+  Then point Mailien Desktop at your instance under **Settings → Mailien Pro → Self-Hosted Server** (or set `MAILIEN_CLOUD_API_URL`). See the step-by-step walkthrough at [mailien.caballus.tech/self-host](https://mailien.caballus.tech/self-host/), [docs/self-hosting.md](docs/self-hosting.md), and [cloud/docker-compose.selfhost.yml](cloud/docker-compose.selfhost.yml).
 
 ## Keyboard Shortcuts
 

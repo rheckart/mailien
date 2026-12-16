@@ -185,7 +185,9 @@ jobs:
               <div class="meta">
                 <p><strong>Arch &amp; Omarchy Linux Pacman Repo:</strong><br>
                 <code>Server = https://rheckart.github.io/mailien/$arch</code> remains active here{release_note}.</p>
-                <p style="margin-bottom:0;"><a href="./x86_64/">Browse ./x86_64/ pacman repository &rarr;</a></p>
+                <p><a href="./x86_64/">Browse ./x86_64/ pacman repository &rarr;</a></p>
+                <p><strong>Self-Host Free via Docker:</strong> Run your own <code>mailien-api</code> + PostgreSQL 16 stack (<code>SELF_HOSTED=true</code>, E2EE sync, optional AI) without Stripe.</p>
+                <p style="margin-bottom:0;"><a href="./self-host/">Open GitHub Pages self-hosting guide &rarr;</a> &middot; <a href="https://mailien.caballus.tech/self-host/">mailien.caballus.tech/self-host/</a></p>
               </div>
             </main>
           </body>

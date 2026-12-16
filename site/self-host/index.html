@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Self-Hosting Guide (Docker) — Mailien</title>
+  <meta name="description" content="Advanced self-hosting walkthrough for Mailien Cloud: run mailien-api + PostgreSQL 16 via Docker Compose with SELF_HOSTED=true, ALLOWED_EMAILS, Tailscale/Caddy/Traefik HTTPS, optional Gemini/OpenRouter/Ollama AI, and E2EE sync.">
+  <link rel="canonical" href="https://mailien.caballus.tech/self-host/">
+  <meta property="og:title" content="Self-Hosting Guide (Docker) — Mailien">
+  <meta property="og:description" content="Deploy a private, zero-credential Mailien Cloud backend in 3 minutes with Docker Compose for E2EE cross-device sync and optional Managed AI Scam Shield.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://mailien.caballus.tech/self-host/">
+  <meta property="og:image" content="https://mailien.caballus.tech/assets/screenshots/mail-inbox.png">
+  <link rel="icon" type="image/png" href="../assets/icon.png">
+  <script>
+    (function () {
+      var t = localStorage.getItem('mailien-site-theme');
+      if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    })();
+  </script>
+  <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../">
+        <img src="../assets/icon.png" alt="Mailien icon">
+        <span>Mailien</span>
+      </a>
+      <nav class="nav-links" id="primaryNav" aria-label="Primary">
+        <a href="../#install">Install</a>
+        <a href="../#features">Capabilities</a>
+        <a href="../pricing/">Pricing</a>
+        <a href="./" aria-current="page">Self-Host</a>
+        <a href="../privacy/">Privacy</a>
+        <a href="../terms/">Terms</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="btn btn-icon nav-toggle" id="navToggle" type="button" aria-controls="primaryNav" aria-expanded="false" aria-label="Toggle navigation menu">Menu</button>
+        <button class="btn btn-icon" id="themeToggle" type="button" aria-label="Toggle color theme">Light</button>
+        <a class="btn btn-sm btn-primary" href="https://github.com/rheckart/mailien" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-hero">
+      <div class="container-narrow">
+        <div class="page-head">
+          <span class="eyebrow">Self-Hosting Guide · Advanced Users</span>
+          <h1>Self-host Mailien Cloud with Docker.</h1>
+          <p>
+            Run your own zero-credential <code>mailien-api</code> + PostgreSQL 16 backend for E2EE cross-device state sync
+            and optional AI Scam Shield — no Stripe account, no SaaS dependency, and zero email credentials stored on the server.
+          </p>
+          <div class="page-meta">Docker Compose · PostgreSQL 16 · Multi-Arch GHCR (linux/amd64, linux/arm64) · Zero Stripe</div>
+        </div>
+
+        <div class="inline-links">
+          <a href="#architecture">Architecture</a>
+          <a href="#quickstart">1. Compose Setup</a>
+          <a href="#launch">2. Launch &amp; Health</a>
+          <a href="#https">3. HTTPS Proxy</a>
+          <a href="#desktop">4. Desktop &amp; OTP</a>
+          <a href="#ai-smtp">5. AI &amp; SMTP</a>
+          <a href="#ops">6. Ops &amp; Backups</a>
+          <a href="#env-ref">Env Reference</a>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="container-narrow prose-stack">
+        <article class="card prose-card" id="architecture">
+          <h2>Architecture &amp; Prerequisites</h2>
+          <p>
+            The self-hosted stack runs two containers orchestrated by
+            <a href="https://github.com/rheckart/mailien/blob/main/cloud/docker-compose.selfhost.yml" target="_blank" rel="noopener noreferrer"><code>cloud/docker-compose.selfhost.yml</code></a>:
+          </p>
+          <ul>
+            <li><strong><code>mailien-api</code>:</strong> multi-arch image (<code>ghcr.io/rheckart/mailien-cloud-api:latest</code> for <code>linux/amd64</code> and <code>linux/arm64</code>) running with <code>SELF_HOSTED=true</code>, <code>read_only: true</code> rootfs, <code>cap_drop: [ALL]</code>, <code>no-new-privileges:true</code>, and non-root UID <code>10001</code>.</li>
+            <li><strong><code>postgres</code>:</strong> <code>postgres:16-alpine</code> storing users, hashed verification challenges, rotating refresh sessions, AI quota counters, and encrypted sync blobs in named volume <code>mailien_pgdata</code>.</li>
+            <li><strong>Persistent signing key volume (<code>mailien_data</code>):</strong> on first boot, if <code>JWT_ED25519_PRIVATE_KEY_B64</code> is omitted, <code>mailien-api</code> generates and persists an Ed25519 signing key at <code>/data/jwt_ed25519.pem</code> (mode <code>0600</code>) so container restarts preserve active device sessions.</li>
+            <li><strong>Lockdown &amp; zero-knowledge boundary:</strong> binds to <code>127.0.0.1:8080</code> by default, restricts sign-ins via <code>ALLOWED_EMAILS</code>, disables Stripe routes (<code>501 billing_disabled</code>), and encrypts synced state client-side with Argon2id + HKDF-SHA256 + XChaCha20-Poly1305.</li>
+          </ul>
+          <div class="note">
+            <strong>Prerequisites:</strong> Docker Engine + Docker Compose v2 on your server/VPS/homelab, <code>openssl</code> (or another CSPRNG) to generate a database password, and Mailien Desktop installed on your Arch/Omarchy Linux machines.
+          </div>
+        </article>
+
+        <article class="card prose-card" id="quickstart">
+          <h2>1. Fetch Compose Files &amp; Configure <code>.env</code></h2>
+          <p>
+            Pick either a standalone server directory (no git clone required) or pull directly from the repository:
+          </p>
+
+          <div class="split-grid">
+            <div>
+              <h3>Option A — Standalone Server (Minimal)</h3>
+              <div class="code-block">
+                <pre><code>mkdir -p ~/mailien-selfhost &amp;&amp; cd ~/mailien-selfhost
+curl -fsSLO https://raw.githubusercontent.com/rheckart/mailien/main/cloud/docker-compose.selfhost.yml
+curl -fsSL https://raw.githubusercontent.com/rheckart/mailien/main/cloud/.env.selfhost.example -o .env
+chmod 600 .env</code></pre>
+                <button class="copy-btn" type="button">Copy</button>
+              </div>
+            </div>
+
+            <div>
+              <h3>Option B — From Cloned Repository</h3>
+              <div class="code-block">
+                <pre><code>git clone https://github.com/rheckart/mailien.git
+cd mailien/cloud
+cp .env.selfhost.example .env
+chmod 600 .env</code></pre>
+                <button class="copy-btn" type="button">Copy</button>
+              </div>
+            </div>
+          </div>
+
+          <p>
+            Generate a strong database secret with <code>openssl rand -hex 24</code>, then edit <code>.env</code> and set the two required variables (<code>POSTGRES_PASSWORD</code> and comma-separated <code>ALLOWED_EMAILS</code>):
+          </p>
+          <div class="code-block">
+            <pre><code>POSTGRES_PASSWORD=&lt;output-of-openssl-rand-hex-24&gt;
+ALLOWED_EMAILS=you@example.com
+MAILIEN_BIND_ADDR=127.0.0.1
+MAILIEN_PORT=8080</code></pre>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+        </article>
+
+        <article class="card prose-card" id="launch">
+          <h2>2. Launch the Stack &amp; Verify Health</h2>
+          <p>Start PostgreSQL 16 and <code>mailien-api</code> in the background:</p>
+          <div class="code-block">
+            <pre><code>docker compose -f docker-compose.selfhost.yml up -d
+docker compose -f docker-compose.selfhost.yml ps</code></pre>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+
+          <p>Confirm both liveness (including <code>self_hosted: true</code>) and database readiness:</p>
+          <div class="code-block">
+            <pre><code>curl -fsS http://127.0.0.1:8080/healthz
+# {"ok":true,"self_hosted":true}
+
+curl -fsS http://127.0.0.1:8080/readyz
+# {"db":"up","ok":true}</code></pre>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+
+          <ul>
+            <li>Schema migrations run idempotently against PostgreSQL on every boot.</li>
+            <li><code>/data/jwt_ed25519.pem</code> is generated on first boot inside <code>mailien_data</code> unless <code>JWT_ED25519_PRIVATE_KEY_B64</code> is set.</li>
+            <li>Allowlisted users automatically receive <code>plan: "self_hosted"</code> and <code>status: "active"</code>; Stripe endpoints return <code>501 billing_disabled</code>.</li>
+          </ul>
+        </article>
+
+        <article class="card prose-card" id="https">
+          <h2>3. Expose Over HTTPS for Multi-Device Sync</h2>
+          <p>
+            <code>docker-compose.selfhost.yml</code> binds strictly to <code>127.0.0.1:8080</code> so unencrypted traffic never leaves your host.
+            For same-machine testing you can point Mailien Desktop at <code>http://127.0.0.1:8080</code>; across multiple machines, front it with HTTPS:
+          </p>
+
+          <h3>Option A — Tailscale Serve (Private Tailnet, Zero Open Ports)</h3>
+          <div class="code-block">
+            <pre><code>tailscale serve --bg 8080</code></pre>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <p>
+            Optionally set <code>APP_BASE_URL</code> and <code>WEB_BASE_URL</code> in <code>.env</code> to
+            <code>https://&lt;node&gt;.&lt;tailnet&gt;.ts.net</code>, restart <code>mailien-api</code>, and use that HTTPS URL on every Tailnet device.
+          </p>
+
+          <h3>Option B — Caddy (Automatic Let's Encrypt)</h3>
+          <p>Point DNS for <code>mail.example.com</code> at your server and add to <code>/etc/caddy/Caddyfile</code>:</p>
+          <div class="code-block">
+            <pre><code>mail.example.com {
+    reverse_proxy 127.0.0.1:8080
+}</code></pre>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <div class="code-block">
+            <pre><code>sudo systemctl reload caddy
+# Optional in .env: APP_BASE_URL=https://mail.example.com &amp; WEB_BASE_URL=https://mail.example.com
+docker compose -f docker-compose.selfhost.yml up -d</code></pre>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+
+          <h3>Option C — Traefik (Existing Docker Proxy)</h3>
+          <p>Create a <code>docker-compose.override.yml</code> alongside <code>docker-compose.selfhost.yml</code> attaching <code>mailien-api</code> to your proxy network:</p>
+          <div class="code-block">
+            <pre><code>services:
+  mailien-api:
+    networks:
+      - default
+      - proxy
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=proxy
+      - traefik.http.routers.mailien-selfhost.rule=Host(`mail.example.com`)
+      - traefik.http.routers.mailien-selfhost.entrypoints=websecure
+      - traefik.http.routers.mailien-selfhost.tls.certresolver=letsencrypt
+      - traefik.http.services.mailien-selfhost.loadbalancer.server.port=8080
+
+networks:
+  proxy:
+    external: true</code></pre>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+        </article>
+
+        <article class="card prose-card" id="desktop">
+          <h2>4. Connect Mailien Desktop &amp; Read Your 6-Digit OTP</h2>
+          <p>
+            When <code>SMTP_HOST</code> is omitted in self-hosted mode, <code>SMTP_MODE</code> defaults to <code>log</code> so 6-digit login codes print directly to container logs instead of requiring a mail relay.
+          </p>
+
+          <div class="code-block">
+            <pre><code>docker compose -f docker-compose.selfhost.yml logs -f mailien-api</code></pre>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+
+          <ol>
+            <li>In Mailien Desktop, open <strong>Settings → Mailien Pro</strong> and expand <strong>Self-Hosted Server</strong>.</li>
+            <li>Enter your server URL (<code>http://127.0.0.1:8080</code> locally or <code>https://mail.example.com</code>) and click <strong>Save Server URL</strong>. Switching servers signs out of any previous Cloud session without affecting local Fastmail/Gmail accounts, BYOK AI keys, or local MCP. (Advanced: launching Mailien with <code>MAILIEN_CLOUD_API_URL</code> overrides the UI setting.)</li>
+            <li>Enter an email from <code>ALLOWED_EMAILS</code> and click <strong>Send Login Code</strong>.</li>
+            <li>Copy the 6-digit <code>"code"</code> from the <code>"self-hosted auth login code"</code> JSON log line (expires after 10 minutes), enter it in Mailien, and click <strong>Verify &amp; Sign In</strong>. Your account badge will display <strong>Self-Hosted</strong> / <strong>Active</strong> with Stripe billing hidden.</li>
+            <li>Under <strong>Encrypted State Sync</strong>, click <strong>Initialize Encrypted Vault</strong> (leave passphrase blank to generate a random high-entropy Recovery Key, or enter a custom passphrase).</li>
+            <li><strong>Save your Sync Recovery Key</strong> in a password manager — it never leaves your devices. On additional laptops/desktops, set the same server URL, sign in, and click <strong>Unlock Vault</strong> with your Recovery Key.</li>
+          </ol>
+        </article>
+
+        <article class="card prose-card" id="ai-smtp">
+          <h2>5. Optional Server AI Proxy &amp; Outbound SMTP</h2>
+
+          <h3>Sync-Only Mode (Default)</h3>
+          <p>
+            With all <code>GEMINI_*</code> and <code>OPENROUTER_*</code> variables left unset, <code>/v1/auth/me</code> reports
+            <code>ai_usage.limit: 0</code> and <code>POST /v1/ai/scam-check</code> returns <code>503 ai_not_configured</code>.
+            Local Scam Shield heuristics and desktop <strong>BYOK</strong> AI keys (Gemini, OpenAI, OpenRouter, Anthropic, local Ollama) work without interruption.
+          </p>
+
+          <h3>Server-Side AI Proxy (Gemini, OpenRouter, or Ollama)</h3>
+          <p>
+            Configure one or more providers in <code>.env</code> and run <code>docker compose -f docker-compose.selfhost.yml up -d</code>.
+            <code>host.docker.internal</code> is pre-mapped to the Linux host gateway for local Ollama instances.
+          </p>
+          <div class="code-block">
+            <pre><code># Option 1: Google Gemini
+GEMINI_API_KEY=AIza...
+GEMINI_MODEL=gemini-2.5-flash
+
+# Option 2: OpenRouter (sends provider.data_collection=deny)
+OPENROUTER_API_KEY=sk-or-...
+OPENROUTER_MODEL=google/gemini-2.5-flash
+
+# Option 3: Local Ollama / OpenAI-compatible proxy on host port 11434
+OPENROUTER_BASE_URL=http://host.docker.internal:11434/v1
+OPENROUTER_MODEL=llama3.2
+# OPENROUTER_API_KEY=   # leave empty if your local proxy needs no Bearer token</code></pre>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+
+          <h3>Optional Outbound SMTP (Email OTP Delivery)</h3>
+          <p>
+            To email 6-digit login codes instead of checking container logs, add your SMTP relay to <code>.env</code>
+            (leaving <code>SMTP_USER</code> and <code>SMTP_PASS</code> empty is allowed for unauthenticated relays in self-hosted mode):
+          </p>
+          <div class="code-block">
+            <pre><code>SMTP_MODE=smtp
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_USER=your-user
+SMTP_PASS=your-password
+SMTP_FROM=Mailien &lt;auth@example.com&gt;</code></pre>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+
+          <div class="note">
+            <strong>Trusted LAN open registration:</strong> By default <code>SELF_HOSTED=true</code> requires a non-empty <code>ALLOWED_EMAILS</code> list so random internet users cannot register. Only set <code>ALLOW_OPEN_REGISTRATION=true</code> on an isolated private network.
+          </div>
+        </article>
+
+        <article class="card prose-card" id="ops">
+          <h2>6. Upgrading, Backing Up &amp; Building from Source</h2>
+
+          <h3>Upgrading</h3>
+          <div class="code-block">
+            <pre><code>docker compose -f docker-compose.selfhost.yml pull
+docker compose -f docker-compose.selfhost.yml up -d</code></pre>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+
+          <h3>Backing Up &amp; Restoring PostgreSQL + Signing Key</h3>
+          <div class="code-block">
+            <pre><code># Back up PostgreSQL (encrypted sync blobs, users, active sessions)
+docker compose -f docker-compose.selfhost.yml exec -T postgres \
+  pg_dump -U mailien -Fc mailien_cloud &gt; "mailien-$(date -u +%F).dump"
+
+# Optionally copy the auto-generated Ed25519 JWT signing key
+docker compose -f docker-compose.selfhost.yml cp \
+  mailien-api:/data/jwt_ed25519.pem ./jwt_ed25519.pem
+chmod 600 ./jwt_ed25519.pem
+
+# Restore PostgreSQL backup
+docker compose -f docker-compose.selfhost.yml exec -T postgres \
+  pg_restore -U mailien -d mailien_cloud --clean --if-exists &lt; mailien-YYYY-MM-DD.dump</code></pre>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+
+          <h3>Building <code>mailien-api</code> Image Locally</h3>
+          <div class="code-block">
+            <pre><code>git clone https://github.com/rheckart/mailien.git
+cd mailien
+docker build -t mailien-cloud-api:local cloud/
+# Set MAILIEN_API_IMAGE=mailien-cloud-api:local in cloud/.env, then:
+docker compose -f cloud/docker-compose.selfhost.yml --env-file cloud/.env up -d</code></pre>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+        </article>
+
+        <article class="card prose-card" id="env-ref">
+          <h2>Environment Variable Reference (<code>SELF_HOSTED=true</code>)</h2>
+          <p>Quick reference for variables used by <code>mailien-api</code> and <code>docker-compose.selfhost.yml</code>:</p>
+          <div class="compare-wrap">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th>Variable</th>
+                  <th>Default</th>
+                  <th>Purpose</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>SELF_HOSTED</code></td>
+                  <td><code>false</code> (<code>true</code> in self-host compose)</td>
+                  <td>Enables self-hosted entitlements, disables Stripe, relaxes AI/SMTP/JWT requirements.</td>
+                </tr>
+                <tr>
+                  <td><code>POSTGRES_PASSWORD</code></td>
+                  <td>Required in compose</td>
+                  <td>Database password used to construct <code>DATABASE_URL</code> between compose services.</td>
+                </tr>
+                <tr>
+                  <td><code>ALLOWED_EMAILS</code></td>
+                  <td>Required unless open reg enabled</td>
+                  <td>Comma-separated lowercased email allowlist enforced across all <code>/v1/auth/*</code> endpoints.</td>
+                </tr>
+                <tr>
+                  <td><code>ALLOW_OPEN_REGISTRATION</code></td>
+                  <td><code>false</code></td>
+                  <td>Set <code>true</code> only on private networks to accept any valid email without <code>ALLOWED_EMAILS</code>.</td>
+                </tr>
+                <tr>
+                  <td><code>MAILIEN_BIND_ADDR</code> / <code>MAILIEN_PORT</code></td>
+                  <td><code>127.0.0.1</code> / <code>8080</code></td>
+                  <td>Host socket binding mapped to container port <code>8080</code> in <code>docker-compose.selfhost.yml</code>.</td>
+                </tr>
+                <tr>
+                  <td><code>APP_BASE_URL</code> / <code>WEB_BASE_URL</code></td>
+                  <td><code>http://localhost:8080</code></td>
+                  <td>JWT <code>iss</code> claim and magic-link base URL (auto-defaults to localhost in self-hosted mode).</td>
+                </tr>
+                <tr>
+                  <td><code>DATA_DIR</code></td>
+                  <td><code>/data</code></td>
+                  <td>Directory for auto-generated <code>jwt_ed25519.pem</code> (persisted on <code>mailien_data</code> volume).</td>
+                </tr>
+                <tr>
+                  <td><code>JWT_ED25519_PRIVATE_KEY_B64</code></td>
+                  <td>Auto-generated in <code>DATA_DIR</code></td>
+                  <td>Optional explicit base64 Ed25519 PKCS8/PEM key to override file generation/rotation.</td>
+                </tr>
+                <tr>
+                  <td><code>SMTP_MODE</code> / <code>SMTP_*</code></td>
+                  <td><code>log</code> (or <code>smtp</code> if host set)</td>
+                  <td>Logs 6-digit OTPs to stdout in <code>log</code> mode, or sends via <code>SMTP_HOST</code> / <code>SMTP_PORT</code> / <code>SMTP_FROM</code>.</td>
+                </tr>
+                <tr>
+                  <td><code>GEMINI_API_KEY</code> / <code>OPENROUTER_*</code></td>
+                  <td>Unset (sync-only)</td>
+                  <td>Optional Gemini, OpenRouter, or OpenAI-compatible/Ollama backend for <code>/v1/ai/scam-check</code>.</td>
+                </tr>
+                <tr>
+                  <td><code>AI_MONTHLY_QUOTA_PRO</code></td>
+                  <td><code>100000</code></td>
+                  <td>Monthly AI check ceiling per user when one or more AI upstreams are configured.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>Mailien · MIT License · Built for Omarchy &amp; Arch Linux</div>
+      <div class="footer-links">
+        <a href="../">Home</a>
+        <a href="../pricing/">Pricing</a>
+        <a href="./">Self-Host</a>
+        <a href="../privacy/">Privacy</a>
+        <a href="../terms/">Terms</a>
+        <a href="https://rheckart.github.io/mailien/x86_64/">Pacman Repo (x86_64)</a>
+        <a href="https://github.com/rheckart/mailien" target="_blank" rel="noopener noreferrer">Source</a>
+        <a href="https://github.com/rheckart/mailien/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">License</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../site.js"></script>
+</body>
+</html>

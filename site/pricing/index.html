@@ -31,6 +31,7 @@
         <a href="../#install">Install</a>
         <a href="../#features">Capabilities</a>
         <a href="./" aria-current="page">Pricing</a>
+        <a href="../self-host/">Self-Host</a>
         <a href="../privacy/">Privacy</a>
         <a href="../terms/">Terms</a>
       </nav>
@@ -139,7 +140,7 @@
             <strong>Custom Server URL</strong> in <strong>Mailien → Settings → Mailien Pro</strong>.
           </p>
           <div class="card-actions">
-            <a class="btn" href="https://github.com/rheckart/mailien/blob/main/docs/self-hosting.md" target="_blank" rel="noopener noreferrer">Read Self-Hosting Guide</a>
+            <a class="btn btn-primary" href="../self-host/">Self-Hosting Walkthrough</a>
             <a class="btn" href="https://github.com/rheckart/mailien/blob/main/cloud/docker-compose.selfhost.yml" target="_blank" rel="noopener noreferrer">docker-compose.selfhost.yml</a>
           </div>
         </div>
@@ -155,11 +156,12 @@
         </div>
 
         <div class="compare-wrap">
-          <table class="compare-table">
+          <table class="compare-table four-tier">
             <thead>
               <tr>
                 <th>Capability</th>
                 <th class="tier-col">Desktop (MIT)<br>Free</th>
+                <th class="tier-col">Self-Hosted (Docker)<br>Free</th>
                 <th class="tier-col">Mailien Pro<br>$6/mo · $58/yr</th>
                 <th class="tier-col">Pro+ Roadmap<br>$10–$12/mo</th>
               </tr>
@@ -173,12 +175,14 @@
                 <td class="tier-col"><span class="status-yes">Full</span></td>
                 <td class="tier-col"><span class="status-yes">Full</span></td>
                 <td class="tier-col"><span class="status-yes">Full</span></td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
               </tr>
               <tr>
                 <td>
                   <span class="cap-title">Local Scam Shield heuristics</span>
                   <span class="cap-sub">Known-contact mismatch, display-name lookalikes, SPF/DKIM/DMARC, link host checks</span>
                 </td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
                 <td class="tier-col"><span class="status-yes">Full</span></td>
                 <td class="tier-col"><span class="status-yes">Full</span></td>
                 <td class="tier-col"><span class="status-yes">Full</span></td>
@@ -191,12 +195,14 @@
                 <td class="tier-col"><span class="status-yes">Full</span></td>
                 <td class="tier-col"><span class="status-yes">Full</span></td>
                 <td class="tier-col"><span class="status-yes">Full</span></td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
               </tr>
               <tr>
                 <td>
                   <span class="cap-title">Auto-labeling (<code>"Scam Check"</code>) &amp; duplicate-AI guard</span>
                   <span class="cap-sub">Skips rescanning messages already labeled on another machine</span>
                 </td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
                 <td class="tier-col"><span class="status-yes">Full</span></td>
                 <td class="tier-col"><span class="status-yes">Full</span></td>
                 <td class="tier-col"><span class="status-yes">Full</span></td>
@@ -209,6 +215,7 @@
                 <td class="tier-col"><span class="status-yes">Full</span></td>
                 <td class="tier-col"><span class="status-yes">Full</span></td>
                 <td class="tier-col"><span class="status-yes">Full</span></td>
+                <td class="tier-col"><span class="status-yes">Full</span></td>
               </tr>
               <tr>
                 <td>
@@ -216,6 +223,7 @@
                   <span class="cap-sub">Stateless, zero-training Gemini 2.5 Flash + OpenRouter fallback; no API keys needed</span>
                 </td>
                 <td class="tier-col"><span class="status-no">—</span></td>
+                <td class="tier-col"><span class="status-yes">Optional (BYO / Ollama)</span></td>
                 <td class="tier-col"><span class="status-yes">1,500 / mo</span></td>
                 <td class="tier-col"><span class="status-yes">3,000 / mo</span></td>
               </tr>
@@ -227,12 +235,14 @@
                 <td class="tier-col"><span class="status-no">—</span></td>
                 <td class="tier-col"><span class="status-yes">Included (E2EE)</span></td>
                 <td class="tier-col"><span class="status-yes">Included (E2EE)</span></td>
+                <td class="tier-col"><span class="status-yes">Included (E2EE)</span></td>
               </tr>
               <tr>
                 <td>
                   <span class="cap-title">24/7 Background Scam Guardian</span>
                   <span class="cap-sub">Labels inbound mobile mail while your Linux desktop is offline</span>
                 </td>
+                <td class="tier-col"><span class="status-no">—</span></td>
                 <td class="tier-col"><span class="status-no">—</span></td>
                 <td class="tier-col"><span class="status-no">—</span></td>
                 <td class="tier-col"><span class="status-yes">Planned (Opt-in)</span></td>
@@ -244,6 +254,7 @@
                 </td>
                 <td class="tier-col"><span class="status-no">—</span></td>
                 <td class="tier-col"><span class="status-no">—</span></td>
+                <td class="tier-col"><span class="status-no">—</span></td>
                 <td class="tier-col"><span class="status-yes">Planned</span></td>
               </tr>
               <tr>
@@ -253,6 +264,7 @@
                 </td>
                 <td class="tier-col"><span class="status-no">—</span></td>
                 <td class="tier-col"><span class="status-no">—</span></td>
+                <td class="tier-col"><span class="status-no">—</span></td>
                 <td class="tier-col"><span class="status-yes">Planned</span></td>
               </tr>
               <tr>
@@ -260,6 +272,7 @@
                   <span class="cap-title">Remote Hosted MCP</span>
                   <span class="cap-sub">OAuth 2.1 Streamable HTTP endpoint for mobile &amp; cloud AI agents</span>
                 </td>
+                <td class="tier-col"><span class="status-no">—</span></td>
                 <td class="tier-col"><span class="status-no">—</span></td>
                 <td class="tier-col"><span class="status-no">—</span></td>
                 <td class="tier-col"><span class="status-yes">Planned</span></td>
@@ -343,7 +356,7 @@
               read 6-digit OTP login codes from <code>docker logs</code> (or optional SMTP), enable E2EE Cross-Device Sync
               plus optional Gemini, OpenRouter, or Ollama AI, and set your <strong>Custom Server URL</strong> in
               <strong>Settings → Mailien Pro</strong>.
-              <a href="https://github.com/rheckart/mailien/blob/main/docs/self-hosting.md" target="_blank" rel="noopener noreferrer">Read the self-hosting guide →</a>
+              <a href="../self-host/">Read the step-by-step self-hosting walkthrough →</a>
             </p>
           </article>
         </div>
@@ -357,6 +370,7 @@
       <div class="footer-links">
         <a href="../">Home</a>
         <a href="./">Pricing</a>
+        <a href="../self-host/">Self-Host</a>
         <a href="../privacy/">Privacy</a>
         <a href="../terms/">Terms</a>
         <a href="https://rheckart.github.io/mailien/x86_64/">Pacman Repo (x86_64)</a>
