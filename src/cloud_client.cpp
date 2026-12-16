@@ -132,7 +132,15 @@ QByteArray headerValue(const QList<QPair<QByteArray, QByteArray>> &headers, cons
 CloudClient::CloudClient(DbStore *db, SecretStore *secrets, QObject *parent)
     : QObject(parent), m_db(db), m_secrets(secrets) {
     const QString envUrl = qEnvironmentVariable("MAILIEN_CLOUD_API_URL").trimmed();
-    setBaseUrl(envUrl.isEmpty() ? QString::fromLatin1(kDefaultBaseUrl) : envUrl);
+    if (!envUrl.isEmpty()) {
+        m_baseUrlEnvOverridden = true;
+        setBaseUrl(envUrl);
+    } else {
+        m_baseUrlEnvOverridden = false;
+        const QString savedUrl = m_db ? m_db->setting(QString::fromLatin1(kApiUrlSettingKey)).trimmed() : QString();
+        const QString normalized = normalizeApiUrl(savedUrl);
+        m_baseUrl = normalized.isEmpty() ? QString::fromLatin1(kDefaultBaseUrl) : normalized;
+    }
 
     m_checkoutTimer.setSingleShot(true);
     connect(&m_checkoutTimer, &QTimer::timeout, this, &CloudClient::runCheckoutPollTick);
@@ -141,13 +149,106 @@ CloudClient::CloudClient(DbStore *db, SecretStore *secrets, QObject *parent)
     loadPersistedState();
 }
 
+QString CloudClient::normalizeApiUrl(const QString &raw, QString *errorOut) {
+    if (errorOut)
+        errorOut->clear();
+
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty())
+        return QString::fromLatin1(kDefaultBaseUrl);
+
+    if (trimmed.contains(QLatin1Char(' ')) || trimmed.contains(QLatin1Char('\t'))
+        || trimmed.contains(QLatin1Char('\n')) || trimmed.contains(QLatin1Char('\r'))) {
+        if (errorOut)
+            *errorOut = tr("Enter a valid http:// or https:// server URL.");
+        return {};
+    }
+
+    QUrl url(trimmed, QUrl::StrictMode);
+    if (!url.isValid()) {
+        if (errorOut)
+            *errorOut = tr("Enter a valid http:// or https:// server URL.");
+        return {};
+    }
+
+    const QString scheme = url.scheme().toLower();
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) {
+        if (errorOut)
+            *errorOut = tr("Server URL must use http:// or https://.");
+        return {};
+    }
+
+    if (!url.userInfo().isEmpty() || !url.userName().isEmpty() || !url.password().isEmpty()
+        || url.authority(QUrl::FullyEncoded).contains(QLatin1Char('@'))) {
+        if (errorOut)
+            *errorOut = tr("Server URL must not include a username or password.");
+        return {};
+    }
+
+    if (url.host().trimmed().isEmpty() || url.port() == 0) {
+        if (errorOut)
+            *errorOut = tr("Server URL must include a valid hostname or IP address.");
+        return {};
+    }
+
+    if (url.hasQuery() || url.hasFragment()) {
+        if (errorOut)
+            *errorOut = tr("Server URL must not include a query string or fragment.");
+        return {};
+    }
+
+    QString path = url.path();
+    while (path.endsWith(QLatin1Char('/')))
+        path.chop(1);
+    url.setScheme(scheme);
+    url.setPath(path);
+    return url.toString(QUrl::FullyEncoded);
+}
+
 void CloudClient::setBaseUrl(const QString &url) {
     QString trimmed = url.trimmed();
     while (trimmed.endsWith(QLatin1Char('/')))
         trimmed.chop(1);
     if (trimmed.isEmpty())
         trimmed = QString::fromLatin1(kDefaultBaseUrl);
+    if (m_baseUrl == trimmed)
+        return;
     m_baseUrl = trimmed;
+    emit baseUrlChanged();
+}
+
+bool CloudClient::updateBaseUrl(const QString &url, QString *errorOut) {
+    if (errorOut)
+        errorOut->clear();
+
+    if (m_baseUrlEnvOverridden) {
+        if (errorOut)
+            *errorOut = tr("Server URL is overridden by the MAILIEN_CLOUD_API_URL environment variable.");
+        return false;
+    }
+
+    const QString normalized = normalizeApiUrl(url, errorOut);
+    if (normalized.isEmpty())
+        return false;
+
+    const bool urlChanged = (normalized != m_baseUrl);
+    const bool hadCloudState = isSignedIn() || !m_userId.isEmpty() || hasSyncMasterKey()
+                               || !m_email.isEmpty() || m_syncLatestSeq > 0;
+
+    m_baseUrl = normalized;
+
+    if (m_db) {
+        const QString persisted = (normalized == QLatin1String(kDefaultBaseUrl)) ? QString() : normalized;
+        m_db->setSetting(QString::fromLatin1(kApiUrlSettingKey), persisted);
+    }
+
+    if (urlChanged)
+        emit baseUrlChanged();
+    if (urlChanged && hadCloudState)
+        clearAllCloudState();
+    else
+        emit accountStateChanged();
+    return true;
 }
 
 void CloudClient::ensureDeviceId() {

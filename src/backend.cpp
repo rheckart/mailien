@@ -185,6 +185,11 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
     });
     connect(m_scamShield, &ScamShield::configChanged, this, &Backend::scamShieldChanged);
     connect(m_scamShield, &ScamShield::trustedSendersChanged, this, &Backend::scamShieldChanged);
+    connect(m_cloudClient, &CloudClient::baseUrlChanged, this, [this]() {
+        emit cloudAccountChanged();
+        emit cloudAuthChanged();
+        emit scamShieldChanged();
+    });
     connect(m_cloudClient, &CloudClient::authChanged, this, [this]() {
         emit cloudAuthChanged();
         emit cloudAccountChanged();
@@ -2689,6 +2694,8 @@ QString Backend::scamDefaultModelForProvider(const QString &provider) const {
 }
 
 QString Backend::scamDefaultBaseUrlForProvider(const QString &provider) const {
+    if (provider.trimmed().toLower() == QLatin1String("mailien_cloud") && m_cloudClient)
+        return m_cloudClient->baseUrl();
     return ScamShield::defaultBaseUrlForProvider(provider);
 }
 
@@ -2696,6 +2703,58 @@ QString Backend::cloudSyncError() const {
     if (!m_cloudSyncUiError.isEmpty())
         return m_cloudSyncUiError;
     return m_cloudSync ? m_cloudSync->lastError() : QString();
+}
+
+bool Backend::setCloudApiUrl(const QString &url) {
+    if (!m_cloudClient)
+        return false;
+    const bool wasSignedIn = m_cloudClient->isSignedIn();
+    const QString prevUrl = m_cloudClient->baseUrl();
+
+    QString err;
+    if (!m_cloudClient->updateBaseUrl(url, &err)) {
+        m_cloudServerError = err;
+        m_cloudServerStatus.clear();
+        emit cloudAccountChanged();
+        return false;
+    }
+
+    m_cloudServerError.clear();
+    m_cloudChallengeId.clear();
+    m_cloudAuthBusy = false;
+    m_cloudAuthStatus.clear();
+    m_cloudAuthError.clear();
+    m_cloudBillingBusy = false;
+    m_cloudAccountBusy = false;
+    m_cloudBillingUrl.clear();
+    m_cloudAccountStatus.clear();
+    m_cloudAccountError.clear();
+    m_cloudVaultBusy = false;
+    m_cloudRecoveryKeyDisplay.clear();
+    m_cloudSyncUiError.clear();
+
+    const QString newUrl = m_cloudClient->baseUrl();
+    const bool isDefault = (newUrl == cloudDefaultApiUrl());
+    if (wasSignedIn && prevUrl != newUrl) {
+        m_cloudServerStatus = isDefault
+            ? tr("Server URL reset to default (%1) and signed out of previous server.").arg(newUrl)
+            : tr("Server URL updated to %1 and signed out of previous server.").arg(newUrl);
+    } else {
+        m_cloudServerStatus = isDefault
+            ? tr("Server URL reset to default (%1).").arg(newUrl)
+            : tr("Server URL saved: %1").arg(newUrl);
+    }
+
+    emit cloudAuthChanged();
+    emit cloudAccountChanged();
+    emit cloudSyncChanged();
+    emit scamShieldChanged();
+    showToast(isDefault ? tr("Cloud server URL reset to default") : tr("Cloud server URL updated"));
+    return true;
+}
+
+void Backend::resetCloudApiUrl() {
+    setCloudApiUrl(QString());
 }
 
 void Backend::startCloudAuth(const QString &email) {

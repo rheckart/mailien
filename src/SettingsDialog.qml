@@ -32,6 +32,7 @@ Popup {
 
     onOpened: {
         cloudConfirmReset = false
+        cloudServerCard.syncInitialState()
         if (sigIdBox.currentIndex >= 0)
             sigEditor.text = sigIdBox.currentValue || ""
     }
@@ -1213,15 +1214,22 @@ Popup {
                                     spacing: 8
 
                                     Label {
+                                        objectName: "scamCloudStatusLabel"
                                         Layout.fillWidth: true
                                         wrapMode: Text.Wrap
                                         font.pixelSize: Math.max(11, theme.textSize - 1)
-                                        color: (backend.cloudSignedIn && backend.cloudIsProEntitled) ? theme.success : theme.warning
+                                        color: (!backend.cloudSignedIn || !backend.cloudIsProEntitled)
+                                               ? theme.warning
+                                               : ((backend.cloudIsSelfHosted && backend.cloudAiUsageLimit <= 0) ? theme.textMuted : theme.success)
                                         text: !backend.cloudSignedIn
                                               ? qsTr("Sign in to Mailien Pro to use managed zero-setup AI verification (no API key needed).")
-                                              : (backend.cloudIsProEntitled
-                                                 ? qsTr("Mailien Pro active (%1 / %2 AI checks used this month).").arg(backend.cloudAiUsageUsed).arg(backend.cloudAiUsageLimit > 0 ? backend.cloudAiUsageLimit : 1500)
-                                                 : qsTr("Mailien Pro subscription required for managed Cloud AI (local heuristics & BYOK stay free)."))
+                                              : (!backend.cloudIsProEntitled
+                                                 ? qsTr("Mailien Pro subscription required for managed Cloud AI (local heuristics & BYOK stay free).")
+                                                 : (backend.cloudIsSelfHosted && backend.cloudAiUsageLimit <= 0
+                                                    ? qsTr("Managed AI is not configured on the connected self-hosted server (local heuristics and BYOK AI remain active).")
+                                                    : (backend.cloudIsSelfHosted
+                                                       ? qsTr("Self-hosted server active (%1 / %2 AI checks used this month).").arg(backend.cloudAiUsageUsed).arg(backend.cloudAiUsageLimit)
+                                                       : qsTr("Mailien Pro active (%1 / %2 AI checks used this month).").arg(backend.cloudAiUsageUsed).arg(backend.cloudAiUsageLimit > 0 ? backend.cloudAiUsageLimit : 1500))))
                                     }
 
                                     AccentButton {
@@ -1318,6 +1326,172 @@ Popup {
                     ColumnLayout {
                         width: parent.width
                         spacing: 16
+
+                        // Self-Hosted / Custom Cloud Server card (visible in both signed-out and signed-in views)
+                        Rectangle {
+                            id: cloudServerCard
+                            objectName: "cloudServerCard"
+                            Layout.fillWidth: true
+                            implicitHeight: cloudServerCol.implicitHeight + 24
+                            color: theme.surfaceRaised
+                            border.color: theme.borderColor
+                            radius: theme.radius
+
+                            property bool serverConfigExpanded: false
+                            property bool prevCustomServer: backend.cloudIsCustomServer
+                            property string prevServerError: backend.cloudServerError
+                            property string lastSyncedApiUrl: backend.cloudApiUrl
+
+                            function syncInitialState() {
+                                serverConfigExpanded = backend.cloudIsCustomServer || backend.cloudApiUrlEnvOverridden || backend.cloudServerError.length > 0
+                                prevCustomServer = backend.cloudIsCustomServer
+                                prevServerError = backend.cloudServerError
+                                cloudApiUrlField.text = backend.cloudApiUrl
+                                lastSyncedApiUrl = backend.cloudApiUrl
+                            }
+
+                            Component.onCompleted: syncInitialState()
+
+                            Connections {
+                                target: backend
+                                function onCloudAccountChanged() {
+                                    if (backend.cloudApiUrl !== cloudServerCard.lastSyncedApiUrl) {
+                                        cloudApiUrlField.text = backend.cloudApiUrl
+                                        cloudServerCard.lastSyncedApiUrl = backend.cloudApiUrl
+                                    }
+                                    if ((!cloudServerCard.prevCustomServer && backend.cloudIsCustomServer)
+                                        || (cloudServerCard.prevServerError.length === 0 && backend.cloudServerError.length > 0)
+                                        || backend.cloudApiUrlEnvOverridden) {
+                                        cloudServerCard.serverConfigExpanded = true
+                                    }
+                                    cloudServerCard.prevCustomServer = backend.cloudIsCustomServer
+                                    cloudServerCard.prevServerError = backend.cloudServerError
+                                }
+                            }
+
+                            ColumnLayout {
+                                id: cloudServerCol
+                                anchors.fill: parent
+                                anchors.margins: 12
+                                spacing: 10
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    Label {
+                                        text: qsTr("Self-Hosted Server")
+                                        font.bold: true
+                                    }
+
+                                    Label {
+                                        objectName: "cloudActiveServerUrlLabel"
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        color: backend.cloudIsCustomServer ? theme.accent : theme.textMuted
+                                        font.pixelSize: Math.max(11, theme.textSize - 1)
+                                        text: backend.cloudApiUrl
+                                    }
+
+                                    AccentButton {
+                                        objectName: "cloudServerToggleBtn"
+                                        flat: true
+                                        text: cloudServerCard.serverConfigExpanded ? qsTr("Hide") : qsTr("Configure")
+                                        onClicked: cloudServerCard.serverConfigExpanded = !cloudServerCard.serverConfigExpanded
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    id: cloudServerConfigBox
+                                    objectName: "cloudServerConfigBox"
+                                    Layout.fillWidth: true
+                                    visible: cloudServerCard.serverConfigExpanded
+                                    spacing: 8
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        FlatTextField {
+                                            id: cloudApiUrlField
+                                            objectName: "cloudApiUrlField"
+                                            Layout.fillWidth: true
+                                            text: backend.cloudApiUrl
+                                            placeholderText: "https://mailien-api.caballus.tech"
+                                            enabled: !backend.cloudApiUrlEnvOverridden
+                                            onAccepted: {
+                                                if (!backend.cloudApiUrlEnvOverridden && backend.setCloudApiUrl(text)) {
+                                                    text = backend.cloudApiUrl
+                                                    cloudServerCard.lastSyncedApiUrl = backend.cloudApiUrl
+                                                }
+                                            }
+                                        }
+
+                                        AccentButton {
+                                            objectName: "cloudSaveApiUrlBtn"
+                                            text: qsTr("Save Server URL")
+                                            highlighted: true
+                                            enabled: !backend.cloudApiUrlEnvOverridden
+                                            onClicked: {
+                                                if (backend.setCloudApiUrl(cloudApiUrlField.text)) {
+                                                    cloudApiUrlField.text = backend.cloudApiUrl
+                                                    cloudServerCard.lastSyncedApiUrl = backend.cloudApiUrl
+                                                }
+                                            }
+                                        }
+
+                                        AccentButton {
+                                            objectName: "cloudResetApiUrlBtn"
+                                            text: qsTr("Reset to Default")
+                                            enabled: !backend.cloudApiUrlEnvOverridden && backend.cloudIsCustomServer
+                                            onClicked: {
+                                                backend.resetCloudApiUrl()
+                                                cloudApiUrlField.text = backend.cloudApiUrl
+                                                cloudServerCard.lastSyncedApiUrl = backend.cloudApiUrl
+                                            }
+                                        }
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        color: theme.textMuted
+                                        font.pixelSize: Math.max(11, theme.textSize - 1)
+                                        text: qsTr("Changing the server signs out of the previous server without touching local Fastmail/Gmail accounts, BYOK keys, or local MCP.")
+                                    }
+
+                                    Label {
+                                        objectName: "cloudApiUrlEnvNotice"
+                                        Layout.fillWidth: true
+                                        visible: backend.cloudApiUrlEnvOverridden
+                                        wrapMode: Text.Wrap
+                                        color: theme.warning
+                                        font.pixelSize: Math.max(11, theme.textSize - 1)
+                                        text: qsTr("Server URL is overridden by the MAILIEN_CLOUD_API_URL environment variable.")
+                                    }
+
+                                    Label {
+                                        objectName: "cloudServerStatusLabel"
+                                        Layout.fillWidth: true
+                                        visible: backend.cloudServerStatus.length > 0
+                                        text: backend.cloudServerStatus
+                                        wrapMode: Text.Wrap
+                                        color: theme.textMuted
+                                        font.pixelSize: Math.max(11, theme.textSize - 1)
+                                    }
+
+                                    Label {
+                                        objectName: "cloudServerErrorLabel"
+                                        Layout.fillWidth: true
+                                        visible: backend.cloudServerError.length > 0
+                                        text: backend.cloudServerError
+                                        wrapMode: Text.Wrap
+                                        color: theme.danger
+                                        font.pixelSize: Math.max(11, theme.textSize - 1)
+                                    }
+                                }
+                            }
+                        }
 
                         // Signed-out state
                         ColumnLayout {
@@ -1519,11 +1693,14 @@ Popup {
 
                                             Label {
                                                 id: planBadgeLbl
+                                                objectName: "cloudPlanBadgeLabel"
                                                 anchors.centerIn: parent
                                                 font.pixelSize: Math.max(10, theme.textSize - 2)
-                                                text: backend.cloudPlan === "pro_annual"
-                                                      ? qsTr("Pro Annual")
-                                                      : (backend.cloudPlan === "pro_monthly" ? qsTr("Pro Monthly") : qsTr("Free"))
+                                                text: backend.cloudPlan === "self_hosted"
+                                                      ? qsTr("Self-Hosted")
+                                                      : (backend.cloudPlan === "pro_annual"
+                                                         ? qsTr("Pro Annual")
+                                                         : (backend.cloudPlan === "pro_monthly" ? qsTr("Pro Monthly") : qsTr("Free")))
                                             }
                                         }
 
@@ -1540,16 +1717,19 @@ Popup {
 
                                             Label {
                                                 id: statusBadgeLbl
+                                                objectName: "cloudStatusBadgeLabel"
                                                 anchors.centerIn: parent
                                                 font.pixelSize: Math.max(10, theme.textSize - 2)
                                                 color: (backend.cloudSubscriptionStatus === "active" || backend.cloudSubscriptionStatus === "trialing")
                                                        ? theme.success
                                                        : (backend.cloudSubscriptionStatus === "past_due" ? theme.warning : theme.textMuted)
-                                                text: (backend.cloudSubscriptionStatus === "active" || backend.cloudSubscriptionStatus === "trialing")
-                                                      ? qsTr("Pro Active")
-                                                      : (backend.cloudSubscriptionStatus === "past_due"
-                                                         ? qsTr("Past Due")
-                                                         : (backend.cloudSubscriptionStatus === "canceled" ? qsTr("Canceled") : qsTr("Inactive")))
+                                                text: (backend.cloudIsSelfHosted && backend.cloudSubscriptionStatus === "active")
+                                                      ? qsTr("Active")
+                                                      : ((backend.cloudSubscriptionStatus === "active" || backend.cloudSubscriptionStatus === "trialing")
+                                                         ? qsTr("Pro Active")
+                                                         : (backend.cloudSubscriptionStatus === "past_due"
+                                                            ? qsTr("Past Due")
+                                                            : (backend.cloudSubscriptionStatus === "canceled" ? qsTr("Canceled") : qsTr("Inactive"))))
                                             }
                                         }
 
@@ -1580,7 +1760,7 @@ Popup {
                                     Rectangle {
                                         objectName: "cloudPastDueBanner"
                                         Layout.fillWidth: true
-                                        visible: backend.cloudSubscriptionStatus === "past_due"
+                                        visible: !backend.cloudIsSelfHosted && backend.cloudSubscriptionStatus === "past_due"
                                         implicitHeight: pastDueLbl.implicitHeight + 14
                                         color: theme.background
                                         border.color: theme.warning
@@ -1602,7 +1782,7 @@ Popup {
                                     Label {
                                         objectName: "cloudInactiveNotice"
                                         Layout.fillWidth: true
-                                        visible: !backend.cloudIsProEntitled && backend.cloudSubscriptionStatus !== "past_due"
+                                        visible: !backend.cloudIsSelfHosted && !backend.cloudIsProEntitled && backend.cloudSubscriptionStatus !== "past_due"
                                         wrapMode: Text.Wrap
                                         color: theme.textMuted
                                         font.pixelSize: Math.max(11, theme.textSize - 1)
@@ -1613,7 +1793,7 @@ Popup {
 
                                     Label {
                                         Layout.fillWidth: true
-                                        visible: backend.cloudIsProEntitled && backend.cloudCancelAtPeriodEnd && backend.cloudCurrentPeriodEnd > 0
+                                        visible: !backend.cloudIsSelfHosted && backend.cloudIsProEntitled && backend.cloudCancelAtPeriodEnd && backend.cloudCurrentPeriodEnd > 0
                                         wrapMode: Text.Wrap
                                         color: theme.textMuted
                                         font.pixelSize: Math.max(11, theme.textSize - 1)
@@ -1622,11 +1802,12 @@ Popup {
 
                                     RowLayout {
                                         Layout.fillWidth: true
+                                        visible: !backend.cloudIsSelfHosted
                                         spacing: 8
 
                                         AccentButton {
                                             objectName: "cloudSubMonthlyBtn"
-                                            visible: !backend.cloudIsProEntitled && backend.cloudSubscriptionStatus !== "past_due"
+                                            visible: !backend.cloudIsSelfHosted && !backend.cloudIsProEntitled && backend.cloudSubscriptionStatus !== "past_due"
                                             text: qsTr("Subscribe Monthly ($6/mo)")
                                             highlighted: true
                                             enabled: !backend.cloudBillingBusy
@@ -1635,7 +1816,7 @@ Popup {
 
                                         AccentButton {
                                             objectName: "cloudSubAnnualBtn"
-                                            visible: !backend.cloudIsProEntitled && backend.cloudSubscriptionStatus !== "past_due"
+                                            visible: !backend.cloudIsSelfHosted && !backend.cloudIsProEntitled && backend.cloudSubscriptionStatus !== "past_due"
                                             text: qsTr("Subscribe Annual ($58/yr)")
                                             enabled: !backend.cloudBillingBusy
                                             onClicked: backend.startCloudCheckout("pro_annual")
@@ -1643,7 +1824,7 @@ Popup {
 
                                         AccentButton {
                                             objectName: "cloudManageBillingBtn"
-                                            visible: backend.cloudIsProEntitled || backend.cloudSubscriptionStatus === "past_due" || backend.cloudSubscriptionStatus === "canceled"
+                                            visible: !backend.cloudIsSelfHosted && (backend.cloudIsProEntitled || backend.cloudSubscriptionStatus === "past_due" || backend.cloudSubscriptionStatus === "canceled")
                                             text: qsTr("Manage Billing")
                                             highlighted: backend.cloudSubscriptionStatus === "past_due"
                                             enabled: !backend.cloudBillingBusy
@@ -1651,7 +1832,7 @@ Popup {
                                         }
 
                                         Label {
-                                            visible: backend.cloudCheckoutPolling
+                                            visible: !backend.cloudIsSelfHosted && backend.cloudCheckoutPolling
                                             color: theme.textMuted
                                             font.pixelSize: Math.max(11, theme.textSize - 1)
                                             text: qsTr("Waiting for checkout confirmation...")
@@ -1725,6 +1906,7 @@ Popup {
                                         Item { Layout.fillWidth: true }
                                         Label {
                                             objectName: "cloudQuotaLabel"
+                                            visible: !(backend.cloudIsSelfHosted && backend.cloudAiUsageLimit <= 0)
                                             color: theme.textMuted
                                             font.pixelSize: Math.max(11, theme.textSize - 1)
                                             text: qsTr("%1 / %2 checks used (%3)")
@@ -1734,8 +1916,20 @@ Popup {
                                         }
                                     }
 
-                                    Rectangle {
+                                    Label {
+                                        objectName: "cloudSelfHostedNoAiLabel"
                                         Layout.fillWidth: true
+                                        visible: backend.cloudIsSelfHosted && backend.cloudAiUsageLimit <= 0
+                                        wrapMode: Text.Wrap
+                                        color: theme.textMuted
+                                        font.pixelSize: Math.max(11, theme.textSize - 1)
+                                        text: qsTr("Managed AI is not configured on this self-hosted server (local heuristics and BYOK AI remain active).")
+                                    }
+
+                                    Rectangle {
+                                        objectName: "cloudQuotaBar"
+                                        Layout.fillWidth: true
+                                        visible: !(backend.cloudIsSelfHosted && backend.cloudAiUsageLimit <= 0)
                                         implicitHeight: 8
                                         radius: 4
                                         color: theme.background

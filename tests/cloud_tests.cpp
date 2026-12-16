@@ -1461,6 +1461,245 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(roSyncDone, 3000);
         QVERIFY(syncMgr.isPaused());
     }
+
+    void customServerUrlValidationPersistenceEnvOverrideSwitchAndSelfHostedEntitlement() {
+        struct EnvGuard {
+            bool had = qEnvironmentVariableIsSet("MAILIEN_CLOUD_API_URL");
+            QByteArray prev = qgetenv("MAILIEN_CLOUD_API_URL");
+            ~EnvGuard() {
+                if (had)
+                    qputenv("MAILIEN_CLOUD_API_URL", prev);
+                else
+                    qunsetenv("MAILIEN_CLOUD_API_URL");
+            }
+        } envGuard;
+        qunsetenv("MAILIEN_CLOUD_API_URL");
+
+        // 1. URL validation & normalization
+        QString err;
+        QCOMPARE(CloudClient::normalizeApiUrl(QString(), &err), QString::fromLatin1(CloudClient::kDefaultBaseUrl));
+        QVERIFY(err.isEmpty());
+        QCOMPARE(CloudClient::normalizeApiUrl(QStringLiteral("   \t  "), &err), QString::fromLatin1(CloudClient::kDefaultBaseUrl));
+        QVERIFY(err.isEmpty());
+        QCOMPARE(CloudClient::normalizeApiUrl(QStringLiteral("http://localhost:8080/"), &err), QStringLiteral("http://localhost:8080"));
+        QCOMPARE(CloudClient::normalizeApiUrl(QStringLiteral("HTTP://127.0.0.1:8080///"), &err), QStringLiteral("http://127.0.0.1:8080"));
+        QCOMPARE(CloudClient::normalizeApiUrl(QStringLiteral("https://mail.tailnet-abc.ts.net/mailien/"), &err),
+                 QStringLiteral("https://mail.tailnet-abc.ts.net/mailien"));
+        QCOMPARE(CloudClient::normalizeApiUrl(QStringLiteral("http://[::1]:8080/"), &err), QStringLiteral("http://[::1]:8080"));
+
+        const QStringList invalidUrls = {
+            QStringLiteral("localhost:8080"),
+            QStringLiteral("ftp://example.com"),
+            QStringLiteral("https://"),
+            QStringLiteral("http:///path"),
+            QStringLiteral("https://user:pass@example.com"),
+            QStringLiteral("https://@example.com"),
+            QStringLiteral("https://example.com?foo=1"),
+            QStringLiteral("https://example.com#frag"),
+            QStringLiteral("http://bad host:8080"),
+            QStringLiteral("http://example.com:0"),
+        };
+        for (const QString &bad : invalidUrls) {
+            err.clear();
+            QCOMPARE(CloudClient::normalizeApiUrl(bad, &err), QString());
+            QVERIFY2(!err.isEmpty(), qPrintable(QStringLiteral("Expected error for %1").arg(bad)));
+        }
+
+        // Verify mailien_cloud_api_url is strictly local (never in syncablePreferenceKeys)
+        QVERIFY(!DbStore::syncablePreferenceKeys().contains(QString::fromLatin1(CloudClient::kApiUrlSettingKey)));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        DbStore db(dir.filePath(QStringLiteral("selfhost.db")));
+        QVERIFY(db.open());
+        InMemorySecretStore secrets;
+
+        // 2. Persistence across CloudClient instances
+        {
+            CloudClient c1(&db, &secrets);
+            QVERIFY(!c1.isBaseUrlEnvOverridden());
+            QVERIFY(!c1.isCustomBaseUrl());
+            QCOMPARE(c1.baseUrl(), QString::fromLatin1(CloudClient::kDefaultBaseUrl));
+
+            QVERIFY(c1.updateBaseUrl(QStringLiteral("https://selfhost.example.ts.net:8443/"), &err));
+            QVERIFY(err.isEmpty());
+            QCOMPARE(c1.baseUrl(), QStringLiteral("https://selfhost.example.ts.net:8443"));
+            QVERIFY(c1.isCustomBaseUrl());
+            QCOMPARE(db.setting(QString::fromLatin1(CloudClient::kApiUrlSettingKey)),
+                     QStringLiteral("https://selfhost.example.ts.net:8443"));
+        }
+        {
+            CloudClient c2(&db, &secrets);
+            QVERIFY(!c2.isBaseUrlEnvOverridden());
+            QCOMPARE(c2.baseUrl(), QStringLiteral("https://selfhost.example.ts.net:8443"));
+            QVERIFY(c2.isCustomBaseUrl());
+
+            QVERIFY(c2.updateBaseUrl(QString(), &err));
+            QCOMPARE(c2.baseUrl(), QString::fromLatin1(CloudClient::kDefaultBaseUrl));
+            QVERIFY(!c2.isCustomBaseUrl());
+            QVERIFY(db.setting(QString::fromLatin1(CloudClient::kApiUrlSettingKey)).isEmpty());
+        }
+        {
+            CloudClient c3(&db, &secrets);
+            QCOMPARE(c3.baseUrl(), QString::fromLatin1(CloudClient::kDefaultBaseUrl));
+        }
+
+        // 3. MAILIEN_CLOUD_API_URL env override precedence (does not overwrite DB setting)
+        QVERIFY(db.setSetting(QString::fromLatin1(CloudClient::kApiUrlSettingKey), QStringLiteral("https://persisted.example.com")));
+        qputenv("MAILIEN_CLOUD_API_URL", "http://127.0.0.1:9090/");
+        {
+            CloudClient envClient(&db, &secrets);
+            QVERIFY(envClient.isBaseUrlEnvOverridden());
+            QCOMPARE(envClient.baseUrl(), QStringLiteral("http://127.0.0.1:9090"));
+            QCOMPARE(db.setting(QString::fromLatin1(CloudClient::kApiUrlSettingKey)), QStringLiteral("https://persisted.example.com"));
+            QVERIFY(!envClient.updateBaseUrl(QStringLiteral("https://other.example.com"), &err));
+            QVERIFY(!err.isEmpty());
+            QCOMPARE(envClient.baseUrl(), QStringLiteral("http://127.0.0.1:9090"));
+            QCOMPARE(db.setting(QString::fromLatin1(CloudClient::kApiUrlSettingKey)), QStringLiteral("https://persisted.example.com"));
+        }
+        qunsetenv("MAILIEN_CLOUD_API_URL");
+        QVERIFY(db.setSetting(QString::fromLatin1(CloudClient::kApiUrlSettingKey), QString()));
+
+        // 4. Self-hosted plan entitlement + automatic sign-out + sync cursor reset on URL switch
+        StatefulSyncState syncState1;
+        syncState1.requirePro = false;
+        int srv1AuthHits = 0;
+        int srv2AuthHits = 0;
+        int meAiLimit = 0;
+
+        MockCloudServer server1;
+        server1.handler = [&](const HttpRequest &req) -> HttpResponse {
+            if (req.path == QLatin1String("/v1/auth/start")) {
+                srv1AuthHits++;
+                return jsonResp(202, QJsonObject{{QStringLiteral("challenge_id"), QStringLiteral("chg_s1")}, {QStringLiteral("expires_in_sec"), 600}});
+            }
+            if (req.path == QLatin1String("/v1/auth/verify")) {
+                return jsonResp(200, QJsonObject{
+                    {QStringLiteral("access_token"), QStringLiteral("tok_s1")},
+                    {QStringLiteral("expires_in_sec"), 900},
+                    {QStringLiteral("refresh_token"), QStringLiteral("mlr_s1")},
+                    {QStringLiteral("user"), QJsonObject{
+                        {QStringLiteral("id"), QStringLiteral("usr_s1")},
+                        {QStringLiteral("email"), QStringLiteral("owner@selfhost.local")},
+                        {QStringLiteral("plan"), QStringLiteral("self_hosted")},
+                        {QStringLiteral("status"), QStringLiteral("active")}
+                    }}
+                });
+            }
+            if (req.path == QLatin1String("/v1/auth/me")) {
+                return jsonResp(200, QJsonObject{
+                    {QStringLiteral("user"), QJsonObject{
+                        {QStringLiteral("id"), QStringLiteral("usr_s1")},
+                        {QStringLiteral("email"), QStringLiteral("owner@selfhost.local")}
+                    }},
+                    {QStringLiteral("subscription"), QJsonObject{
+                        {QStringLiteral("plan"), QStringLiteral("self_hosted")},
+                        {QStringLiteral("status"), QStringLiteral("active")},
+                        {QStringLiteral("cancel_at_period_end"), false}
+                    }},
+                    {QStringLiteral("ai_usage"), QJsonObject{
+                        {QStringLiteral("period"), QStringLiteral("2026-12")},
+                        {QStringLiteral("used"), 0},
+                        {QStringLiteral("limit"), meAiLimit}
+                    }},
+                    {QStringLiteral("sync"), QJsonObject{
+                        {QStringLiteral("latest_seq"), syncState1.latestSeq},
+                        {QStringLiteral("key_version"), syncState1.keyVersion},
+                        {QStringLiteral("snapshot_bytes"), 64}
+                    }}
+                });
+            }
+            if (req.path == QLatin1String("/v1/sync"))
+                return syncState1.handleSync(req);
+            return errorResp(404, QStringLiteral("not_found"), QStringLiteral("Not found"));
+        };
+        QVERIFY(server1.start());
+
+        MockCloudServer server2;
+        server2.handler = [&](const HttpRequest &req) -> HttpResponse {
+            if (req.path == QLatin1String("/v1/auth/start")) {
+                srv2AuthHits++;
+                return jsonResp(202, QJsonObject{{QStringLiteral("challenge_id"), QStringLiteral("chg_s2")}, {QStringLiteral("expires_in_sec"), 600}});
+            }
+            return errorResp(404, QStringLiteral("not_found"), QStringLiteral("Not found"));
+        };
+        QVERIFY(server2.start());
+
+        CloudClient client(&db, &secrets);
+        CloudSyncManager syncMgr(&db, &client);
+        syncMgr.setKdfParamsForTest(CloudCrypto::KdfParams::fastForTests());
+        QVERIFY(client.updateBaseUrl(server1.baseUrl(), &err));
+
+        bool verified = false;
+        client.verifyAuth(QStringLiteral("chg_s1"), QStringLiteral("123456"), QStringLiteral("desktop"), [&](bool ok, const CloudApiError &) {
+            QVERIFY(ok);
+            verified = true;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(verified, 3000);
+        QVERIFY(client.isSignedIn());
+        QVERIFY(client.isSelfHosted());
+        QVERIFY(client.isProEntitled());
+        QVERIFY(client.canWriteSync());
+        QVERIFY(client.canReadSync());
+
+        bool meDone = false;
+        client.fetchMe([&](bool ok, const CloudApiError &) {
+            QVERIFY(ok);
+            meDone = true;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(meDone, 3000);
+        QCOMPARE(client.aiUsageLimit(), 0);
+
+        meAiLimit = 100000;
+        meDone = false;
+        client.fetchMe([&](bool ok, const CloudApiError &) {
+            QVERIFY(ok);
+            meDone = true;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(meDone, 3000);
+        QCOMPARE(client.aiUsageLimit(), 100000);
+
+        bool vaultOk = false;
+        syncMgr.setupNewVault([&](bool ok, const QString &, const QString &vErr) {
+            QVERIFY2(ok, qPrintable(vErr));
+            vaultOk = true;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(vaultOk, 3000);
+        QVERIFY(client.hasSyncMasterKey());
+        QCOMPARE(syncMgr.lastSeq(), qint64(1));
+
+        // Updating to the SAME normalized URL preserves auth & sync state
+        QVERIFY(client.updateBaseUrl(server1.baseUrl() + QStringLiteral("/"), &err));
+        QVERIFY(client.isSignedIn());
+        QVERIFY(client.hasSyncMasterKey());
+        QCOMPARE(syncMgr.lastSeq(), qint64(1));
+
+        // Switching to server 2 clears all cloud state, resets sync cursors, and routes new calls to server 2
+        QSignalSpy urlSpy(&client, &CloudClient::baseUrlChanged);
+        QSignalSpy authSpy(&client, &CloudClient::authChanged);
+        QVERIFY(client.updateBaseUrl(server2.baseUrl(), &err));
+        QCOMPARE(urlSpy.count(), 1);
+        QCOMPARE(authSpy.count(), 1);
+        QVERIFY(!client.isSignedIn());
+        QVERIFY(!client.hasSyncMasterKey());
+        QVERIFY(client.userId().isEmpty());
+        QVERIFY(client.email().isEmpty());
+        QCOMPARE(client.plan(), QStringLiteral("free"));
+        QCOMPARE(client.subscriptionStatus(), QStringLiteral("inactive"));
+        QVERIFY(!client.isSelfHosted());
+        QCOMPARE(syncMgr.lastSeq(), qint64(0));
+        QCOMPARE(db.setting(QStringLiteral("mailien_cloud_sync_last_seq")), QStringLiteral("0"));
+
+        bool startS2Done = false;
+        client.startAuth(QStringLiteral("owner@selfhost.local"), [&](bool ok, const QString &chg, int, const CloudApiError &) {
+            QVERIFY(ok);
+            QCOMPARE(chg, QStringLiteral("chg_s2"));
+            startS2Done = true;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(startS2Done, 3000);
+        QCOMPARE(srv1AuthHits, 0);
+        QCOMPARE(srv2AuthHits, 1);
+    }
 };
 
 QTEST_MAIN(CloudTests)
