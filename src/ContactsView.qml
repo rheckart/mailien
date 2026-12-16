@@ -253,14 +253,30 @@ Rectangle {
                     color: theme.textMuted
                 }
 
-                ListView {
-                    id: addressBooksList
-                    objectName: "addressBooksList"
+                Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    clip: true
-                    spacing: 2
-                    model: backend.addressBooksModel
+
+                    ListView {
+                        id: addressBooksList
+                        objectName: "addressBooksList"
+                        anchors.fill: parent
+                        clip: true
+                        spacing: 2
+                        model: backend.addressBooksModel
+                        boundsBehavior: Flickable.StopAtBounds
+                        maximumFlickVelocity: 5000
+                        flickDeceleration: 1800
+
+                        FastWheelHandler {
+                            flickable: addressBooksList
+                            wheelStep: 150
+                            touchpadScale: 1.5
+                        }
+
+                        ScrollBar.vertical: ThemedScrollBar {
+                            id: addressBooksScrollBar
+                        }
 
                     delegate: Rectangle {
                         id: bookRow
@@ -356,6 +372,13 @@ Rectangle {
                         font.pixelSize: Math.max(11, theme.textSize - 1)
                         color: theme.textMuted
                     }
+                    }
+
+                    ScrollEdgeFades {
+                        anchors.fill: addressBooksList
+                        target: addressBooksList
+                        fadeColor: theme.surfaceMuted
+                    }
                 }
             }
 
@@ -450,6 +473,34 @@ Rectangle {
                         anchors.fill: parent
                         clip: true
                         model: backend.contactsModel
+                        boundsBehavior: Flickable.StopAtBounds
+                        maximumFlickVelocity: 5000
+                        flickDeceleration: 1800
+
+                        FastWheelHandler {
+                            flickable: contactsList
+                            wheelStep: 180
+                            touchpadScale: 1.6
+                        }
+
+                        ScrollBar.vertical: ThemedScrollBar {
+                            id: contactsScrollBar
+                            objectName: "contactsScrollBar"
+                        }
+
+                        footer: Item {
+                            width: contactsList.width
+                            height: contactsList.count > 0 ? 28 : 0
+
+                            Label {
+                                anchors.centerIn: parent
+                                visible: contactsScrollFades.scrollable && contactsList.count > 0
+                                text: qsTr("— End of list —")
+                                font.family: theme.fontMono
+                                font.pixelSize: Math.max(10, theme.textSize - 3)
+                                color: theme.textFaint
+                            }
+                        }
 
                         delegate: Rectangle {
                             id: cRow
@@ -484,7 +535,7 @@ Rectangle {
                                 anchors.right: parent.right
                                 anchors.top: parent.top
                                 anchors.leftMargin: 14
-                                anchors.rightMargin: 14
+                                anchors.rightMargin: contactsScrollBar.overflows ? 18 : 14
                                 anchors.topMargin: 8
                                 spacing: 10
 
@@ -565,6 +616,13 @@ Rectangle {
                         }
                     }
 
+                    ScrollEdgeFades {
+                        id: contactsScrollFades
+                        anchors.fill: contactsList
+                        target: contactsList
+                        fadeColor: theme.background
+                    }
+
                     // Empty state
                     ColumnLayout {
                         anchors.centerIn: parent
@@ -599,6 +657,13 @@ Rectangle {
                         }
                     }
                 }
+
+                ScrollPositionBar {
+                    objectName: "contactsScrollPositionBar"
+                    target: contactsList
+                    metrics: contactsScrollFades
+                    showItemRange: true
+                }
             }
 
             // Trailing 1px hairline
@@ -629,15 +694,23 @@ Rectangle {
 
             // Read-only Contact Detail Card
             ScrollView {
+                id: contactDetailScroll
                 anchors.fill: parent
                 visible: !root.isEditing && backend.selectedContactId && backend.selectedContactId.length > 0
                 contentWidth: availableWidth
                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                ScrollBar.vertical: ThemedScrollBar {}
 
                 ColumnLayout {
                     id: detailCol
                     width: parent.width
                     spacing: 0
+
+                    FastWheelHandler {
+                        flickable: contactDetailScroll.contentItem as Flickable
+                        wheelStep: 160
+                        touchpadScale: 1.5
+                    }
 
                     readonly property string scName: root.currentContact.displayName ? String(root.currentContact.displayName) : ""
                     readonly property string scEmail: root.currentContact.email ? String(root.currentContact.email) : ""
@@ -1154,14 +1227,22 @@ Rectangle {
                 }
 
                 ScrollView {
+                    id: contactEditScroll
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     contentWidth: availableWidth
                     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    ScrollBar.vertical: ThemedScrollBar {}
 
                     ColumnLayout {
                         width: parent.width
                         spacing: 0
+
+                        FastWheelHandler {
+                            flickable: contactEditScroll.contentItem as Flickable
+                            wheelStep: 160
+                            touchpadScale: 1.5
+                        }
 
                         ColumnLayout {
                             Layout.fillWidth: true
@@ -1332,10 +1413,12 @@ Rectangle {
                                     clip: true
 
                                     ScrollView {
+                                        id: contactNotesScroll
                                         anchors.fill: parent
                                         anchors.margins: 1
                                         contentWidth: availableWidth
                                         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                                        ScrollBar.vertical: ThemedScrollBar {}
 
                                         T.TextArea {
                                             id: notesEditor
@@ -1359,6 +1442,13 @@ Rectangle {
                                                 wrapMode: Text.Wrap
                                             }
                                         }
+                                    }
+
+                                    FastWheelHandler {
+                                        flickable: contactNotesScroll.contentItem as Flickable
+                                        wheelStep: 120
+                                        touchpadScale: 1.4
+                                        chainAtBounds: true
                                     }
                                 }
                             }

@@ -15,6 +15,7 @@
 #include <QUrlQuery>
 #include <QUuid>
 #include <algorithm>
+#include <memory>
 
 namespace {
 
@@ -87,6 +88,14 @@ QString formatJmapError(const QJsonObject &errObj, const QString &fallback) {
     if (!type.isEmpty())
         return type;
     return fallback;
+}
+
+MutationOutcome outcomeForJmapFailure(const QString &err, bool authErr, bool netErr) {
+    if (authErr)
+        return {MutationOutcome::AuthError, err};
+    if (netErr)
+        return {MutationOutcome::RetryableError, err};
+    return {MutationOutcome::RejectedError, err};
 }
 
 } // namespace
@@ -1352,11 +1361,185 @@ void JmapProvider::executeMutation(const OutboxOpRecord &op, std::function<void(
             return;
         }
 
+        const QJsonObject payloadObj = QJsonDocument::fromJson(op.payloadJson.toUtf8()).object();
+
+        if (op.opType == "mark_mailbox_read") {
+            QString mailboxRemoteId = payloadObj.value("mailboxRemoteId").toString();
+            if (mailboxRemoteId.isEmpty())
+                mailboxRemoteId = op.targetIds.value(0);
+            if (mailboxRemoteId.isEmpty()) {
+                cb({MutationOutcome::RejectedError, tr("Target mailbox for %1 was not found on Fastmail.").arg(op.opType)});
+                return;
+            }
+
+            struct MarkMailboxReadState {
+                QSet<QString> seenIds;
+                int iterations = 0;
+            };
+            static constexpr int kMaxIterations = 100;
+            auto state = std::make_shared<MarkMailboxReadState>();
+            auto step = std::make_shared<std::function<void()>>();
+
+            auto finishWithMailboxGet = [this, cb]() mutable {
+                QJsonArray mbCalls;
+                mbCalls.append(QJsonArray{"Mailbox/get", QJsonObject{{"accountId", m_session.mailAccountId}}, "mb"});
+                callJmap(mbCalls, [this, cb](bool okMb, const QJsonArray &respsMb, const QString &, bool, bool) mutable {
+                    if (okMb) {
+                        for (const auto &r : respsMb) {
+                            const auto arr = r.toArray();
+                            if (arr.size() >= 2 && arr[0].toString() == "Mailbox/get")
+                                processMailboxesJson(arr[1].toObject().value("list").toArray());
+                        }
+                    }
+                    cb({MutationOutcome::Succeeded, {}});
+                });
+            };
+
+            *step = [this, mailboxRemoteId, state, step, finishWithMailboxGet, cb]() mutable {
+                if (state->iterations >= kMaxIterations) {
+                    auto finish = finishWithMailboxGet;
+                    *step = nullptr;
+                    finish();
+                    return;
+                }
+
+                QJsonArray queryCalls;
+                queryCalls.append(QJsonArray{
+                    "Email/query",
+                    QJsonObject{
+                        {"accountId", m_session.mailAccountId},
+                        {"filter", QJsonObject{{"inMailbox", mailboxRemoteId}, {"notKeyword", "$seen"}}},
+                        {"position", 0},
+                        {"limit", 100},
+                    },
+                    "q0",
+                });
+
+                callJmap(queryCalls, [this, state, step, finishWithMailboxGet, cb](
+                                         bool okQ, const QJsonArray &respsQ, const QString &errQ,
+                                         bool authErrQ, bool netErrQ) mutable {
+                    if (!okQ) {
+                        auto doneCb = std::move(cb);
+                        *step = nullptr;
+                        doneCb(outcomeForJmapFailure(errQ, authErrQ, netErrQ));
+                        return;
+                    }
+
+                    bool sawQuery = false;
+                    QStringList batchIds;
+                    QSet<QString> batchSeen;
+                    for (const auto &r : respsQ) {
+                        const auto arr = r.toArray();
+                        if (arr.size() < 2)
+                            continue;
+                        if (arr[0].toString() == "error") {
+                            auto doneCb = std::move(cb);
+                            *step = nullptr;
+                            doneCb({MutationOutcome::RejectedError, formatJmapError(arr[1].toObject(), tr("JMAP mutation rejected."))});
+                            return;
+                        }
+                        if (arr[0].toString() == "Email/query") {
+                            sawQuery = true;
+                            for (const auto &v : arr[1].toObject().value("ids").toArray()) {
+                                const QString eid = v.toString();
+                                if (!eid.isEmpty() && !state->seenIds.contains(eid) && !batchSeen.contains(eid)) {
+                                    batchSeen.insert(eid);
+                                    batchIds << eid;
+                                }
+                            }
+                        }
+                    }
+
+                    if (!sawQuery) {
+                        auto doneCb = std::move(cb);
+                        *step = nullptr;
+                        doneCb({MutationOutcome::RejectedError, tr("JMAP mutation rejected.")});
+                        return;
+                    }
+
+                    if (batchIds.isEmpty() || state->iterations >= kMaxIterations) {
+                        auto finish = std::move(finishWithMailboxGet);
+                        *step = nullptr;
+                        finish();
+                        return;
+                    }
+
+                    for (const QString &eid : batchIds)
+                        state->seenIds.insert(eid);
+                    ++state->iterations;
+
+                    QJsonObject updateMap;
+                    const QJsonObject seenPatch{{"keywords/$seen", true}};
+                    for (const QString &eid : batchIds)
+                        updateMap.insert(eid, seenPatch);
+
+                    QJsonArray setCalls;
+                    setCalls.append(QJsonArray{
+                        "Email/set",
+                        QJsonObject{{"accountId", m_session.mailAccountId}, {"update", updateMap}},
+                        "mut",
+                    });
+
+                    callJmap(setCalls, [this, batchIds, step, cb](
+                                           bool okS, const QJsonArray &respsS, const QString &errS,
+                                           bool authErrS, bool netErrS) mutable {
+                        if (!okS) {
+                            auto doneCb = std::move(cb);
+                            *step = nullptr;
+                            doneCb(outcomeForJmapFailure(errS, authErrS, netErrS));
+                            return;
+                        }
+
+                        for (const auto &r : respsS) {
+                            const auto arr = r.toArray();
+                            if (arr.size() < 2)
+                                continue;
+                            if (arr[0].toString() == "error") {
+                                auto doneCb = std::move(cb);
+                                *step = nullptr;
+                                doneCb({MutationOutcome::RejectedError, formatJmapError(arr[1].toObject(), tr("JMAP mutation rejected."))});
+                                return;
+                            }
+                            if (arr[0].toString() == "Email/set") {
+                                const QJsonObject setResp = arr[1].toObject();
+                                const QJsonObject notUpdated = setResp.value("notUpdated").toObject();
+                                if (!notUpdated.isEmpty()) {
+                                    auto doneCb = std::move(cb);
+                                    const QString firstKey = notUpdated.keys().first();
+                                    const QString errMsg = formatJmapError(notUpdated.value(firstKey).toObject(), tr("Fastmail rejected the update."));
+                                    *step = nullptr;
+                                    doneCb({MutationOutcome::RejectedError, errMsg});
+                                    return;
+                                }
+                                const QJsonObject updated = setResp.value("updated").toObject();
+                                for (const QString &eid : batchIds) {
+                                    if (!updated.contains(eid)) {
+                                        auto doneCb = std::move(cb);
+                                        const QString errMsg = tr("Fastmail did not confirm update of message %1.").arg(eid);
+                                        *step = nullptr;
+                                        doneCb({MutationOutcome::RejectedError, errMsg});
+                                        return;
+                                    }
+                                }
+                                (*step)();
+                                return;
+                            }
+                        }
+                        auto doneCb = std::move(cb);
+                        *step = nullptr;
+                        doneCb({MutationOutcome::RejectedError, tr("Missing Email/set confirmation from Fastmail.")});
+                    });
+                });
+            };
+
+            (*step)();
+            return;
+        }
+
         const QString inboxId = m_db ? m_db->mailboxByRole(m_account.id, "inbox").remoteId : QString();
         const QString archiveId = m_db ? m_db->mailboxByRole(m_account.id, "archive").remoteId : QString();
         const QString trashId = m_db ? m_db->mailboxByRole(m_account.id, "trash").remoteId : QString();
         const QString junkId = m_db ? m_db->mailboxByRole(m_account.id, "junk").remoteId : QString();
-        const QJsonObject payloadObj = QJsonDocument::fromJson(op.payloadJson.toUtf8()).object();
         const QString targetLabelId = payloadObj.value("labelRemoteId").toString();
 
         QJsonObject setArgs{{"accountId", m_session.mailAccountId}};
@@ -1396,12 +1579,7 @@ void JmapProvider::executeMutation(const OutboxOpRecord &op, std::function<void(
         callJmap(calls, [this, op, cb = std::move(cb)](bool ok2, const QJsonArray &resps, const QString &err2,
                                                       bool authErr2, bool netErr2) mutable {
             if (!ok2) {
-                if (authErr2)
-                    cb({MutationOutcome::AuthError, err2});
-                else if (netErr2)
-                    cb({MutationOutcome::RetryableError, err2});
-                else
-                    cb({MutationOutcome::RejectedError, err2});
+                cb(outcomeForJmapFailure(err2, authErr2, netErr2));
                 return;
             }
 

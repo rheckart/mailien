@@ -16,6 +16,14 @@ Rectangle {
         msgList.scrollByY(direction * step)
     }
 
+    function scrollToTop() {
+        readerScrollFades.scrollToTop()
+    }
+
+    function scrollToBottom() {
+        readerScrollFades.scrollToBottom()
+    }
+
     Connections {
         target: backend
         function onSelectedThreadChanged() {
@@ -30,7 +38,7 @@ Rectangle {
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
-        visible: backend.selectedThreadId.length > 0
+        visible: !backend.hasMultiSelection && backend.selectedThreadId.length > 0
 
         // Thread Header + Action Bar
         Rectangle {
@@ -425,7 +433,15 @@ Rectangle {
             contentHeight: msgColumn.height
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick
+            maximumFlickVelocity: 5000
+            flickDeceleration: 1800
             readonly property int count: msgRepeater.count
+
+            FastWheelHandler {
+                flickable: msgList
+                wheelStep: 180
+                touchpadScale: 1.6
+            }
 
             function clampContentY() {
                 let maxY = Math.max(0, contentHeight - height)
@@ -449,11 +465,9 @@ Rectangle {
             onContentHeightChanged: clampContentY()
             onHeightChanged: clampContentY()
 
-            ScrollBar.vertical: ScrollBar {
+            ScrollBar.vertical: ThemedScrollBar {
                 id: readerScrollBar
                 objectName: "readerScrollBar"
-                policy: ScrollBar.AsNeeded
-                interactive: true
             }
 
             Column {
@@ -498,7 +512,7 @@ Rectangle {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.leftMargin: 20
-                    anchors.rightMargin: 20
+                    anchors.rightMargin: readerScrollBar.overflows ? 24 : 20
                     implicitHeight: cardCol.implicitHeight + 24
                     radius: Math.min(4, theme.radius)
                     color: msgDelegate.expanded ? theme.background : theme.surfaceMuted
@@ -874,12 +888,159 @@ Rectangle {
                 }
             }
         }
+
+        ScrollPositionBar {
+            id: readerScrollPositionBar
+            objectName: "readerScrollPositionBar"
+            target: msgList
+            metrics: readerScrollFades
+            contextLabel: msgList.count > 1 ? qsTr("%Ln messages", "", msgList.count) : ""
+            positionLabelObjectName: "readerScrollPosLabel"
+            topButtonObjectName: "readerScrollTopBtn"
+            bottomButtonObjectName: "readerScrollBottomBtn"
+        }
+    }
+
+    ScrollEdgeFades {
+        id: readerScrollFades
+        objectName: "readerScrollFades"
+        x: msgList.x
+        y: msgList.y
+        width: msgList.width
+        height: msgList.height
+        visible: !backend.hasMultiSelection && backend.selectedThreadId.length > 0
+        target: msgList
+        fadeColor: theme.background
+        showProgressBar: true
+        topFadeObjectName: "readerTopFade"
+        bottomFadeObjectName: "readerBottomFade"
+        progressBarObjectName: "readerProgressBar"
+    }
+
+    // Bulk Operations Panel (multi-selection)
+    Item {
+        id: bulkActionsPanel
+        objectName: "bulkActionsPanel"
+        anchors.fill: parent
+        visible: backend.hasMultiSelection
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 48, 540)
+            implicitHeight: bulkCol.implicitHeight + 40
+            radius: Math.min(4, theme.radius)
+            color: theme.surfaceMuted
+            border.color: theme.borderColor
+            border.width: 1
+
+            ColumnLayout {
+                id: bulkCol
+                anchors.fill: parent
+                anchors.margins: 20
+                spacing: 12
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("%Ln conversations selected", "", backend.selectedThreadCount)
+                    font.pixelSize: theme.textSize + 5
+                    font.bold: true
+                    color: theme.foreground
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Use Ctrl+Click or Shift+Click to adjust selection, or press Esc to clear.")
+                    font.pixelSize: theme.textSize
+                    color: theme.textMuted
+                    wrapMode: Text.Wrap
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    AccentButton {
+                        objectName: "bulkArchiveBtn"
+                        visible: !backend.selectedThreadsAllInTrash
+                        text: qsTr("Archive")
+                        onClicked: backend.archiveSelected()
+                    }
+                    AccentButton {
+                        objectName: "bulkRestoreBtn"
+                        visible: backend.selectedThreadsAnyInTrash
+                        text: qsTr("Restore")
+                        onClicked: backend.untrashSelected()
+                    }
+                    AccentButton {
+                        objectName: "bulkTrashBtn"
+                        text: backend.selectedThreadsAllInTrash ? qsTr("Delete Forever") : qsTr("Trash")
+                        onClicked: backend.trashSelected()
+                    }
+                    AccentButton {
+                        objectName: "bulkMarkReadBtn"
+                        visible: backend.selectedThreadsAnyUnread
+                        text: qsTr("Mark Read")
+                        onClicked: backend.markSelectedRead()
+                    }
+                    AccentButton {
+                        objectName: "bulkMarkUnreadBtn"
+                        visible: backend.selectedThreadsAnyRead
+                        text: qsTr("Mark Unread")
+                        onClicked: backend.markSelectedUnread()
+                    }
+                    AccentButton {
+                        objectName: "bulkStarBtn"
+                        visible: backend.selectedThreadsAnyUnstarred
+                        text: qsTr("Star")
+                        onClicked: backend.starSelected(true)
+                    }
+                    AccentButton {
+                        objectName: "bulkUnstarBtn"
+                        visible: backend.selectedThreadsAnyStarred
+                        text: qsTr("Unstar")
+                        onClicked: backend.starSelected(false)
+                    }
+                    Item {
+                        implicitWidth: bulkLabelsBtn.implicitWidth
+                        implicitHeight: bulkLabelsBtn.implicitHeight
+
+                        AccentButton {
+                            id: bulkLabelsBtn
+                            objectName: "bulkLabelsBtn"
+                            enabled: backend.selectedThreadsSameAccount
+                            opacity: enabled ? 1.0 : 0.5
+                            text: qsTr("Labels")
+                            onClicked: root.requestOpenLabelPicker()
+                        }
+
+                        HoverHandler {
+                            id: bulkLabelsHover
+                        }
+
+                        ToolTip.visible: bulkLabelsHover.hovered && !bulkLabelsBtn.enabled
+                        ToolTip.text: qsTr("Select conversations from one account to edit labels")
+                    }
+                    AccentButton {
+                        objectName: "bulkSpamBtn"
+                        text: qsTr("Spam")
+                        onClicked: backend.markSpamSelected()
+                    }
+                    AccentButton {
+                        objectName: "bulkClearSelectionBtn"
+                        flat: true
+                        text: qsTr("Clear Selection")
+                        onClicked: backend.clearMultiSelection()
+                    }
+                }
+            }
+        }
     }
 
     // Empty reading pane state
     Label {
         anchors.centerIn: parent
-        visible: backend.selectedThreadId.length === 0
+        visible: !backend.hasMultiSelection && backend.selectedThreadId.length === 0
         text: qsTr("Select a conversation to read")
         color: theme.textMuted
         font.pixelSize: theme.textSize + 1

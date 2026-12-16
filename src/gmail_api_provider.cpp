@@ -11,6 +11,7 @@
 #include <QSet>
 #include <QUrl>
 #include <algorithm>
+#include <memory>
 
 namespace {
 
@@ -111,6 +112,14 @@ QStringList filterUncachedThreadIds(const QJsonObject &thList, const DbStore *db
             missing << tid;
     }
     return missing;
+}
+
+MutationOutcome outcomeForApiFailure(const QString &err, bool authErr, bool netErr) {
+    if (authErr)
+        return {MutationOutcome::AuthError, err};
+    if (netErr)
+        return {MutationOutcome::RetryableError, err};
+    return {MutationOutcome::RejectedError, err};
 }
 
 } // namespace
@@ -925,18 +934,122 @@ void GmailApiProvider::downloadAttachment(const QString &attachmentId, const QSt
 }
 
 void GmailApiProvider::executeMutation(const OutboxOpRecord &op, std::function<void(const MutationOutcome &outcome)> cb) {
-    QSet<QString> threadIds;
-    if (m_db) {
-        for (const QString &rid : op.targetIds) {
-            const MessageRecord m = m_db->message(QString("%1::m::%2").arg(m_account.id, rid));
-            threadIds.insert(m.remoteThreadId.isEmpty() ? rid : m.remoteThreadId);
+    const QJsonObject payloadObj = QJsonDocument::fromJson(op.payloadJson.toUtf8()).object();
+
+    if (op.opType == "mark_mailbox_read") {
+        QString mailboxRemoteId = payloadObj.value("mailboxRemoteId").toString();
+        if (mailboxRemoteId.isEmpty())
+            mailboxRemoteId = op.targetIds.value(0);
+        if (mailboxRemoteId.isEmpty()) {
+            cb({MutationOutcome::RejectedError, QStringLiteral("Missing target mailbox for mark_mailbox_read.")});
+            return;
         }
-    } else {
-        for (const QString &rid : op.targetIds)
-            threadIds.insert(rid);
+
+        struct MarkMailboxReadState {
+            QSet<QString> seenIds;
+            int iterations = 0;
+        };
+        static constexpr int kMaxIterations = 50;
+        auto state = std::make_shared<MarkMailboxReadState>();
+        auto step = std::make_shared<std::function<void()>>();
+
+        QString queryPath = QString("/messages?labelIds=%1&labelIds=UNREAD&maxResults=500")
+                                .arg(QString::fromUtf8(QUrl::toPercentEncoding(mailboxRemoteId)));
+        if (mailboxRemoteId == "TRASH" || mailboxRemoteId == "SPAM")
+            queryPath += QStringLiteral("&includeSpamTrash=true");
+
+        *step = [this, queryPath, state, step, cb]() mutable {
+            if (state->iterations >= kMaxIterations) {
+                auto doneCb = std::move(cb);
+                *step = nullptr;
+                doneCb({MutationOutcome::Succeeded, {}});
+                return;
+            }
+
+            apiRequest("GET", queryPath, {},
+                       [this, state, step, cb](bool ok, int, const QJsonObject &obj,
+                                               const QString &err, bool authErr, bool netErr) mutable {
+                           if (!ok) {
+                               auto doneCb = std::move(cb);
+                               *step = nullptr;
+                               doneCb(outcomeForApiFailure(err, authErr, netErr));
+                               return;
+                           }
+
+                           QJsonArray batchIds;
+                           for (const auto &v : obj.value("messages").toArray()) {
+                               const QString msgId = v.toObject().value("id").toString();
+                               if (!msgId.isEmpty() && !state->seenIds.contains(msgId)) {
+                                   state->seenIds.insert(msgId);
+                                   batchIds.append(msgId);
+                               }
+                           }
+
+                           if (batchIds.isEmpty() || state->iterations >= kMaxIterations) {
+                               auto doneCb = std::move(cb);
+                               *step = nullptr;
+                               doneCb({MutationOutcome::Succeeded, {}});
+                               return;
+                           }
+
+                           ++state->iterations;
+                           QJsonObject modBody;
+                           modBody.insert("ids", batchIds);
+                           modBody.insert("removeLabelIds", QJsonArray{"UNREAD"});
+                           const QByteArray rawBody = QJsonDocument(modBody).toJson(QJsonDocument::Compact);
+
+                           apiRequest("POST", "/messages/batchModify", rawBody,
+                                      [step, cb](bool okMod, int, const QJsonObject &,
+                                                 const QString &errMod, bool authErrMod, bool netErrMod) mutable {
+                                          if (!okMod) {
+                                              auto doneCb = std::move(cb);
+                                              *step = nullptr;
+                                              doneCb(outcomeForApiFailure(errMod, authErrMod, netErrMod));
+                                              return;
+                                          }
+                                          (*step)();
+                                      });
+                       });
+        };
+
+        (*step)();
+        return;
     }
 
-    const QJsonObject payloadObj = QJsonDocument::fromJson(op.payloadJson.toUtf8()).object();
+    QStringList threadIds;
+    QSet<QString> seenThreadIds;
+    const QJsonArray remoteThrArr = payloadObj.value("remoteThreadIds").toArray();
+    for (const auto &v : remoteThrArr) {
+        const QString tid = v.toString();
+        if (!tid.isEmpty() && !seenThreadIds.contains(tid)) {
+            seenThreadIds.insert(tid);
+            threadIds << tid;
+        }
+    }
+    if (threadIds.isEmpty()) {
+        if (m_db) {
+            for (const QString &rid : op.targetIds) {
+                const MessageRecord m = m_db->message(QString("%1::m::%2").arg(m_account.id, rid));
+                const QString tid = m.remoteThreadId.isEmpty() ? rid : m.remoteThreadId;
+                if (!tid.isEmpty() && !seenThreadIds.contains(tid)) {
+                    seenThreadIds.insert(tid);
+                    threadIds << tid;
+                }
+            }
+        } else {
+            for (const QString &rid : op.targetIds) {
+                if (!rid.isEmpty() && !seenThreadIds.contains(rid)) {
+                    seenThreadIds.insert(rid);
+                    threadIds << rid;
+                }
+            }
+        }
+    }
+    if (threadIds.isEmpty()) {
+        cb({MutationOutcome::Succeeded, {}});
+        return;
+    }
+
     const QString labelId = payloadObj.value("labelRemoteId").toString();
 
     QString method = "POST";
@@ -972,25 +1085,77 @@ void GmailApiProvider::executeMutation(const OutboxOpRecord &op, std::function<v
                                    ? QJsonDocument(bodyObj).toJson(QJsonDocument::Compact)
                                    : QByteArray();
 
-    auto remaining = std::make_shared<int>(threadIds.size());
-    auto finalOutcome = std::make_shared<MutationOutcome>(MutationOutcome{MutationOutcome::Succeeded, {}});
-
-    for (const QString &tid : threadIds) {
-        apiRequest(method, QString("/threads/%1%2").arg(tid, suffix), reqBody,
-                   [remaining, finalOutcome, cb](bool ok, int, const QJsonObject &,
-                                                 const QString &err, bool authErr, bool netErr) mutable {
-                       if (!ok && finalOutcome->status == MutationOutcome::Succeeded) {
-                           if (authErr)
-                               *finalOutcome = {MutationOutcome::AuthError, err};
-                           else if (netErr)
-                               *finalOutcome = {MutationOutcome::RetryableError, err};
-                           else
-                               *finalOutcome = {MutationOutcome::RejectedError, err};
-                       }
-                       if (--(*remaining) == 0)
-                           cb(*finalOutcome);
+    if (threadIds.size() == 1) {
+        apiRequest(method, QString("/threads/%1%2").arg(threadIds.first(), suffix), reqBody,
+                   [cb](bool ok, int, const QJsonObject &,
+                        const QString &err, bool authErr, bool netErr) mutable {
+                       cb(ok ? MutationOutcome{MutationOutcome::Succeeded, {}}
+                             : outcomeForApiFailure(err, authErr, netErr));
                    });
+        return;
     }
+
+    struct MutBatchState {
+        QStringList threadIds;
+        int nextIdx = 0;
+        int inFlight = 0;
+        qint64 nextLaunchAtMs = 0;
+        bool dispatchScheduled = false;
+        bool completed = false;
+        MutationOutcome finalOutcome{MutationOutcome::Succeeded, {}};
+    };
+
+    auto st = std::make_shared<MutBatchState>();
+    st->threadIds = threadIds;
+    const int spacingMs = isLoopbackApi() ? 0 : 250;
+    auto pump = std::make_shared<std::function<void()>>();
+
+    *pump = [this, st, method, suffix, reqBody, spacingMs, pump, cb]() mutable {
+        if (st->completed)
+            return;
+        if ((st->nextIdx >= st->threadIds.size() || st->finalOutcome.status != MutationOutcome::Succeeded)
+            && st->inFlight == 0) {
+            st->completed = true;
+            auto doneCb = std::move(cb);
+            const MutationOutcome outcome = st->finalOutcome;
+            *pump = nullptr;
+            doneCb(outcome);
+            return;
+        }
+        static constexpr int kMaxConcurrent = 3;
+        while (st->inFlight < kMaxConcurrent
+               && st->nextIdx < st->threadIds.size()
+               && st->finalOutcome.status == MutationOutcome::Succeeded) {
+            if (spacingMs > 0) {
+                const qint64 now = QDateTime::currentMSecsSinceEpoch();
+                if (now < st->nextLaunchAtMs) {
+                    if (!st->dispatchScheduled) {
+                        st->dispatchScheduled = true;
+                        const int waitMs = static_cast<int>(st->nextLaunchAtMs - now);
+                        QTimer::singleShot(waitMs, this, [st, pump]() {
+                            st->dispatchScheduled = false;
+                            if (!st->completed && *pump)
+                                (*pump)();
+                        });
+                    }
+                    break;
+                }
+                st->nextLaunchAtMs = now + spacingMs;
+            }
+
+            const QString tid = st->threadIds.at(st->nextIdx++);
+            st->inFlight++;
+            apiRequest(method, QString("/threads/%1%2").arg(tid, suffix), reqBody,
+                       [st, pump](bool ok, int, const QJsonObject &,
+                                  const QString &err, bool authErr, bool netErr) mutable {
+                           st->inFlight--;
+                           if (!ok && st->finalOutcome.status == MutationOutcome::Succeeded)
+                               st->finalOutcome = outcomeForApiFailure(err, authErr, netErr);
+                           (*pump)();
+                       });
+        }
+    };
+    (*pump)();
 }
 
 void GmailApiProvider::sendMessage(const DraftRecord &draft, const IdentityRecord &identity,

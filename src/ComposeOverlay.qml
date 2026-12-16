@@ -278,6 +278,15 @@ Popup {
                             anchors.fill: parent
                             clip: true
                             model: backend.correspondentModel
+                            boundsBehavior: Flickable.StopAtBounds
+
+                            FastWheelHandler {
+                                flickable: corrList
+                                wheelStep: 120
+                                touchpadScale: 1.4
+                            }
+
+                            ScrollBar.vertical: ThemedScrollBar {}
                             delegate: Rectangle {
                                 required property string display
                                 width: ListView.view.width
@@ -576,59 +585,75 @@ Popup {
                 anchors.margins: 1
                 spacing: 0
 
-                Flickable {
-                    id: bodyFlickable
-                    objectName: "composeBodyFlickable"
+                Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    clip: true
-                    contentWidth: width
-                    contentHeight: Math.max(height, bodyEditor.contentHeight + bodyEditor.topPadding + bodyEditor.bottomPadding)
-                    boundsBehavior: Flickable.StopAtBounds
-                    flickableDirection: Flickable.VerticalFlick
 
-                    function ensureCursorVisible(rect) {
-                        let maxY = Math.max(0, contentHeight - height)
-                        if (contentY > rect.y - 12)
-                            contentY = Math.max(0, rect.y - 12)
-                        else if (contentY + height < rect.y + rect.height + 12)
-                            contentY = Math.min(maxY, rect.y + rect.height + 12 - height)
+                    Flickable {
+                        id: bodyFlickable
+                        objectName: "composeBodyFlickable"
+                        anchors.fill: parent
+                        clip: true
+                        contentWidth: width
+                        contentHeight: Math.max(height, bodyEditor.contentHeight + bodyEditor.topPadding + bodyEditor.bottomPadding)
+                        boundsBehavior: Flickable.StopAtBounds
+                        flickableDirection: Flickable.VerticalFlick
+                        maximumFlickVelocity: 5000
+                        flickDeceleration: 1800
+
+                        FastWheelHandler {
+                            flickable: bodyFlickable
+                            wheelStep: 160
+                            touchpadScale: 1.5
+                        }
+
+                        function ensureCursorVisible(rect) {
+                            let maxY = Math.max(0, contentHeight - height)
+                            if (contentY > rect.y - 12)
+                                contentY = Math.max(0, rect.y - 12)
+                            else if (contentY + height < rect.y + rect.height + 12)
+                                contentY = Math.min(maxY, rect.y + rect.height + 12 - height)
+                        }
+
+                        onContentHeightChanged: {
+                            let maxY = Math.max(0, contentHeight - height)
+                            if (contentY > maxY)
+                                contentY = maxY
+                        }
+
+                        ScrollBar.vertical: ThemedScrollBar {
+                            id: bodyScrollBar
+                            objectName: "composeBodyScrollBar"
+                        }
+
+                        T.TextArea {
+                            id: bodyEditor
+                            objectName: "composeBodyEditor"
+                            width: bodyFlickable.width
+                            height: Math.max(bodyFlickable.height, contentHeight + topPadding + bottomPadding)
+                            textFormat: TextEdit.RichText
+                            wrapMode: TextEdit.Wrap
+                            selectByMouse: true
+                            persistentSelection: true
+                            padding: 12
+                            rightPadding: 18
+                            color: theme.foreground
+                            selectionColor: theme.accent
+                            selectedTextColor: theme.accentForeground
+                            font.pixelSize: theme.textSize
+                            Component.onCompleted: backend.composeEditor.attach(bodyEditor.textDocument)
+                            onCursorPositionChanged: if (!root.linkBarOpen) backend.composeEditor.updateCursor(cursorPosition, selectionStart, selectionEnd)
+                            onSelectionStartChanged: if (!root.linkBarOpen) backend.composeEditor.updateCursor(cursorPosition, selectionStart, selectionEnd)
+                            onSelectionEndChanged: if (!root.linkBarOpen) backend.composeEditor.updateCursor(cursorPosition, selectionStart, selectionEnd)
+                            onCursorRectangleChanged: bodyFlickable.ensureCursorVisible(cursorRectangle)
+                            onLinkActivated: function(link) { backend.openExternalLink(link) }
+                        }
                     }
 
-                    onContentHeightChanged: {
-                        let maxY = Math.max(0, contentHeight - height)
-                        if (contentY > maxY)
-                            contentY = maxY
-                    }
-
-                    ScrollBar.vertical: ScrollBar {
-                        id: bodyScrollBar
-                        objectName: "composeBodyScrollBar"
-                        policy: ScrollBar.AsNeeded
-                        interactive: true
-                    }
-
-                    T.TextArea {
-                        id: bodyEditor
-                        objectName: "composeBodyEditor"
-                        width: bodyFlickable.width
-                        height: Math.max(bodyFlickable.height, contentHeight + topPadding + bottomPadding)
-                        textFormat: TextEdit.RichText
-                        wrapMode: TextEdit.Wrap
-                        selectByMouse: true
-                        persistentSelection: true
-                        padding: 12
-                        rightPadding: 18
-                        color: theme.foreground
-                        selectionColor: theme.accent
-                        selectedTextColor: theme.accentForeground
-                        font.pixelSize: theme.textSize
-                        Component.onCompleted: backend.composeEditor.attach(bodyEditor.textDocument)
-                        onCursorPositionChanged: if (!root.linkBarOpen) backend.composeEditor.updateCursor(cursorPosition, selectionStart, selectionEnd)
-                        onSelectionStartChanged: if (!root.linkBarOpen) backend.composeEditor.updateCursor(cursorPosition, selectionStart, selectionEnd)
-                        onSelectionEndChanged: if (!root.linkBarOpen) backend.composeEditor.updateCursor(cursorPosition, selectionStart, selectionEnd)
-                        onCursorRectangleChanged: bodyFlickable.ensureCursorVisible(cursorRectangle)
-                        onLinkActivated: function(link) { backend.openExternalLink(link) }
+                    ScrollEdgeFades {
+                        anchors.fill: bodyFlickable
+                        target: bodyFlickable
+                        fadeColor: theme.surfaceMuted
                     }
                 }
 

@@ -15,6 +15,20 @@ Rectangle {
         clip: true
         model: backend.sidebarModel
         spacing: 1
+        boundsBehavior: Flickable.StopAtBounds
+        maximumFlickVelocity: 5000
+        flickDeceleration: 1800
+
+        FastWheelHandler {
+            flickable: sidebarList
+            wheelStep: 150
+            touchpadScale: 1.5
+        }
+
+        ScrollBar.vertical: ThemedScrollBar {
+            id: sidebarScrollBar
+            objectName: "sidebarScrollBar"
+        }
 
         delegate: Item {
             id: rowRoot
@@ -40,7 +54,7 @@ Rectangle {
             Rectangle {
                 anchors.fill: parent
                 anchors.leftMargin: 6
-                anchors.rightMargin: 6
+                anchors.rightMargin: sidebarScrollBar.overflows ? 12 : 6
                 radius: Math.min(4, theme.radius)
                 color: rowRoot.selected
                        ? theme.selectionBg
@@ -147,8 +161,16 @@ Rectangle {
                     anchors.fill: parent
                     hoverEnabled: true
                     enabled: !rowRoot.isSectionHeader
-                    onClicked: {
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onClicked: function(mouse) {
                         sidebarList.forceActiveFocus()
+                        if (mouse.button === Qt.RightButton) {
+                            if (!rowRoot.isSectionHeader && !rowRoot.isAccountHeader && rowRoot.scope.length > 0) {
+                                sidebarContextMenu.targetScope = rowRoot.scope
+                                sidebarContextMenu.popup(rowMouse, mouse.x, mouse.y)
+                            }
+                            return
+                        }
                         if (rowRoot.isAccountHeader)
                             backend.toggleAccountExpanded(rowRoot.accountId)
                         else if (rowRoot.scope.length > 0)
@@ -159,6 +181,12 @@ Rectangle {
         }
     }
 
+    ScrollEdgeFades {
+        anchors.fill: sidebarList
+        target: sidebarList
+        fadeColor: theme.surfaceMuted
+    }
+
     // Trailing 1px hairline
     Rectangle {
         anchors.top: parent.top
@@ -166,5 +194,47 @@ Rectangle {
         anchors.right: parent.right
         width: 1
         color: theme.borderColor
+    }
+
+    Menu {
+        id: sidebarContextMenu
+        objectName: "sidebarContextMenu"
+        property string targetScope: ""
+        padding: 4
+
+        background: Rectangle {
+            implicitWidth: 204
+            color: theme.surfaceRaised
+            border.color: theme.borderStrong
+            border.width: 1
+            radius: theme.radius
+        }
+
+        MenuItem {
+            id: markAllReadMenuItem
+            objectName: "markAllReadMenuItem"
+            implicitWidth: 196
+            implicitHeight: 32
+            height: 32
+            leftPadding: 12
+            rightPadding: 12
+            topPadding: 0
+            bottomPadding: 0
+            text: qsTr("Mark all as read")
+            onTriggered: backend.markScopeAllRead(sidebarContextMenu.targetScope)
+
+            contentItem: Label {
+                text: markAllReadMenuItem.text
+                font.pixelSize: theme.textSize
+                color: theme.foreground
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+
+            background: Rectangle {
+                color: markAllReadMenuItem.hovered || markAllReadMenuItem.highlighted ? theme.selectionBg : "transparent"
+                radius: Math.min(3, theme.radius)
+            }
+        }
     }
 }

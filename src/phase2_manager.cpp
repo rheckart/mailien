@@ -225,7 +225,8 @@ Phase2Manager::Phase2Manager(DbStore *db, SecretStore *secrets, SyncEngine *sync
       m_secrets(secrets),
       m_syncEngine(syncEngine),
       m_demoMode(demoMode),
-      m_calendarAnchorDate(QDate::currentDate().toString("yyyy-MM-dd")),
+      m_calendarTodayDate(QDate::currentDate().toString("yyyy-MM-dd")),
+      m_calendarAnchorDate(m_calendarTodayDate),
       m_trayService(demoMode, this) {
     if (m_db) {
         m_keepInTray = m_db->setting("keep_in_tray", "1") == "1";
@@ -236,7 +237,10 @@ Phase2Manager::Phase2Manager(DbStore *db, SecretStore *secrets, SyncEngine *sync
     connect(&m_trayService, &TrayService::availableChanged, this, [this](bool) {
         emit trayAvailableChanged();
     });
-    connect(&m_trayService, &TrayService::activateRequested, this, &Phase2Manager::showWindowRequested);
+    connect(&m_trayService, &TrayService::activateRequested, this, [this] {
+        refreshCurrentDate();
+        emit showWindowRequested();
+    });
     connect(&m_trayService, &TrayService::composeRequested, this, [this] {
         emit composeRequested();
         emit showWindowRequested();
@@ -256,6 +260,11 @@ Phase2Manager::Phase2Manager(DbStore *db, SecretStore *secrets, SyncEngine *sync
         QTimer::singleShot(3500, this, &Phase2Manager::checkRemindersNow);
     }
 
+    m_dateRolloverTimer.setInterval(30000);
+    connect(&m_dateRolloverTimer, &QTimer::timeout, this, [this] { refreshCurrentDate(); });
+    if (!isOffscreenRun())
+        m_dateRolloverTimer.start();
+
     refreshCalendars();
     refreshOccurrences();
     refreshAddressBooks();
@@ -264,6 +273,7 @@ Phase2Manager::Phase2Manager(DbStore *db, SecretStore *secrets, SyncEngine *sync
 }
 
 Phase2Manager::~Phase2Manager() {
+    m_dateRolloverTimer.stop();
     m_reminderTimer.stop();
     m_trayService.stop();
 }
@@ -416,6 +426,7 @@ void Phase2Manager::syncAccount(const QString &accountId) {
 void Phase2Manager::setActiveModule(int moduleIndex) {
     m_activeModule = moduleIndex;
     if (moduleIndex == 1) {
+        refreshCurrentDate();
         if (!m_calendarErrors.isEmpty()) {
             const auto it = m_calendarErrors.constBegin();
             emit errorBannerRequested(it.key(), it.value().message, it.value().needsReauth);
@@ -669,7 +680,29 @@ void Phase2Manager::calendarStepPeriod(int delta) {
 }
 
 void Phase2Manager::calendarGoToday() {
-    setCalendarAnchorDate(QDate::currentDate().toString("yyyy-MM-dd"));
+    const QDate today = QDate::currentDate();
+    refreshCurrentDate(today);
+    setCalendarAnchorDate(today.toString("yyyy-MM-dd"));
+}
+
+void Phase2Manager::refreshCurrentDate(const QDate &today) {
+    const QDate effectiveToday = today.isValid() ? today : QDate::currentDate();
+    const QString newTodayIso = effectiveToday.toString("yyyy-MM-dd");
+    if (newTodayIso == m_calendarTodayDate)
+        return;
+
+    const QString previousTodayIso = m_calendarTodayDate;
+    m_calendarTodayDate = newTodayIso;
+
+    bool anchorMoved = false;
+    if (m_calendarAnchorDate.isEmpty() || m_calendarAnchorDate == previousTodayIso) {
+        m_calendarAnchorDate = newTodayIso;
+        anchorMoved = true;
+    }
+
+    emit calendarViewChanged();
+    if (anchorMoved)
+        refreshOccurrences();
 }
 
 void Phase2Manager::toggleCalendarVisible(const QString &calendarId) {
@@ -684,6 +717,7 @@ void Phase2Manager::toggleCalendarVisible(const QString &calendarId) {
 }
 
 void Phase2Manager::syncCalendarsNow() {
+    refreshCurrentDate();
     if (m_demoMode) {
         emit toastRequested(QStringLiteral("Demo accounts up to date"));
         return;

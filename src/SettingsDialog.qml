@@ -116,13 +116,22 @@ Popup {
             // Tab 0: Accounts
             Item {
                 ScrollView {
+                    id: accountsSettingsScroll
                     anchors.fill: parent
                     anchors.margins: 20
                     contentWidth: availableWidth
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    ScrollBar.vertical: ThemedScrollBar {}
 
                     ColumnLayout {
                         width: parent.width
                         spacing: 16
+
+                        FastWheelHandler {
+                            flickable: accountsSettingsScroll.contentItem as Flickable
+                            wheelStep: 160
+                            touchpadScale: 1.5
+                        }
 
                         Label {
                             text: qsTr("Connected Accounts")
@@ -561,10 +570,12 @@ Popup {
                         clip: true
 
                         ScrollView {
+                            id: sigEditorScroll
                             anchors.fill: parent
                             anchors.margins: 1
                             contentWidth: availableWidth
                             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                            ScrollBar.vertical: ThemedScrollBar {}
 
                             T.TextArea {
                                 id: sigEditor
@@ -586,6 +597,13 @@ Popup {
                                     wrapMode: Text.Wrap
                                 }
                             }
+                        }
+
+                        FastWheelHandler {
+                            flickable: sigEditorScroll.contentItem as Flickable
+                            wheelStep: 120
+                            touchpadScale: 1.4
+                            chainAtBounds: true
                         }
                     }
 
@@ -791,13 +809,22 @@ Popup {
             // Tab 4: MCP Server
             Item {
                 ScrollView {
+                    id: mcpSettingsScroll
                     anchors.fill: parent
                     anchors.margins: 20
                     contentWidth: availableWidth
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    ScrollBar.vertical: ThemedScrollBar {}
 
                     ColumnLayout {
                         width: parent.width
                         spacing: 16
+
+                        FastWheelHandler {
+                            flickable: mcpSettingsScroll.contentItem as Flickable
+                            wheelStep: 160
+                            touchpadScale: 1.5
+                        }
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -1000,13 +1027,22 @@ Popup {
             // Tab 5: Scam Shield
             Item {
                 ScrollView {
+                    id: scamSettingsScroll
                     anchors.fill: parent
                     anchors.margins: 20
                     contentWidth: availableWidth
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    ScrollBar.vertical: ThemedScrollBar {}
 
                     ColumnLayout {
                         width: parent.width
                         spacing: 16
+
+                        FastWheelHandler {
+                            flickable: scamSettingsScroll.contentItem as Flickable
+                            wheelStep: 160
+                            touchpadScale: 1.5
+                        }
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -1319,13 +1355,22 @@ Popup {
                 objectName: "mailienProTab"
 
                 ScrollView {
+                    id: mailienProScroll
                     anchors.fill: parent
                     anchors.margins: 20
                     contentWidth: availableWidth
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    ScrollBar.vertical: ThemedScrollBar {}
 
                     ColumnLayout {
                         width: parent.width
                         spacing: 16
+
+                        FastWheelHandler {
+                            flickable: mailienProScroll.contentItem as Flickable
+                            wheelStep: 160
+                            touchpadScale: 1.5
+                        }
 
                         // Self-Hosted / Custom Cloud Server card (visible in both signed-out and signed-in views)
                         Rectangle {

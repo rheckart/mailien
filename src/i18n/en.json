@@ -3,6 +3,14 @@
   "%1  •  Status: %2  •  Last sync: %3": "%1  •  Status: %2  •  Last sync: %3",
   "%1 / %2 checks used (%3)": "%1 / %2 checks used (%3)",
   "%1 — Phase 2": "%1 — Phase 2",
+  "%Ln conversations selected": {
+    "one": "%Ln conversation selected",
+    "other": "%Ln conversations selected"
+  },
+  "%Ln messages": {
+    "one": "%Ln message",
+    "other": "%Ln messages"
+  },
   "%Ln new emails": {
     "one": "%Ln new email",
     "other": "%Ln new emails"
@@ -10,6 +18,10 @@
   "%Ln pending": {
     "one": "%Ln pending",
     "other": "%Ln pending"
+  },
+  "%Ln selected": {
+    "one": "%Ln selected",
+    "other": "%Ln selected"
   },
   "(No name)": "(No name)",
   "(no recipients)": "(no recipients)",
@@ -69,6 +81,10 @@
   "Apply or remove labels": "Apply or remove labels",
   "Archive": "Archive",
   "Archive conversation (keeps custom labels)": "Archive conversation (keeps custom labels)",
+  "Archived %Ln conversations": {
+    "one": "Archived %Ln conversation",
+    "other": "Archived %Ln conversations"
+  },
   "At start": "At start",
   "Attach File": "Attach File",
   "Attach Files": "Attach Files",
@@ -89,6 +105,7 @@
   "Birthday": "Birthday",
   "Block by default (Recommended)": "Block by default (Recommended)",
   "Bold (Ctrl+B)": "Bold (Ctrl+B)",
+  "Bottom": "Bottom",
   "Bulleted list": "Bulleted list",
   "Calendar": "Calendar",
   "Calendar Invitation": "Calendar Invitation",
@@ -105,6 +122,7 @@
   "Checking...": "Checking...",
   "Checkout opened in your browser. Waiting for confirmation...": "Checkout opened in your browser. Waiting for confirmation...",
   "Clear": "Clear",
+  "Clear Selection": "Clear Selection",
   "Clear formatting": "Clear formatting",
   "Clear search": "Clear search",
   "Client Secret": "Client Secret",
@@ -153,6 +171,10 @@
   "Default mail client restored": "Default mail client restored",
   "Delete": "Delete",
   "Delete Forever": "Delete Forever",
+  "Deleted %Ln conversations forever": {
+    "one": "Deleted %Ln conversation forever",
+    "other": "Deleted %Ln conversations forever"
+  },
   "Deletes cloud vault ciphertext and re-uploads from this device.": "Deletes cloud vault ciphertext and re-uploads from this device.",
   "Demo accounts up to date": "Demo accounts up to date",
   "Description": "Description",
@@ -198,6 +220,7 @@
   "Event title": "Event title",
   "Event title is required.": "Event title is required.",
   "Events": "Events",
+  "Extend selection": "Extend selection",
   "Failed to fetch JMAP messages.": "Failed to fetch JMAP messages.",
   "Failed to open billing portal.": "Failed to open billing portal.",
   "Failed to refresh account status.": "Failed to refresh account status.",
@@ -261,9 +284,12 @@
   "JMAP session does not advertise mail capabilities.": "JMAP session does not advertise mail capabilities.",
   "JMAP sync failed.": "JMAP sync failed.",
   "Job title": "Job title",
+  "Jump to bottom": "Jump to bottom",
+  "Jump to top": "Jump to top",
   "Keep running in Omarchy system tray on close": "Keep running in Omarchy system tray on close",
   "Keyboard Shortcuts": "Keyboard Shortcuts",
   "Labels": "Labels",
+  "Labels (%1 selected)": "Labels (%1 selected)",
   "Last name": "Last name",
   "Link": "Link",
   "Link text": "Link text",
@@ -292,6 +318,24 @@
   "Managed AI Scam Shield Quota": "Managed AI Scam Shield Quota",
   "Managed AI is not configured on the connected self-hosted server (local heuristics and BYOK AI remain active).": "Managed AI is not configured on the connected self-hosted server (local heuristics and BYOK AI remain active).",
   "Managed AI is not configured on this self-hosted server (local heuristics and BYOK AI remain active).": "Managed AI is not configured on this self-hosted server (local heuristics and BYOK AI remain active).",
+  "Mark Read": "Mark Read",
+  "Mark Unread": "Mark Unread",
+  "Mark all as read": "Mark all as read",
+  "Mark as read": "Mark as read",
+  "Mark as unread": "Mark as unread",
+  "Marked %Ln conversations as read": {
+    "one": "Marked %Ln conversation as read",
+    "other": "Marked %Ln conversations as read"
+  },
+  "Marked %Ln conversations as spam": {
+    "one": "Marked %Ln conversation as spam",
+    "other": "Marked %Ln conversations as spam"
+  },
+  "Marked %Ln conversations as unread": {
+    "one": "Marked %Ln conversation as unread",
+    "other": "Marked %Ln conversations as unread"
+  },
+  "Marked all in %1 as read": "Marked all in %1 as read",
   "Marked as scam and moved to Spam": "Marked as scam and moved to Spam",
   "Maybe": "Maybe",
   "Message not found.": "Message not found.",
@@ -307,7 +351,13 @@
   "Monthly": "Monthly",
   "Move to Spam": "Move to Spam",
   "Move to Trash (Delete forever when in Trash)": "Move to Trash (Delete forever when in Trash)",
+  "Moved %Ln conversations to Trash": {
+    "one": "Moved %Ln conversation to Trash",
+    "other": "Moved %Ln conversations to Trash"
+  },
   "Name": "Name",
+  "Near bottom": "Near bottom",
+  "Near top": "Near top",
   "Never": "Never",
   "New Contact": "New Contact",
   "New Event": "New Event",
@@ -377,6 +427,10 @@
   "Remove": "Remove",
   "Remove allowed sender": "Remove allowed sender",
   "Remove trusted sender": "Remove trusted sender",
+  "Removed star from %Ln conversations": {
+    "one": "Removed star from %Ln conversation",
+    "other": "Removed star from %Ln conversations"
+  },
   "Repeat": "Repeat",
   "Reply": "Reply",
   "Reply / Reply All / Forward": "Reply / Reply All / Forward",
@@ -385,6 +439,10 @@
   "Reset Cloud Sync Vault": "Reset Cloud Sync Vault",
   "Reset to Default": "Reset to Default",
   "Restore": "Restore",
+  "Restored %Ln conversations": {
+    "one": "Restored %Ln conversation",
+    "other": "Restored %Ln conversations"
+  },
   "Retry": "Retry",
   "Room, address, or video link": "Room, address, or video link",
   "Rotate Recovery Key": "Rotate Recovery Key",
@@ -410,10 +468,13 @@
   "Search mail": "Search mail",
   "Search mail (/)": "Search mail (/)",
   "Secondary Email": "Secondary Email",
+  "Select All": "Select All",
   "Select Google OAuth Client JSON": "Select Google OAuth Client JSON",
   "Select a contact to view details": "Select a contact to view details",
   "Select a conversation first.": "Select a conversation first.",
   "Select a conversation to read": "Select a conversation to read",
+  "Select all conversations": "Select all conversations",
+  "Select conversations from one account to edit labels": "Select conversations from one account to edit labels",
   "Self-Hosted": "Self-Hosted",
   "Self-Hosted Server": "Self-Hosted Server",
   "Self-hosted server active (%1 / %2 AI checks used this month).": "Self-hosted server active (%1 / %2 AI checks used this month).",
@@ -455,9 +516,14 @@
   "Signed out of Mailien Cloud": "Signed out of Mailien Cloud",
   "Signed-in Account": "Signed-in Account",
   "Spam": "Spam",
+  "Star": "Star",
   "Star (s)": "Star (s)",
   "Star / toggle unread": "Star / toggle unread",
   "Starred": "Starred",
+  "Starred %Ln conversations": {
+    "one": "Starred %Ln conversation",
+    "other": "Starred %Ln conversations"
+  },
   "Starts": "Starts",
   "Stdio Client Config (Recommended)": "Stdio Client Config (Recommended)",
   "Strikethrough": "Strikethrough",
@@ -489,14 +555,17 @@
   "Today": "Today",
   "Toggle sidebar": "Toggle sidebar",
   "Toggle sidebar ([)": "Toggle sidebar ([)",
+  "Top": "Top",
   "Trash": "Trash",
   "Trusted senders (Scam Shield allowlist)": "Trusted senders (Scam Shield allowlist)",
   "Underline (Ctrl+U)": "Underline (Ctrl+U)",
   "Unified": "Unified",
   "Unlock Vault": "Unlock Vault",
   "Unread": "Unread",
+  "Unstar": "Unstar",
   "Untitled Event": "Untitled Event",
   "Upgrade to Mailien Pro for zero-setup Managed AI Scam Shield (1,500 checks/mo) and end-to-end encrypted state sync across devices.": "Upgrade to Mailien Pro for zero-setup Managed AI Scam Shield (1,500 checks/mo) and end-to-end encrypted state sync across devices.",
+  "Use Ctrl+Click or Shift+Click to adjust selection, or press Esc to clear.": "Use Ctrl+Click or Shift+Click to adjust selection, or press Esc to clear.",
   "Use your own Google Cloud Desktop OAuth client JSON so Google never blocks sign-in. Enable Gmail API (and Calendar/People APIs if checked).": "Use your own Google Cloud Desktop OAuth client JSON so Google never blocks sign-in. Enable Gmail API (and Calendar/People APIs if checked).",
   "Uses a Fastmail API Token (Settings → Privacy & Security → Manage API tokens) for full labels and instant JMAP push. Add an optional App Password for Phase 2 Calendar/Contacts.": "Uses a Fastmail API Token (Settings → Privacy & Security → Manage API tokens) for full labels and instant JMAP push. Add an optional App Password for Phase 2 Calendar/Contacts.",
   "Vault unlocked  •  Seq: %1  •  Key version: v%2  •  Last sync: %3": "Vault unlocked  •  Seq: %1  •  Key version: v%2  •  Last sync: %3",
@@ -533,5 +602,6 @@
   "trash": "trash",
   "you@example.com": "you@example.com",
   "you@fastmail.com": "you@fastmail.com",
-  "you@gmail.com": "you@gmail.com"
+  "you@gmail.com": "you@gmail.com",
+  "— End of list —": "— End of list —"
 }

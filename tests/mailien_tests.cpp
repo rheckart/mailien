@@ -3167,6 +3167,91 @@ private slots:
             ddMgr.setCalendarDeduplicateEvents(false);
             QCOMPARE(occModel->rowCount(), rawCount);
         }
+
+        // Phase2Manager calendar date rollover across midnight / month boundary
+        {
+            QTemporaryDir rollDir;
+            QVERIFY(rollDir.isValid());
+            DbStore rollDb(rollDir.path() + "/rollover.sqlite");
+            QVERIFY(rollDb.open());
+
+            AccountRecord acc;
+            acc.id = "roll_acc";
+            acc.provider = "fastmail_jmap";
+            acc.email = "roll@example.com";
+            QVERIFY(rollDb.upsertAccount(acc));
+
+            CalendarRecord cal;
+            cal.id = "roll_acc::cal::default";
+            cal.accountId = acc.id;
+            cal.remoteId = "/cal/default/";
+            cal.name = "Calendar";
+            cal.color = "#529972";
+            cal.visible = true;
+            cal.isDefault = true;
+            QVERIFY(rollDb.upsertCalendars(acc.id, {cal}));
+
+            auto makeLocalMs = [](int y, int mo, int d, int h, int mi) {
+                return QDateTime(QDate(y, mo, d), QTime(h, mi), QTimeZone::LocalTime).toMSecsSinceEpoch();
+            };
+
+            CalendarEventRecord dec31Ev;
+            dec31Ev.id = cal.id + "::ev::dec31";
+            dec31Ev.accountId = acc.id;
+            dec31Ev.calendarId = cal.id;
+            dec31Ev.uid = "uid-dec31@test";
+            dec31Ev.title = "New Year's Eve";
+            dec31Ev.startMs = makeLocalMs(2026, 12, 31, 18, 0);
+            dec31Ev.endMs = makeLocalMs(2026, 12, 31, 19, 0);
+
+            CalendarEventRecord jan1Ev;
+            jan1Ev.id = cal.id + "::ev::jan1";
+            jan1Ev.accountId = acc.id;
+            jan1Ev.calendarId = cal.id;
+            jan1Ev.uid = "uid-jan1@test";
+            jan1Ev.title = "New Year's Day";
+            jan1Ev.startMs = makeLocalMs(2027, 1, 1, 10, 0);
+            jan1Ev.endMs = makeLocalMs(2027, 1, 1, 11, 0);
+
+            QVERIFY(rollDb.upsertCalendarEvents(acc.id, cal.id, {dec31Ev, jan1Ev}, true));
+
+            InMemorySecretStore rollSecrets;
+            SyncEngine rollSync(&rollDb, &rollSecrets);
+            Phase2Manager rollMgr(&rollDb, &rollSecrets, &rollSync, true);
+            auto *occModel = qobject_cast<CalendarOccurrencesModel *>(rollMgr.calendarOccurrencesModel());
+            QVERIFY(occModel);
+
+            // Start tracking 2026-12-31 in agenda mode
+            rollMgr.setCalendarViewMode("agenda");
+            rollMgr.refreshCurrentDate(QDate(2026, 12, 31));
+            rollMgr.setCalendarAnchorDate("2026-12-31");
+            QCOMPARE(rollMgr.calendarTodayDate(), QString("2026-12-31"));
+            QCOMPARE(rollMgr.calendarAnchorDate(), QString("2026-12-31"));
+            QCOMPARE(occModel->rowCount(), 2);
+
+            QSignalSpy viewSpy(&rollMgr, &Phase2Manager::calendarViewChanged);
+
+            // Calling refreshCurrentDate with the same date is a no-op
+            rollMgr.refreshCurrentDate(QDate(2026, 12, 31));
+            QCOMPARE(viewSpy.count(), 0);
+
+            // Roll over midnight to 2027-01-01 while anchor is tracking today:
+            // both calendarTodayDate and calendarAnchorDate advance and occurrences refresh
+            rollMgr.refreshCurrentDate(QDate(2027, 1, 1));
+            QCOMPARE(viewSpy.count(), 1);
+            QCOMPARE(rollMgr.calendarTodayDate(), QString("2027-01-01"));
+            QCOMPARE(rollMgr.calendarAnchorDate(), QString("2027-01-01"));
+            QCOMPARE(occModel->rowCount(), 1);
+            QCOMPARE(occModel->occurrences().first().title, QString("New Year's Day"));
+
+            // If user explicitly navigated to another date, rollover updates today without moving anchor
+            rollMgr.setCalendarAnchorDate("2027-01-10");
+            viewSpy.clear();
+            rollMgr.refreshCurrentDate(QDate(2027, 1, 2));
+            QCOMPARE(viewSpy.count(), 1);
+            QCOMPARE(rollMgr.calendarTodayDate(), QString("2027-01-02"));
+            QCOMPARE(rollMgr.calendarAnchorDate(), QString("2027-01-10"));
+        }
     }
 
     void phase2QmlModulesAndRsvp() {
@@ -3298,6 +3383,52 @@ private slots:
         const QString todayIso = QDate::currentDate().toString("yyyy-MM-dd");
         QTest::keyClick(window, 't');
         QTRY_COMPARE(backend.calendarAnchorDate(), todayIso);
+
+        // Verify CalendarView's reactive todayIso / anchorDateIso / weekDays update on date rollover
+        {
+            QQuickItem *calView = findQuickItem(window->contentItem(), "calendarView");
+            QVERIFY(calView);
+            QCOMPARE(calView->property("todayIso").toString(), todayIso);
+            QCOMPARE(calView->property("anchorDateIso").toString(), todayIso);
+
+            const QDate tomorrow = QDate::currentDate().addDays(1);
+            const QString tomorrowIso = tomorrow.toString("yyyy-MM-dd");
+            backend.refreshCurrentDateForTest(tomorrow);
+            QTRY_COMPARE(calView->property("todayIso").toString(), tomorrowIso);
+            QCOMPARE(calView->property("anchorDateIso").toString(), tomorrowIso);
+            QCOMPARE(calView->property("miniMonthIso").toString(), tomorrowIso.left(7) + "-01");
+
+            const QVariantList weekDays = calView->property("weekDays").toList();
+            QCOMPARE(weekDays.size(), 7);
+            bool foundTomorrowAsToday = false;
+            for (const QVariant &v : weekDays) {
+                const QVariantMap dayMap = v.toMap();
+                if (dayMap.value("iso").toString() == tomorrowIso) {
+                    QVERIFY(dayMap.value("isToday").toBool());
+                    QVERIFY(dayMap.value("isAnchor").toBool());
+                    foundTomorrowAsToday = true;
+                } else {
+                    QVERIFY(!dayMap.value("isToday").toBool());
+                }
+            }
+            QVERIFY(foundTomorrowAsToday);
+
+            // Navigate away from today, then roll forward again: todayIso moves, anchorDateIso stays
+            const QDate customAnchor = tomorrow.addDays(5);
+            const QString customAnchorIso = customAnchor.toString("yyyy-MM-dd");
+            backend.setCalendarAnchorDate(customAnchorIso);
+            const QDate dayAfter = tomorrow.addDays(1);
+            const QString dayAfterIso = dayAfter.toString("yyyy-MM-dd");
+            backend.refreshCurrentDateForTest(dayAfter);
+            QTRY_COMPARE(calView->property("todayIso").toString(), dayAfterIso);
+            QCOMPARE(calView->property("anchorDateIso").toString(), customAnchorIso);
+
+            // Restore to actual today for remaining checks
+            backend.refreshCurrentDateForTest(QDate::currentDate());
+            backend.calendarGoToday();
+            QTRY_COMPARE(calView->property("todayIso").toString(), todayIso);
+            QTRY_COMPARE(calView->property("anchorDateIso").toString(), todayIso);
+        }
 
         QTest::keyClick(window, 'n');
         QTRY_VERIFY(backend.eventEditorOpen());
@@ -5600,6 +5731,801 @@ private slots:
         QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.join('\n')));
     }
 
+    void multiSelectAndBulkOperations() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        DbStore db(":memory:");
+        QVERIFY(db.open());
+        InMemorySecretStore secrets;
+        Backend backend(&theme, &db, &secrets, nullptr, true, false);
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        auto findItem = [&](const QString &name) -> QQuickItem * {
+            std::function<QQuickItem *(QQuickItem *)> walk = [&](QQuickItem *p) -> QQuickItem * {
+                if (!p)
+                    return nullptr;
+                if (p->objectName() == name)
+                    return p;
+                for (auto *c : p->childItems()) {
+                    if (auto *found = walk(c))
+                        return found;
+                }
+                return nullptr;
+            };
+            return walk(window->contentItem());
+        };
+
+        auto findThreadDelegate = [&](const QString &threadId) -> QQuickItem * {
+            QQuickItem *threadList = findItem("threadList");
+            if (!threadList)
+                return nullptr;
+            QQuickItem *contentItem = threadList->property("contentItem").value<QQuickItem *>();
+            if (!contentItem)
+                return nullptr;
+            for (auto *c : contentItem->childItems()) {
+                if (c->isVisible() && c->property("threadId").toString() == threadId)
+                    return c;
+            }
+            return nullptr;
+        };
+
+        auto clickItem = [&](QQuickItem *item, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+            QVERIFY(item);
+            QTest::qWait(25);
+            QTRY_VERIFY(item->isVisible() && item->width() > 0 && item->height() > 0);
+            const QPointF pt = item->mapToScene(QPointF(item->width() / 2.0, item->height() / 2.0));
+            QTest::mouseClick(window, Qt::LeftButton, mods, pt.toPoint());
+            QCoreApplication::processEvents();
+        };
+
+        auto *tlModel = qobject_cast<QAbstractItemModel *>(backend.threadListModel());
+        QVERIFY(tlModel);
+        QSignalSpy tlResetSpy(tlModel, &QAbstractItemModel::modelReset);
+
+        QQuickItem *bulkPanel = findItem("bulkActionsPanel");
+        QQuickItem *selectionBar = findItem("selectionBar");
+        QVERIFY(bulkPanel && selectionBar);
+        QVERIFY(!bulkPanel->isVisible());
+        QVERIFY(!selectionBar->isVisible());
+
+        // Demo unified:inbox order: fm_t1 (read on startup), gm_t1 (unread), fm_t2 (unread), fm_t5 (unread), gm_t2 (read)
+        const QString t0 = QStringLiteral("demo_fastmail::t::fm_t1");
+        const QString t1 = QStringLiteral("demo_gmail::t::gm_t1");
+        const QString t2 = QStringLiteral("demo_fastmail::t::fm_t2");
+        const QString t3 = QStringLiteral("demo_fastmail::t::fm_t5");
+        const QString t4 = QStringLiteral("demo_gmail::t::gm_t2");
+        QCOMPARE(tlModel->rowCount(), 5);
+        QCOMPARE(backend.selectedThreadId(), t0);
+        QVERIFY(db.thread(t1).unreadCount > 0);
+        QVERIFY(db.thread(t2).unreadCount > 0);
+        QVERIFY(db.thread(t3).unreadCount > 0);
+
+        // 1. Ctrl+Click selects multiple threads WITHOUT auto-marking unread threads as read
+        QQuickItem *del2 = findThreadDelegate(t2);
+        QVERIFY(del2);
+        clickItem(del2, Qt::ControlModifier);
+        QTRY_VERIFY(backend.hasMultiSelection());
+        QCOMPARE(backend.selectedThreadIds(), (QStringList{t0, t2}));
+        QVERIFY(db.thread(t2).unreadCount > 0);
+        QTRY_VERIFY(bulkPanel->isVisible());
+        QTRY_VERIFY(selectionBar->isVisible());
+        QCOMPARE(tlResetSpy.count(), 0);
+
+        // Ctrl+Click again toggles off cleanly
+        clickItem(del2, Qt::ControlModifier);
+        QTRY_VERIFY(!backend.hasMultiSelection());
+        QCOMPARE(backend.selectedThreadIds(), (QStringList{t0}));
+        QVERIFY(!bulkPanel->isVisible());
+        QVERIFY(!selectionBar->isVisible());
+
+        // 2. Shift+Click selects contiguous range from anchor and preserves anchor across repeated Shift+Clicks
+        QQuickItem *del1 = findThreadDelegate(t1);
+        QQuickItem *del3 = findThreadDelegate(t3);
+        QQuickItem *del4 = findThreadDelegate(t4);
+        QVERIFY(del1 && del3 && del4);
+
+        // Click row 0 cleanly, Shift+Click row 3 -> [0, 1, 2, 3], then Shift+Click row 1 -> anchor stays at row 0 -> [0, 1]
+        clickItem(findThreadDelegate(t0));
+        clickItem(del3, Qt::ShiftModifier);
+        QCOMPARE(backend.selectedThreadIds(), (QStringList{t0, t1, t2, t3}));
+        QVERIFY(db.thread(t1).unreadCount > 0);
+        QVERIFY(db.thread(t2).unreadCount > 0);
+        QVERIFY(db.thread(t3).unreadCount > 0);
+
+        clickItem(del1, Qt::ShiftModifier);
+        QCOMPARE(backend.selectedThreadIds(), (QStringList{t0, t1}));
+        QVERIFY(db.thread(t1).unreadCount > 0);
+
+        // Ctrl+Shift+Click (additive = true) unions ranges:
+        // Start on t0, Ctrl+Click t2 (sets anchor = t2, selected = {t0, t2}), then Ctrl+Shift+Click t4 -> unions {t0, t2} with [2..4] = {t0, t2, t3, t4}
+        clickItem(findThreadDelegate(t0));
+        clickItem(del2, Qt::ControlModifier);
+        clickItem(del4, Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(backend.selectedThreadIds(), (QStringList{t0, t2, t3, t4}));
+        QVERIFY(db.thread(t2).unreadCount > 0);
+        QVERIFY(db.thread(t3).unreadCount > 0);
+
+        // 3. Ctrl+A selects all visible threads without marking unread threads read
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QTRY_COMPARE(backend.selectedThreadCount(), 5);
+        QVERIFY(db.thread(t1).unreadCount > 0);
+        QVERIFY(db.thread(t2).unreadCount > 0);
+        QVERIFY(db.thread(t3).unreadCount > 0);
+        QCOMPARE(tlResetSpy.count(), 0);
+
+        // Verify selectionBar buttons ("Clear" and "Select All") with 0 model resets
+        QQuickItem *clearSelectionBtn = findItem("clearSelectionBtn");
+        QQuickItem *selectAllBtn = findItem("selectAllBtn");
+        QVERIFY(clearSelectionBtn && selectAllBtn);
+        clickItem(clearSelectionBtn);
+        QTRY_VERIFY(!backend.hasMultiSelection());
+        QCOMPARE(backend.selectedThreadCount(), 1);
+        QCOMPARE(tlResetSpy.count(), 0);
+
+        // 4. Escape clears multi-selection back to single thread without clearing active search
+        QQuickItem *searchField = findItem("searchField");
+        QVERIFY(searchField);
+        searchField->setProperty("text", QString("Clara"));
+        QTRY_COMPARE(backend.searchQuery(), QString("Clara"));
+        QCOMPARE(tlModel->rowCount(), 3); // fm_t6 (draft), fm_t2, fm_t5
+        searchField->setFocus(false);
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QTRY_COMPARE(backend.selectedThreadCount(), 3);
+        QVERIFY(backend.hasMultiSelection());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!backend.hasMultiSelection());
+        QCOMPARE(backend.selectedThreadCount(), 1);
+        QCOMPARE(backend.searchQuery(), QString("Clara"));
+        QCOMPARE(searchField->property("text").toString(), QString("Clara"));
+        QVERIFY(db.thread(t2).unreadCount > 0);
+        QVERIFY(db.thread(t3).unreadCount > 0);
+
+        // Clear search and verify single selection remains coherent
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(backend.searchQuery(), QString());
+        QCOMPARE(tlModel->rowCount(), 5);
+        // Also check single-selected t0 survives search hide/restore coherently
+        clickItem(findThreadDelegate(t0));
+        QCOMPARE(backend.selectedThreadIds(), (QStringList{t0}));
+        searchField->setProperty("text", QString("Clara"));
+        QTRY_COMPARE(tlModel->rowCount(), 3);
+        QCOMPARE(backend.selectedThreadCount(), 0);
+        searchField->setProperty("text", QString());
+        QTRY_COMPARE(tlModel->rowCount(), 5);
+        QCOMPARE(backend.selectedThreadIds(), (QStringList{t0}));
+        tlResetSpy.clear();
+
+        // 5. Shift+J / Shift+K extends/contracts selection without marking read
+        clickItem(findThreadDelegate(t0));
+        QCOMPARE(backend.selectedThreadIds(), (QStringList{t0}));
+        QTest::keyClick(window, Qt::Key_J, Qt::ShiftModifier);
+        QTRY_COMPARE(backend.selectedThreadIds(), (QStringList{t0, t1}));
+        QTest::keyClick(window, Qt::Key_J, Qt::ShiftModifier);
+        QTRY_COMPARE(backend.selectedThreadIds(), (QStringList{t0, t1, t2}));
+        QTest::keyClick(window, Qt::Key_K, Qt::ShiftModifier);
+        QTRY_COMPARE(backend.selectedThreadIds(), (QStringList{t0, t1}));
+        QVERIFY(db.thread(t1).unreadCount > 0);
+        QVERIFY(db.thread(t2).unreadCount > 0);
+
+        // 6. Mixed-account selection disables label editing
+        QQuickItem *bulkLabelsBtn = findItem("bulkLabelsBtn");
+        QVERIFY(bulkLabelsBtn);
+        QVERIFY(!backend.selectedThreadsSameAccount());
+        QVERIFY(!bulkLabelsBtn->isEnabled());
+
+        // Select two same-account Fastmail threads: t2 (Travel, unread, unstarred) & t3 (Work, unread, unstarred)
+        clickItem(findThreadDelegate(t2), Qt::ControlModifier);
+        clickItem(findThreadDelegate(t3), Qt::ControlModifier);
+        clickItem(findThreadDelegate(t0), Qt::ControlModifier);
+        clickItem(findThreadDelegate(t1), Qt::ControlModifier);
+        QCOMPARE(backend.selectedThreadIds(), (QStringList{t2, t3}));
+        QVERIFY(backend.selectedThreadsSameAccount());
+        QVERIFY(bulkLabelsBtn->isEnabled());
+
+        // 7. Bulk Mark Read & Mark Unread
+        QQuickItem *bulkMarkReadBtn = findItem("bulkMarkReadBtn");
+        QQuickItem *bulkMarkUnreadBtn = findItem("bulkMarkUnreadBtn");
+        QVERIFY(bulkMarkReadBtn && bulkMarkUnreadBtn);
+        QVERIFY(bulkMarkReadBtn->isVisible());
+        clickItem(bulkMarkReadBtn);
+        QTRY_COMPARE(db.thread(t2).unreadCount, 0);
+        QCOMPARE(db.thread(t3).unreadCount, 0);
+        QVERIFY(backend.selectedThreadsAnyRead());
+        QVERIFY(!backend.selectedThreadsAnyUnread());
+        QVERIFY(bulkMarkUnreadBtn->isVisible());
+
+        clickItem(bulkMarkUnreadBtn);
+        QTRY_VERIFY(db.thread(t2).unreadCount > 0);
+        QVERIFY(db.thread(t3).unreadCount > 0);
+        QVERIFY(backend.selectedThreadsAnyUnread());
+
+        // 8. Bulk Star & Unstar
+        QQuickItem *bulkStarBtn = findItem("bulkStarBtn");
+        QQuickItem *bulkUnstarBtn = findItem("bulkUnstarBtn");
+        QVERIFY(bulkStarBtn && bulkUnstarBtn);
+        QVERIFY(bulkStarBtn->isVisible());
+        clickItem(bulkStarBtn);
+        QTRY_VERIFY(db.thread(t2).isStarred);
+        QVERIFY(db.thread(t3).isStarred);
+        QVERIFY(bulkUnstarBtn->isVisible());
+
+        clickItem(bulkUnstarBtn);
+        QTRY_VERIFY(!db.thread(t2).isStarred);
+        QVERIFY(!db.thread(t3).isStarred);
+
+        // 9. Bulk Tristate Labels: t2 has Travel, t3 has Work -> Work is PartiallyChecked (1) -> click adds to all (2) -> click removes from all (0)
+        auto *lpModel = qobject_cast<QAbstractItemModel *>(backend.labelPickerModel());
+        QVERIFY(lpModel);
+        auto checkStateForRemote = [&](const QString &rid) -> int {
+            for (int i = 0; i < lpModel->rowCount(); ++i) {
+                const QModelIndex idx = lpModel->index(i, 0);
+                if (lpModel->data(idx, LabelPickerModel::RemoteIdRole).toString() == rid)
+                    return lpModel->data(idx, LabelPickerModel::CheckStateRole).toInt();
+            }
+            return -1;
+        };
+        QCOMPARE(checkStateForRemote("fm_work"), 1);
+        QCOMPARE(checkStateForRemote("fm_travel"), 1);
+        QCOMPARE(checkStateForRemote("fm_receipts"), 0);
+
+        clickItem(bulkLabelsBtn);
+        auto *labelPicker = window->findChild<QObject *>("labelPicker");
+        QVERIFY(labelPicker);
+        QTRY_VERIFY(labelPicker->property("opened").toBool());
+
+        backend.toggleLabelOnSelected("fm_work");
+        QTRY_COMPARE(checkStateForRemote("fm_work"), 2);
+        auto hasLabel = [](const ThreadRecord &tr, const QString &rid) {
+            for (const auto &lb : tr.labels)
+                if (lb.remoteId == rid)
+                    return true;
+            return false;
+        };
+        QVERIFY(hasLabel(db.thread(t2), "fm_work"));
+        QVERIFY(hasLabel(db.thread(t3), "fm_work"));
+
+        backend.toggleLabelOnSelected("fm_work");
+        QTRY_COMPARE(checkStateForRemote("fm_work"), 0);
+        QVERIFY(!hasLabel(db.thread(t2), "fm_work"));
+        QVERIFY(!hasLabel(db.thread(t3), "fm_work"));
+
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!labelPicker->property("visible").toBool());
+        QCOMPARE(tlResetSpy.count(), 0);
+
+        // 10. Bulk Archive (removes from Inbox while preserving custom labels)
+        // Select t0 (has fm_work + fm_releases) and t2 (has fm_travel)
+        clickItem(findThreadDelegate(t0));
+        clickItem(findThreadDelegate(t2), Qt::ControlModifier);
+        QCOMPARE(backend.selectedThreadIds(), (QStringList{t0, t2}));
+        QQuickItem *bulkArchiveBtn = findItem("bulkArchiveBtn");
+        QVERIFY(bulkArchiveBtn && bulkArchiveBtn->isVisible());
+        clickItem(bulkArchiveBtn);
+        QTRY_COMPARE(tlModel->rowCount(), 3); // t1, t3, t4 remain in Inbox
+        QVERIFY(!hasLabel(db.thread(t0), "fm_inbox"));
+        QVERIFY(hasLabel(db.thread(t0), "fm_work"));
+        QVERIFY(hasLabel(db.thread(t0), "fm_releases"));
+        QVERIFY(!hasLabel(db.thread(t2), "fm_inbox"));
+        QVERIFY(hasLabel(db.thread(t2), "fm_travel"));
+
+        // 11. Bulk Trash & Restore & Purge
+        clickItem(findThreadDelegate(t3));
+        clickItem(findThreadDelegate(t4), Qt::ControlModifier);
+        QCOMPARE(backend.selectedThreadIds(), (QStringList{t3, t4}));
+        QQuickItem *bulkTrashBtn = findItem("bulkTrashBtn");
+        QVERIFY(bulkTrashBtn);
+        clickItem(bulkTrashBtn);
+        QTRY_COMPARE(tlModel->rowCount(), 1); // Only t1 left in Inbox
+        QVERIFY(hasLabel(db.thread(t3), "fm_trash"));
+        QVERIFY(hasLabel(db.thread(t4), "TRASH"));
+
+        // Switch to unified:trash, select t3 & t4, Restore back to Inbox
+        backend.selectScope("unified:trash");
+        QTRY_COMPARE(tlModel->rowCount(), 3); // fm_t4, t3, t4
+        clickItem(findThreadDelegate(t3));
+        clickItem(findThreadDelegate(t4), Qt::ControlModifier);
+        QVERIFY(backend.selectedThreadsAllInTrash());
+        QQuickItem *bulkRestoreBtn = findItem("bulkRestoreBtn");
+        QVERIFY(bulkRestoreBtn && bulkRestoreBtn->isVisible());
+        clickItem(bulkRestoreBtn);
+        QTRY_COMPARE(tlModel->rowCount(), 1); // Only fm_t4 left in Trash
+        QVERIFY(hasLabel(db.thread(t3), "fm_inbox"));
+        QVERIFY(hasLabel(db.thread(t4), "INBOX"));
+
+        // Move back to Trash and Purge forever
+        backend.selectScope("unified:inbox");
+        QTRY_COMPARE(tlModel->rowCount(), 3);
+        clickItem(findThreadDelegate(t3));
+        clickItem(findThreadDelegate(t4), Qt::ControlModifier);
+        clickItem(bulkTrashBtn);
+        QTRY_COMPARE(tlModel->rowCount(), 1);
+
+        backend.selectScope("unified:trash");
+        QTRY_COMPARE(tlModel->rowCount(), 3);
+        clickItem(findThreadDelegate(t3));
+        clickItem(findThreadDelegate(t4), Qt::ControlModifier);
+        QCOMPARE(bulkTrashBtn->property("text").toString(), QString("Delete Forever"));
+        clickItem(bulkTrashBtn);
+        QTRY_COMPARE(tlModel->rowCount(), 1);
+        QVERIFY(db.thread(t3).id.isEmpty());
+        QVERIFY(db.thread(t4).id.isEmpty());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void sidebarRightClickMarkAllReadAndProviders() {
+        // 1. QML right-click flow on demo seed
+        {
+            QTemporaryDir dir;
+            Translator translator(dir.path() + "/language");
+            QCoreApplication::installTranslator(&translator);
+            Theme theme(dir.path());
+            DbStore db(":memory:");
+            QVERIFY(db.open());
+            InMemorySecretStore secrets;
+            Backend backend(&theme, &db, &secrets, nullptr, true, false);
+
+            QQmlApplicationEngine engine;
+            QStringList warnings;
+            connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+                for (const auto &error : errors)
+                    warnings << error.toString();
+            });
+            engine.rootContext()->setContextProperty("translator", &translator);
+            engine.rootContext()->setContextProperty("theme", &theme);
+            engine.rootContext()->setContextProperty("backend", &backend);
+            engine.load(QUrl("qrc:/Main.qml"));
+            QVERIFY(!engine.rootObjects().isEmpty());
+            auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+            QVERIFY(window);
+            QVERIFY(QTest::qWaitForWindowExposed(window));
+            window->requestActivate();
+            QVERIFY(QTest::qWaitForWindowActive(window));
+
+            auto findItem = [&](const QString &name) -> QQuickItem * {
+                std::function<QQuickItem *(QQuickItem *)> walk = [&](QQuickItem *p) -> QQuickItem * {
+                    if (!p)
+                        return nullptr;
+                    if (p->objectName() == name)
+                        return p;
+                    for (auto *c : p->childItems()) {
+                        if (auto *found = walk(c))
+                            return found;
+                    }
+                    return nullptr;
+                };
+                return walk(window->contentItem());
+            };
+
+            QCOMPARE(backend.currentScope(), QString("unified:inbox"));
+            QCOMPARE(db.mailbox("demo_fm_work").unreadCount, 1); // fm_t5 unread; fm_t1 read on startup
+            QCOMPARE(db.mailbox("demo_fm_inbox").unreadCount, 2);
+            QCOMPARE(db.unifiedUnreadCount("inbox"), 3);
+            QVERIFY(db.thread("demo_fastmail::t::fm_t5").unreadCount > 0);
+
+            QQuickItem *sidebarList = findItem("sidebarList");
+            QVERIFY(sidebarList);
+            QQuickItem *sidebarContent = sidebarList->property("contentItem").value<QQuickItem *>();
+            QVERIFY(sidebarContent);
+            QQuickItem *workRow = nullptr;
+            for (auto *c : sidebarContent->childItems()) {
+                if (c->isVisible() && c->property("scope").toString() == QString("mailbox:demo_fm_work")) {
+                    workRow = c;
+                    break;
+                }
+            }
+            QVERIFY(workRow);
+
+            const QPointF workPt = workRow->mapToScene(QPointF(workRow->width() / 2.0, workRow->height() / 2.0));
+            QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, workPt.toPoint());
+            QCoreApplication::processEvents();
+
+            auto *sidebarMenu = window->findChild<QObject *>("sidebarContextMenu");
+            auto *markAllItem = window->findChild<QObject *>("markAllReadMenuItem");
+            QVERIFY(sidebarMenu && markAllItem);
+            QTRY_VERIFY(sidebarMenu->property("opened").toBool());
+            QCOMPARE(sidebarMenu->property("targetScope").toString(), QString("mailbox:demo_fm_work"));
+            QCOMPARE(backend.currentScope(), QString("unified:inbox"));
+
+            QVERIFY(QMetaObject::invokeMethod(markAllItem, "triggered"));
+            QCoreApplication::processEvents();
+
+            QCOMPARE(db.mailbox("demo_fm_work").unreadCount, 0);
+            QCOMPARE(db.mailbox("demo_fm_inbox").unreadCount, 1);
+            QCOMPARE(db.unifiedUnreadCount("inbox"), 2);
+            QCOMPARE(db.thread("demo_fastmail::t::fm_t5").unreadCount, 0);
+
+            auto *tlModel = qobject_cast<ThreadListModel *>(backend.threadListModel());
+            QVERIFY(tlModel);
+            const int t5Row = tlModel->indexOfThread("demo_fastmail::t::fm_t5");
+            QVERIFY(t5Row >= 0);
+            QCOMPARE(tlModel->data(tlModel->index(t5Row, 0), ThreadListModel::UnreadCountRole).toInt(), 0);
+
+            QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+            QCoreApplication::removeTranslator(&translator);
+        }
+
+        // 2. Fastmail JMAP mock server: paginated Email/query + Email/set across cached + uncached msgs, trailing Mailbox/get, and rejection rollback
+        {
+            MiniHttpServer server;
+            QSet<QString> serverSeenIds;
+            QStringList queryFiltersSeen;
+            QStringList setSeenEmailIds;
+            QStringList methodsOrder;
+            bool rejectNextSet = false;
+            int workServerUnread = 5;
+            int rejectServerUnread = 3;
+            int inboxServerUnread = 4;
+
+            server.handler = [&](const MiniHttpServer::Req &req) -> QPair<int, QByteArray> {
+                if (req.path == "/jmap/session") {
+                    const QString apiUrl = QString("http://127.0.0.1:%1/jmap/api").arg(server.serverPort());
+                    const QJsonObject sess{
+                        {"apiUrl", apiUrl},
+                        {"uploadUrl", apiUrl + "/upload/{accountId}"},
+                        {"downloadUrl", apiUrl + "/dl/{accountId}/{blobId}/{name}?type={type}"},
+                        {"primaryAccounts", QJsonObject{{"urn:ietf:params:jmap:mail", "u1"}}},
+                        {"capabilities", QJsonObject{
+                            {"urn:ietf:params:jmap:core", QJsonObject{}},
+                            {"urn:ietf:params:jmap:mail", QJsonObject{}},
+                        }},
+                    };
+                    return {200, QJsonDocument(sess).toJson()};
+                }
+                const auto doc = QJsonDocument::fromJson(req.body).object();
+                QJsonArray resps;
+                for (const auto &callV : doc.value("methodCalls").toArray()) {
+                    const auto call = callV.toArray();
+                    const QString name = call[0].toString();
+                    const QJsonObject args = call[1].toObject();
+                    const QString tag = call[2].toString();
+                    methodsOrder << name;
+
+                    if (name == "Mailbox/get") {
+                        resps.append(QJsonArray{"Mailbox/get", QJsonObject{
+                            {"accountId", "u1"},
+                            {"state", "mb2"},
+                            {"list", QJsonArray{
+                                QJsonObject{{"id", "in"}, {"name", "Inbox"}, {"role", "inbox"}, {"sortOrder", 0}, {"unreadEmails", inboxServerUnread}, {"totalEmails", 8}},
+                                QJsonObject{{"id", "ar"}, {"name", "Archive"}, {"role", "archive"}, {"sortOrder", 1}, {"unreadEmails", 0}, {"totalEmails", 0}},
+                                QJsonObject{{"id", "lbl_work"}, {"name", "Work"}, {"role", QJsonValue::Null}, {"sortOrder", 10}, {"unreadEmails", workServerUnread}, {"totalEmails", 9}},
+                                QJsonObject{{"id", "lbl_reject"}, {"name", "Blocked"}, {"role", QJsonValue::Null}, {"sortOrder", 11}, {"unreadEmails", rejectServerUnread}, {"totalEmails", 4}},
+                            }},
+                        }, tag});
+                    } else if (name == "Email/changes" || name == "Mailbox/changes") {
+                        resps.append(QJsonArray{name, QJsonObject{
+                            {"newState", "s2"}, {"created", QJsonArray{}}, {"updated", QJsonArray{}}, {"destroyed", QJsonArray{}},
+                        }, tag});
+                    } else if (name == "Email/query") {
+                        const QJsonObject filter = args.value("filter").toObject();
+                        const QString inMb = filter.value("inMailbox").toString();
+                        const QString notKw = filter.value("notKeyword").toString();
+                        queryFiltersSeen << (inMb + "|" + notKw);
+                        QJsonArray ids;
+                        if (inMb == "lbl_work" && notKw == "$seen") {
+                            if (!serverSeenIds.contains("e_cached") && !serverSeenIds.contains("e_srv2")) {
+                                ids = QJsonArray{"e_cached", "e_srv2"};
+                            } else if (!serverSeenIds.contains("e_srv3")) {
+                                ids = QJsonArray{"e_srv3"};
+                            }
+                        } else if (inMb == "lbl_reject" && notKw == "$seen") {
+                            ids = QJsonArray{"e_rej1"};
+                        }
+                        resps.append(QJsonArray{"Email/query", QJsonObject{{"ids", ids}}, tag});
+                    } else if (name == "Email/set") {
+                        if (rejectNextSet) {
+                            rejectNextSet = false;
+                            resps.append(QJsonArray{"Email/set", QJsonObject{
+                                {"accountId", "u1"},
+                                {"notUpdated", QJsonObject{{"e_rej1", QJsonObject{{"type", "forbidden"}, {"description", "Mailbox locked"}}}}},
+                            }, tag});
+                        } else {
+                            QJsonObject upd;
+                            const QJsonObject updates = args.value("update").toObject();
+                            for (auto it = updates.constBegin(); it != updates.constEnd(); ++it) {
+                                upd.insert(it.key(), QJsonValue::Null);
+                                if (it.value().toObject().value("keywords/$seen").toBool()) {
+                                    serverSeenIds.insert(it.key());
+                                    setSeenEmailIds << it.key();
+                                }
+                            }
+                            if (serverSeenIds.contains("e_cached") && serverSeenIds.contains("e_srv2") && serverSeenIds.contains("e_srv3")) {
+                                workServerUnread = 0;
+                                inboxServerUnread = 1; // Server authoritative count differs from simple local delta
+                            }
+                            resps.append(QJsonArray{"Email/set", QJsonObject{
+                                {"accountId", "u1"},
+                                {"updated", upd},
+                            }, tag});
+                        }
+                    }
+                }
+                return {200, QJsonDocument(QJsonObject{{"methodResponses", resps}}).toJson()};
+            };
+            QVERIFY(server.start());
+
+            QTemporaryDir dir;
+            Theme theme(dir.path());
+            DbStore db(":memory:");
+            QVERIFY(db.open());
+            InMemorySecretStore secrets;
+
+            AccountRecord acc;
+            acc.id = "jmap_mark";
+            acc.provider = "fastmail_jmap";
+            acc.email = "maya@fastmail.example";
+            acc.serverUrl = QString("http://127.0.0.1:%1/jmap/session").arg(server.serverPort());
+            QVERIFY(db.upsertAccount(acc));
+            secrets.storeSecret(acc.id, "jmap_token", "fmu1-test");
+            db.setSyncCursor(acc.id, "jmap_email_state", "em1");
+            db.setSyncCursor(acc.id, "jmap_mailbox_state", "mb1");
+
+            MailboxRecord mbIn{"jmap_mark::mb::in", acc.id, "in", "Inbox", "Inbox", {}, "inbox", {}, 0, 8, 4};
+            MailboxRecord mbAr{"jmap_mark::mb::ar", acc.id, "ar", "Archive", "Archive", {}, "archive", {}, 1, 0, 0};
+            MailboxRecord mbWork{"jmap_mark::mb::lbl_work", acc.id, "lbl_work", "Work", "Work", {}, {}, {}, 10, 9, 5};
+            MailboxRecord mbRej{"jmap_mark::mb::lbl_reject", acc.id, "lbl_reject", "Blocked", "Blocked", {}, {}, {}, 11, 4, 3};
+            QVERIFY(db.upsertMailboxes(acc.id, {mbIn, mbAr, mbWork, mbRej}, true));
+
+            MessageRecord mTop;
+            mTop.accountId = acc.id;
+            mTop.remoteId = "e_top";
+            mTop.remoteThreadId = "th_top";
+            mTop.fromName = "Top";
+            mTop.fromEmail = "top@test.example";
+            mTop.subject = "Already read";
+            mTop.bodyText = "Body";
+            mTop.dateMs = 30000;
+            mTop.isRead = true;
+            mTop.remoteMailboxIds = {"in"};
+
+            MessageRecord mCached;
+            mCached.accountId = acc.id;
+            mCached.remoteId = "e_cached";
+            mCached.remoteThreadId = "th_cached";
+            mCached.fromName = "Bob";
+            mCached.fromEmail = "bob@test.example";
+            mCached.subject = "Cached Work Unread";
+            mCached.bodyText = "Unread";
+            mCached.dateMs = 20000;
+            mCached.isRead = false;
+            mCached.remoteMailboxIds = {"in", "lbl_work"};
+            QVERIFY(db.upsertMessagesBatch(acc.id, {mTop, mCached}, false));
+
+            Backend backend(&theme, &db, &secrets, nullptr, false, false);
+            auto *provider = new JmapProvider(acc, &db, &secrets);
+            backend.syncEngine()->registerProviderForTest(acc.id, provider);
+
+            // Trigger markScopeAllRead on lbl_work
+            backend.markScopeAllRead("mailbox:jmap_mark::mb::lbl_work");
+            // Immediately in local SQLite: 0 unread on lbl_work and cached thread, inbox decremented by 1 (4 -> 3)
+            QCOMPARE(db.mailbox("jmap_mark::mb::lbl_work").unreadCount, 0);
+            QCOMPARE(db.thread("jmap_mark::t::th_cached").unreadCount, 0);
+            QCOMPARE(db.mailbox("jmap_mark::mb::in").unreadCount, 3);
+
+            // Wait for outbox to drain after paginated Email/query + Email/set + trailing Mailbox/get
+            QTRY_COMPARE(db.pendingOutboxOps(acc.id).size(), 0);
+            QVERIFY(queryFiltersSeen.contains("lbl_work|$seen"));
+            QCOMPARE(setSeenEmailIds, (QStringList{"e_cached", "e_srv2", "e_srv3"}));
+            QCOMPARE(methodsOrder.last(), QString("Mailbox/get"));
+            QCOMPARE(db.mailbox("jmap_mark::mb::lbl_work").unreadCount, 0);
+            QCOMPARE(db.mailbox("jmap_mark::mb::in").unreadCount, 1);
+
+            // Server rejection triggers mutationRejected + rollback sync restoring server unread count!
+            rejectNextSet = true;
+            QSignalSpy rejSpy(backend.syncEngine(), &SyncEngine::mutationRejected);
+            backend.markScopeAllRead("mailbox:jmap_mark::mb::lbl_reject");
+            QCOMPARE(db.mailbox("jmap_mark::mb::lbl_reject").unreadCount, 0);
+            QTRY_COMPARE(rejSpy.count(), 1);
+            QVERIFY(rejSpy.first().at(1).toString().contains("Mailbox locked"));
+            QCOMPARE(db.failedOutboxOps().size(), 1);
+            QTRY_COMPARE(db.mailbox("jmap_mark::mb::lbl_reject").unreadCount, 3);
+        }
+
+        // 3. Gmail OAuth API mock server: mark_mailbox_read batches, TRASH includeSpamTrash=true, bulk purge via remoteThreadIds
+        {
+            MiniHttpServer server;
+            QList<MiniHttpServer::Req> captured;
+            int label1ListCalls = 0;
+            server.handler = [&](const MiniHttpServer::Req &req) -> QPair<int, QByteArray> {
+                captured << req;
+                if (req.path == "/messages?labelIds=Label_1&labelIds=UNREAD&maxResults=500") {
+                    ++label1ListCalls;
+                    if (label1ListCalls == 1)
+                        return {200, R"({"messages":[{"id":"gm_u1"},{"id":"gm_u2"}]})"};
+                    if (label1ListCalls == 2)
+                        return {200, R"({"messages":[{"id":"gm_u3"}]})"};
+                    return {200, R"({})"};
+                }
+                if (req.path == "/messages?labelIds=TRASH&labelIds=UNREAD&maxResults=500&includeSpamTrash=true") {
+                    if (captured.count() > 0) {
+                        bool alreadyModified = false;
+                        for (const auto &prev : captured) {
+                            if (prev.path == "/messages/batchModify" && prev.body.contains("gm_tr1")) {
+                                alreadyModified = true;
+                                break;
+                            }
+                        }
+                        if (!alreadyModified)
+                            return {200, R"({"messages":[{"id":"gm_tr1"}]})"};
+                    }
+                    return {200, R"({})"};
+                }
+                if (req.path == "/messages/batchModify")
+                    return {200, "{}"};
+                if (req.method == "DELETE" && req.path.startsWith("/threads/"))
+                    return {200, "{}"};
+                return {200, "{}"};
+            };
+            QVERIFY(server.start());
+
+            DbStore db(":memory:");
+            QVERIFY(db.open());
+            InMemorySecretStore secrets;
+            AccountRecord acc;
+            acc.id = "gm_api_test";
+            acc.provider = "gmail_oauth";
+            acc.email = "maya@gmail.example";
+            acc.serverUrl = QString("http://127.0.0.1:%1").arg(server.serverPort());
+            QVERIFY(db.upsertAccount(acc));
+            secrets.storeSecret(acc.id, "gmail_access_token", "fake-access-token");
+
+            MailboxRecord mbIn{"gm_api_test::mb::INBOX", acc.id, "INBOX", "Inbox", "Inbox", {}, "inbox", {}, 0, 2, 1};
+            MailboxRecord mbTr{"gm_api_test::mb::TRASH", acc.id, "TRASH", "Trash", "Trash", {}, "trash", {}, 1, 1, 1};
+            MailboxRecord mbLbl{"gm_api_test::mb::Label_1", acc.id, "Label_1", "Work", "Work", {}, {}, {}, 10, 3, 3};
+            QVERIFY(db.upsertMailboxes(acc.id, {mbIn, mbTr, mbLbl}, true));
+
+            MessageRecord m1;
+            m1.accountId = acc.id; m1.remoteId = "gm_p1"; m1.remoteThreadId = "gt_p1";
+            m1.fromEmail = "a@test.example"; m1.subject = "Purge 1"; m1.dateMs = 1000;
+            m1.isRead = true; m1.remoteMailboxIds = {"TRASH"};
+            MessageRecord m2;
+            m2.accountId = acc.id; m2.remoteId = "gm_p2"; m2.remoteThreadId = "gt_p2";
+            m2.fromEmail = "b@test.example"; m2.subject = "Purge 2"; m2.dateMs = 2000;
+            m2.isRead = true; m2.remoteMailboxIds = {"TRASH"};
+            QVERIFY(db.upsertMessagesBatch(acc.id, {m1, m2}, false));
+
+            SyncEngine engine(&db, &secrets);
+            auto *gm = new GmailApiProvider(acc, &db, &secrets);
+            engine.registerProviderForTest(acc.id, gm);
+
+            // Custom label mark_mailbox_read across multiple batches
+            engine.queueAndExecuteMailboxMarkAllRead(mbLbl.id);
+            QTRY_COMPARE(db.pendingOutboxOps(acc.id).size(), 0);
+
+            QList<QJsonObject> batchBodies;
+            bool sawLabel1Query = false;
+            for (const auto &r : captured) {
+                if (r.path == "/messages?labelIds=Label_1&labelIds=UNREAD&maxResults=500")
+                    sawLabel1Query = true;
+                if (r.path == "/messages/batchModify")
+                    batchBodies << QJsonDocument::fromJson(r.body).object();
+            }
+            QVERIFY(sawLabel1Query);
+            QCOMPARE(batchBodies.size(), 2);
+            QCOMPARE(batchBodies[0].value("ids").toArray(), (QJsonArray{"gm_u1", "gm_u2"}));
+            QCOMPARE(batchBodies[0].value("removeLabelIds").toArray(), QJsonArray{"UNREAD"});
+            QCOMPARE(batchBodies[1].value("ids").toArray(), QJsonArray{"gm_u3"});
+            QCOMPARE(batchBodies[1].value("removeLabelIds").toArray(), QJsonArray{"UNREAD"});
+
+            // TRASH includes &includeSpamTrash=true
+            captured.clear();
+            engine.queueAndExecuteMailboxMarkAllRead(mbTr.id);
+            QTRY_COMPARE(db.pendingOutboxOps(acc.id).size(), 0);
+            bool sawTrashInclude = false;
+            bool sawTrashModify = false;
+            for (const auto &r : captured) {
+                if (r.path == "/messages?labelIds=TRASH&labelIds=UNREAD&maxResults=500&includeSpamTrash=true")
+                    sawTrashInclude = true;
+                if (r.path == "/messages/batchModify" && r.body.contains("gm_tr1"))
+                    sawTrashModify = true;
+            }
+            QVERIFY(sawTrashInclude);
+            QVERIFY(sawTrashModify);
+
+            // Bulk purge deletes local SQLite messages immediately, yet provider uses remoteThreadIds from payloadJson
+            captured.clear();
+            engine.queueAndExecuteBulkMutation({"gm_api_test::t::gt_p1", "gm_api_test::t::gt_p2"}, "purge");
+            QVERIFY(db.thread("gm_api_test::t::gt_p1").id.isEmpty());
+            QVERIFY(db.thread("gm_api_test::t::gt_p2").id.isEmpty());
+            QTRY_COMPARE(db.pendingOutboxOps(acc.id).size(), 0);
+            QStringList deletePaths;
+            for (const auto &r : captured) {
+                if (r.method == "DELETE")
+                    deletePaths << r.path;
+            }
+            deletePaths.sort();
+            QCOMPARE(deletePaths, (QStringList{"/threads/gt_p1", "/threads/gt_p2"}));
+        }
+
+        // 4. Gmail IMAP mock server: mark_mailbox_read on "Work & Play" -> SELECT "Work &- Play", UID SEARCH UNSEEN, UID STORE +FLAGS.SILENT (\Seen)
+        {
+            QTcpServer imapServer;
+            QStringList commandsSeen;
+            connect(&imapServer, &QTcpServer::newConnection, this, [&] {
+                QTcpSocket *sock = imapServer.nextPendingConnection();
+                sock->write("* OK Mock Gmail IMAP ready\r\n");
+                auto buf = std::make_shared<QByteArray>();
+                connect(sock, &QTcpSocket::readyRead, this, [&, sock, buf] {
+                    *buf += sock->readAll();
+                    while (true) {
+                        const int nl = buf->indexOf('\n');
+                        if (nl < 0)
+                            break;
+                        const QString line = QString::fromUtf8(buf->left(nl)).trimmed();
+                        buf->remove(0, nl + 1);
+                        const QString tag = line.section(' ', 0, 0);
+                        const QString rest = line.section(' ', 1);
+                        commandsSeen << rest;
+                        if (rest.startsWith("LOGIN")) {
+                            sock->write((tag + " OK [CAPABILITY IMAP4rev1 UIDPLUS MOVE X-GM-EXT-1] Logged in\r\n").toUtf8());
+                        } else if (rest.startsWith("SELECT")) {
+                            sock->write("* 2 EXISTS\r\n");
+                            sock->write((tag + " OK [READ-WRITE] Selected\r\n").toUtf8());
+                        } else if (rest.startsWith("UID SEARCH UNSEEN")) {
+                            sock->write("* SEARCH 101 102\r\n");
+                            sock->write((tag + " OK SEARCH completed\r\n").toUtf8());
+                        } else if (rest.startsWith("LOGOUT")) {
+                            sock->write("* BYE\r\n" + (tag + " OK LOGOUT\r\n").toUtf8());
+                            sock->disconnectFromHost();
+                        } else {
+                            sock->write((tag + " OK Done\r\n").toUtf8());
+                        }
+                    }
+                });
+            });
+            QVERIFY(imapServer.listen(QHostAddress::LocalHost, 0));
+
+            DbStore db(":memory:");
+            QVERIFY(db.open());
+            InMemorySecretStore secrets;
+            AccountRecord acc;
+            acc.id = "imap_mark_test";
+            acc.provider = "gmail_imap";
+            acc.displayName = "Maya";
+            acc.email = "maya@gmail.example";
+            QVERIFY(db.upsertAccount(acc));
+            secrets.storeSecret(acc.id, "gmail_app_password", "abcd efgh ijkl mnop");
+
+            GmailImapProvider imap(acc, &db, &secrets);
+            imap.setEndpointsForTest("127.0.0.1", imapServer.serverPort(), false, "127.0.0.1", 0, 2);
+
+            OutboxOpRecord op;
+            op.id = "op_imap_mark";
+            op.accountId = acc.id;
+            op.opType = "mark_mailbox_read";
+            op.targetIds = {"Work & Play"};
+            op.payloadJson = QString::fromUtf8(QJsonDocument(QJsonObject{{"mailboxRemoteId", "Work & Play"}}).toJson(QJsonDocument::Compact));
+
+            bool done = false;
+            MutationOutcome out;
+            imap.executeMutation(op, [&](const MutationOutcome &o) { out = o; done = true; });
+            QTRY_VERIFY(done);
+            QCOMPARE(out.status, MutationOutcome::Succeeded);
+            QVERIFY(commandsSeen.contains("SELECT \"Work &- Play\""));
+            QVERIFY(commandsSeen.contains("UID SEARCH UNSEEN"));
+            QVERIFY(commandsSeen.contains("UID STORE 101,102 +FLAGS.SILENT (\\Seen)"));
+        }
+    }
+
     void scamShieldLocalHeuristicsAutoLabelAndAiEscalation() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -6530,6 +7456,176 @@ private slots:
                     inTrash = true;
             QVERIFY(inTrash);
         }
+    }
+
+    void fastScrollingAndPositionIndicators() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        DbStore db(dir.filePath("scroll_indicators.db"));
+        QVERIFY(db.open());
+        DemoSeed::seed(&db);
+
+        const QString accId = db.accounts().first().id;
+        const MailboxRecord inboxMb = db.mailboxByRole(accId, "inbox");
+        QVERIFY(!inboxMb.id.isEmpty());
+
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        QVector<MessageRecord> msgs;
+        for (int i = 0; i < 30; ++i) {
+            MessageRecord m;
+            m.id = QString("%1::m::scroll_item_%2").arg(accId).arg(i);
+            m.accountId = accId;
+            m.remoteId = QString("scroll_item_%1").arg(i);
+            m.threadId = QString("%1::t::scroll_item_%2").arg(accId).arg(i);
+            m.remoteThreadId = QString("scroll_item_%1").arg(i);
+            m.subject = QString("Scrollable Subject Line #%1").arg(i + 1);
+            m.fromName = QString("Sender %1").arg(i + 1);
+            m.fromEmail = QString("sender%1@example.com").arg(i + 1);
+            m.to = {EmailAddress{"Maya", "maya@example.com"}};
+            m.dateMs = nowMs - (i + 1) * 60000;
+            m.snippet = QString("Preview snippet for scrollable conversation %1.").arg(i + 1);
+            m.bodyText = QString("Body text for message %1.").arg(i + 1);
+            m.isRead = (i % 2 == 0);
+            m.remoteMailboxIds = {inboxMb.remoteId};
+            msgs.append(m);
+        }
+
+        // Also seed a long 2-message thread for ReaderPane tests
+        QString longBody;
+        for (int i = 0; i < 70; ++i)
+            longBody += QString("Paragraph %1: Long email body text for testing fast wheel scroll and scroll position indicators.\n\n").arg(i + 1);
+        const QString longThreadId = accId + "::t::long_reader_thread";
+        MessageRecord rm1 = msgs.first();
+        rm1.id = accId + "::m::long_reader_m1";
+        rm1.remoteId = "long_reader_m1";
+        rm1.threadId = longThreadId;
+        rm1.remoteThreadId = "long_reader_thread";
+        rm1.subject = "Very Long Scrollable Email";
+        rm1.dateMs = nowMs - 2000;
+        rm1.bodyText = longBody;
+        MessageRecord rm2 = rm1;
+        rm2.id = accId + "::m::long_reader_m2";
+        rm2.remoteId = "long_reader_m2";
+        rm2.dateMs = nowMs - 1000;
+        msgs.append(rm1);
+        msgs.append(rm2);
+        QVERIFY(db.upsertMessagesBatch(accId, msgs, true));
+
+        Theme theme(dir.filePath("missing_theme"));
+        InMemorySecretStore secrets;
+        Backend backend(&theme, &db, &secrets, nullptr, true, false);
+
+        QQmlApplicationEngine engine;
+        QStringList qmlWarnings;
+        QObject::connect(&engine, &QQmlEngine::warnings, &engine, [&](const QList<QQmlError> &errs) {
+            for (const auto &e : errs)
+                qmlWarnings << e.toString();
+        });
+        Translator translator;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(window);
+        window->resize(1200, 640);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        std::function<QQuickItem *(QQuickItem *, const QString &)> findQuickItem =
+            [&](QQuickItem *parent, const QString &objName) -> QQuickItem * {
+            if (!parent)
+                return nullptr;
+            if (parent->objectName() == objName)
+                return parent;
+            for (QQuickItem *child : parent->childItems()) {
+                if (auto *found = findQuickItem(child, objName))
+                    return found;
+            }
+            return nullptr;
+        };
+
+        // 1. ThreadListPane: scrollbar, fades, position bar, fast wheel scroll, top/bottom jumps
+        QQuickItem *threadList = findQuickItem(window->contentItem(), "threadList");
+        QQuickItem *threadPosBar = findQuickItem(window->contentItem(), "threadScrollPositionBar");
+        QQuickItem *threadFades = findQuickItem(window->contentItem(), "threadScrollFades");
+        QObject *threadScrollBar = window->findChild<QObject *>("threadScrollBar");
+        QObject *threadPosLabel = window->findChild<QObject *>("threadScrollPosLabel");
+        QObject *threadRangeLabel = window->findChild<QObject *>("threadScrollRangeLabel");
+        QVERIFY(threadList && threadPosBar && threadFades && threadScrollBar && threadPosLabel && threadRangeLabel);
+
+        QTRY_VERIFY(threadFades->property("scrollable").toBool());
+        QTRY_VERIFY(threadPosBar->isVisible());
+        QTRY_VERIFY(threadScrollBar->property("overflows").toBool());
+        QTRY_COMPARE(threadFades->property("atTop").toBool(), true);
+        QTRY_COMPARE(threadFades->property("atBottom").toBool(), false);
+        QCOMPARE(threadPosLabel->property("text").toString(), QString("Top"));
+        QVERIFY(threadRangeLabel->property("text").toString().contains("/"));
+
+        // Single discrete wheel notch over threadList should advance rapidly (~180px)
+        const qreal startThreadY = threadList->property("contentY").toReal();
+        const QPointF listCenter = threadList->mapToScene(QPointF(threadList->width() * 0.5, threadList->height() * 0.5));
+        QWheelEvent listWheelDown(listCenter, window->mapToGlobal(listCenter), QPoint(), QPoint(0, -120),
+                                  Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(window, &listWheelDown);
+        QTRY_VERIFY2(threadList->property("contentY").toReal() - startThreadY >= 150.0,
+                     qPrintable(QString("Expected fast wheel step >= 150px, got %1")
+                                    .arg(threadList->property("contentY").toReal() - startThreadY)));
+        QTRY_COMPARE(threadFades->property("atTop").toBool(), false);
+        QVERIFY(threadPosLabel->property("text").toString().contains("%"));
+
+        // Jump to bottom and back to top via ScrollPositionBar actions
+        QVERIFY(QMetaObject::invokeMethod(threadPosBar, "jumpBottom"));
+        QTRY_COMPARE(threadFades->property("atBottom").toBool(), true);
+        QTRY_COMPARE(threadPosLabel->property("text").toString(), QString("Bottom"));
+
+        QVERIFY(QMetaObject::invokeMethod(threadPosBar, "jumpTop"));
+        QTRY_COMPARE(threadFades->property("atTop").toBool(), true);
+        QTRY_COMPARE(threadPosLabel->property("text").toString(), QString("Top"));
+
+        // 2. ReaderPane: fast wheel scroll, reading progress bar, position bar, Home/End shortcuts
+        backend.selectThread(longThreadId);
+        QTRY_COMPARE(backend.selectedThreadId(), longThreadId);
+
+        QQuickItem *msgList = findQuickItem(window->contentItem(), "threadMessagesList");
+        QQuickItem *readerFades = findQuickItem(window->contentItem(), "readerScrollFades");
+        QQuickItem *readerPosBar = findQuickItem(window->contentItem(), "readerScrollPositionBar");
+        QQuickItem *readerProgressBar = findQuickItem(window->contentItem(), "readerProgressBar");
+        QObject *readerPosLabel = window->findChild<QObject *>("readerScrollPosLabel");
+        QVERIFY(msgList && readerFades && readerPosBar && readerProgressBar && readerPosLabel);
+
+        QTRY_VERIFY(readerFades->property("scrollable").toBool());
+        QTRY_VERIFY(readerPosBar->isVisible());
+        QTRY_VERIFY(readerProgressBar->isVisible());
+        QCOMPARE(readerPosLabel->property("text").toString(), QString("Top"));
+
+        // Single discrete wheel notch over ReaderPane should advance rapidly (~180px)
+        const QPointF readerCenter = msgList->mapToScene(QPointF(msgList->width() * 0.5, msgList->height() * 0.5));
+        QWheelEvent readerWheelDown(readerCenter, window->mapToGlobal(readerCenter), QPoint(), QPoint(0, -120),
+                                    Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(window, &readerWheelDown);
+        QTRY_VERIFY2(msgList->property("contentY").toReal() >= 150.0,
+                     qPrintable(QString("Expected fast reader wheel step >= 150px, got %1")
+                                    .arg(msgList->property("contentY").toReal())));
+        QTRY_COMPARE(readerFades->property("atTop").toBool(), false);
+        QVERIFY(readerFades->property("progress").toReal() > 0.0);
+
+        // End / Home shortcuts jump straight to bottom and top
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTest::keyClick(window, Qt::Key_End);
+        QTRY_COMPARE(readerFades->property("atBottom").toBool(), true);
+        QTRY_COMPARE(readerPosLabel->property("text").toString(), QString("Bottom"));
+
+        QTest::keyClick(window, Qt::Key_Home);
+        QTRY_COMPARE(readerFades->property("atTop").toBool(), true);
+        QTRY_COMPARE(readerPosLabel->property("text").toString(), QString("Top"));
+
+        QCoreApplication::processEvents();
+        QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.join('\n')));
     }
 
     void settingsDialogMailienProAndScamShieldCloudQml() {

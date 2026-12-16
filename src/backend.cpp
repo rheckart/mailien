@@ -84,6 +84,31 @@ QString quoteHtmlReply(const MessageRecord &msg) {
         .arg(dateStr.toHtmlEscaped(), sender.toHtmlEscaped(), quotedInner);
 }
 
+QStringList customLabelRemoteIds(const ThreadRecord &t) {
+    QStringList rids;
+    for (const auto &lb : t.labels) {
+        if (lb.role.isEmpty())
+            rids << lb.remoteId;
+    }
+    return rids;
+}
+
+bool threadInTrash(const ThreadRecord &t) {
+    for (const auto &lb : t.labels) {
+        if (lb.role == QLatin1String("trash"))
+            return true;
+    }
+    return false;
+}
+
+bool threadHasRemoteLabel(const ThreadRecord &t, const QString &remoteLabelId) {
+    for (const auto &lb : t.labels) {
+        if (lb.remoteId == remoteLabelId)
+            return true;
+    }
+    return false;
+}
+
 } // namespace
 
 Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *filePicker,
@@ -269,8 +294,9 @@ Backend::Backend(Theme *theme, DbStore *db, SecretStore *secrets, FilePicker *fi
     });
     connect(m_syncEngine, &SyncEngine::mailboxesChanged, this, &Backend::refreshSidebar);
     connect(m_syncEngine, &SyncEngine::threadsChanged, this, [this] {
+        const bool listWasEmpty = m_threadListModel.threads().isEmpty();
         refreshThreads();
-        if (m_selectedThreadId.isEmpty() && !m_threadListModel.threads().isEmpty())
+        if (listWasEmpty && m_selectedThreadId.isEmpty() && !m_threadListModel.threads().isEmpty())
             selectThread(m_threadListModel.threads().first().id);
         else
             refreshSelectedThread();
@@ -400,19 +426,23 @@ void Backend::setActiveModule(int m) {
     }
 }
 
-QString Backend::currentScopeTitle() const {
-    if (m_currentScope == "unified:inbox") return tr("Inbox");
-    if (m_currentScope == "unified:starred") return tr("Starred");
-    if (m_currentScope == "unified:sent") return tr("Sent");
-    if (m_currentScope == "unified:drafts") return tr("Drafts");
-    if (m_currentScope == "unified:archive") return tr("Archive");
-    if (m_currentScope == "unified:trash") return tr("Trash");
-    if (m_currentScope.startsWith("mailbox:") && m_db) {
-        const auto mb = m_db->mailbox(m_currentScope.mid(8));
+QString Backend::scopeTitleFor(const QString &scope) const {
+    if (scope == "unified:inbox") return tr("Inbox");
+    if (scope == "unified:starred") return tr("Starred");
+    if (scope == "unified:sent") return tr("Sent");
+    if (scope == "unified:drafts") return tr("Drafts");
+    if (scope == "unified:archive") return tr("Archive");
+    if (scope == "unified:trash") return tr("Trash");
+    if (scope.startsWith("mailbox:") && m_db) {
+        const auto mb = m_db->mailbox(scope.mid(8));
         if (!mb.name.isEmpty())
-            return mb.fullPath;
+            return mb.fullPath.isEmpty() ? mb.name : mb.fullPath;
     }
     return tr("Mail");
+}
+
+QString Backend::currentScopeTitle() const {
+    return scopeTitleFor(m_currentScope);
 }
 
 void Backend::setSearchQuery(const QString &q) {
@@ -427,6 +457,9 @@ void Backend::selectScope(const QString &scope) {
     const QString targetScope = scope;
     if (m_currentScope != targetScope) {
         m_currentScope = targetScope;
+        m_selectedThreadIds.clear();
+        m_selectionAnchorId.clear();
+        m_selectedWithoutRead = false;
         emit selectionChanged();
         refreshThreads();
         if (!m_threadListModel.threads().isEmpty())
@@ -521,21 +554,227 @@ void Backend::refreshSidebar() {
 void Backend::refreshThreads() {
     if (!m_db)
         return;
+
+    QHash<QString, QStringList> prevSelectedLabels;
+    if (!m_selectedThreadIds.isEmpty()) {
+        for (const auto &t : m_threadListModel.threads()) {
+            if (m_selectedThreadIds.contains(t.id))
+                prevSelectedLabels.insert(t.id, customLabelRemoteIds(t));
+        }
+    }
+
     const auto list = m_db->queryThreads(m_currentScope, m_currentFilter, m_searchQuery, 200, 0);
     m_threadListModel.setThreads(list);
     m_threadListModel.setScamRiskMap(m_db->threadScamRiskMap());
+
+    QSet<QString> visibleIds;
+    visibleIds.reserve(list.size());
+    bool selectedLabelsChanged = false;
+    for (const auto &t : list) {
+        visibleIds.insert(t.id);
+        if (m_selectedThreadIds.contains(t.id)) {
+            const QStringList rids = customLabelRemoteIds(t);
+            if (!prevSelectedLabels.contains(t.id) || prevSelectedLabels.value(t.id) != rids)
+                selectedLabelsChanged = true;
+        }
+    }
+
+    for (auto it = m_selectedThreadIds.begin(); it != m_selectedThreadIds.end();) {
+        if (!visibleIds.contains(*it))
+            it = m_selectedThreadIds.erase(it);
+        else
+            ++it;
+    }
+    if (m_selectedThreadIds.isEmpty() && !m_selectedThreadId.isEmpty() && visibleIds.contains(m_selectedThreadId)) {
+        m_selectedThreadIds.insert(m_selectedThreadId);
+        if (m_selectionAnchorId.isEmpty() || !visibleIds.contains(m_selectionAnchorId))
+            m_selectionAnchorId = m_selectedThreadId;
+    }
+    if (!m_selectionAnchorId.isEmpty() && !visibleIds.contains(m_selectionAnchorId)) {
+        m_selectionAnchorId.clear();
+        for (const auto &t : list) {
+            if (m_selectedThreadIds.contains(t.id)) {
+                m_selectionAnchorId = t.id;
+                break;
+            }
+        }
+    }
+    bool focusChanged = false;
+    if (!m_selectedThreadIds.isEmpty() && (m_selectedThreadId.isEmpty() || !visibleIds.contains(m_selectedThreadId))) {
+        for (const auto &t : list) {
+            if (m_selectedThreadIds.contains(t.id)) {
+                m_selectedThreadId = t.id;
+                m_selectedWithoutRead = true;
+                focusChanged = true;
+                break;
+            }
+        }
+    } else if (m_inBulkRemoval && m_selectedThreadIds.isEmpty() && !m_selectedThreadId.isEmpty()
+               && !visibleIds.contains(m_selectedThreadId)) {
+        m_selectedThreadId.clear();
+        m_selectedWithoutRead = false;
+        focusChanged = true;
+    }
+
+    if (focusChanged)
+        refreshSelectedThread();
+    syncMultiSelectionState(selectedLabelsChanged);
+}
+
+bool Backend::lookupThreadRecord(const QString &threadId, ThreadRecord *out) const {
+    if (threadId.isEmpty())
+        return false;
+    const int row = m_threadListModel.indexOfThread(threadId);
+    if (row >= 0) {
+        *out = m_threadListModel.threads().at(row);
+        return true;
+    }
+    if (m_db) {
+        *out = m_db->thread(threadId);
+        return !out->id.isEmpty();
+    }
+    return false;
+}
+
+bool Backend::applyBulkOrSingleRemoval(const QString &opType, int *countOut) {
+    const QStringList targets = effectiveTargetThreadIds();
+    if (targets.isEmpty())
+        return false;
+    if (targets.size() == 1) {
+        if (m_selectedThreadId != targets.first())
+            m_selectedThreadId = targets.first();
+        mutateAndAdvance(opType);
+        return false;
+    }
+    m_inBulkRemoval = true;
+    m_syncEngine->queueAndExecuteBulkMutation(targets, opType);
+    m_inBulkRemoval = false;
+    clearBulkSelectionAfterMutation(targets);
+    if (countOut)
+        *countOut = static_cast<int>(targets.size());
+    return true;
+}
+
+QStringList Backend::effectiveTargetThreadIds() const {
+    if (!m_orderedSelectedThreadIds.isEmpty())
+        return m_orderedSelectedThreadIds;
+    if (!m_selectedThreadIds.isEmpty()) {
+        QStringList out;
+        for (const auto &t : m_threadListModel.threads()) {
+            if (m_selectedThreadIds.contains(t.id))
+                out << t.id;
+        }
+        if (!out.isEmpty())
+            return out;
+    }
+    if (!m_selectedThreadId.isEmpty())
+        return {m_selectedThreadId};
+    return {};
+}
+
+void Backend::syncMultiSelectionState(bool forceLabelPickerRefresh) {
+    m_threadListModel.setSelectedThreadIds(m_selectedThreadIds);
+
+    QStringList orderedIds;
+    bool anyUnread = false;
+    bool anyRead = false;
+    bool anyUnstarred = false;
+    bool anyStarred = false;
+    bool allInTrash = false;
+    bool anyInTrash = false;
+    bool sameAccount = false;
+    QString accountId;
+
+    for (const auto &t : m_threadListModel.threads()) {
+        if (!m_selectedThreadIds.contains(t.id))
+            continue;
+        if (orderedIds.isEmpty()) {
+            allInTrash = true;
+            sameAccount = true;
+            accountId = t.accountId;
+        } else if (t.accountId != accountId) {
+            sameAccount = false;
+        }
+        orderedIds << t.id;
+        if (t.unreadCount > 0)
+            anyUnread = true;
+        else
+            anyRead = true;
+        if (t.isStarred)
+            anyStarred = true;
+        else
+            anyUnstarred = true;
+
+        const bool inTrash = threadInTrash(t);
+        if (inTrash)
+            anyInTrash = true;
+        else
+            allInTrash = false;
+    }
+    if (!sameAccount)
+        accountId.clear();
+
+    const bool selectionIdsChanged = (m_orderedSelectedThreadIds != orderedIds);
+    const bool accountChanged = (m_selectedThreadsSameAccount != sameAccount
+                                 || m_selectedThreadsAccountId != accountId);
+    const bool summaryChanged = selectionIdsChanged
+                                || m_selectedThreadsAnyUnread != anyUnread
+                                || m_selectedThreadsAnyRead != anyRead
+                                || m_selectedThreadsAnyUnstarred != anyUnstarred
+                                || m_selectedThreadsAnyStarred != anyStarred
+                                || m_selectedThreadsAllInTrash != allInTrash
+                                || m_selectedThreadsAnyInTrash != anyInTrash
+                                || accountChanged;
+
+    m_orderedSelectedThreadIds = orderedIds;
+    m_selectedThreadsAnyUnread = anyUnread;
+    m_selectedThreadsAnyRead = anyRead;
+    m_selectedThreadsAnyUnstarred = anyUnstarred;
+    m_selectedThreadsAnyStarred = anyStarred;
+    m_selectedThreadsAllInTrash = allInTrash;
+    m_selectedThreadsAnyInTrash = anyInTrash;
+    m_selectedThreadsSameAccount = sameAccount;
+    m_selectedThreadsAccountId = accountId;
+
+    if (summaryChanged)
+        emit multiSelectionChanged();
+    if (selectionIdsChanged || accountChanged || forceLabelPickerRefresh)
+        refreshLabelPicker();
+}
+
+void Backend::clearBulkSelectionAfterMutation(const QStringList &targets) {
+    bool anyTargetVisible = false;
+    for (const QString &tid : targets) {
+        if (m_threadListModel.indexOfThread(tid) >= 0) {
+            anyTargetVisible = true;
+            break;
+        }
+    }
+    if (!anyTargetVisible)
+        selectThread({});
+    else
+        clearMultiSelection();
 }
 
 void Backend::selectThread(const QString &threadId) {
     const QString tid = threadId;
-    if (m_selectedThreadId == tid && !tid.isEmpty()) {
+    if (m_selectedThreadId == tid && !tid.isEmpty()
+        && !m_selectedWithoutRead
+        && m_selectedThreadIds.size() == 1
+        && m_selectedThreadIds.contains(tid)
+        && m_selectionAnchorId == tid) {
         refreshSelectedThread();
+        syncMultiSelectionState();
         return;
     }
+    m_selectedWithoutRead = false;
     m_selectedThreadId = tid;
+    m_selectedThreadIds = tid.isEmpty() ? QSet<QString>{} : QSet<QString>{tid};
+    m_selectionAnchorId = tid;
     updateSelectedThreadRemoteMeta((m_db && !tid.isEmpty()) ? m_db->threadMessages(tid) : QList<MessageRecord>{});
     updateInterceptorRemotePolicy();
     emit remoteImagesChanged();
+    syncMultiSelectionState();
     refreshSelectedThread();
     refreshSelectedThreadScam();
 
@@ -600,6 +839,137 @@ void Backend::selectThreadByIndex(int row) {
     const QString tid = m_threadListModel.threadIdAt(row);
     if (!tid.isEmpty())
         selectThread(tid);
+}
+
+bool Backend::isThreadSelected(const QString &threadId) const {
+    return m_selectedThreadIds.contains(threadId);
+}
+
+void Backend::toggleThreadSelection(const QString &threadId) {
+    if (threadId.isEmpty())
+        return;
+    const bool currentlySelected = m_selectedThreadIds.contains(threadId);
+    if (!currentlySelected && m_threadListModel.indexOfThread(threadId) < 0)
+        return;
+
+    m_selectedWithoutRead = true;
+    if (currentlySelected) {
+        m_selectedThreadIds.remove(threadId);
+        if (m_selectedThreadIds.isEmpty()) {
+            m_selectedThreadId.clear();
+            m_selectionAnchorId.clear();
+        } else {
+            if (m_selectedThreadId == threadId || !m_selectedThreadIds.contains(m_selectedThreadId)) {
+                QString nextFocus;
+                for (const auto &t : m_threadListModel.threads()) {
+                    if (m_selectedThreadIds.contains(t.id)) {
+                        nextFocus = t.id;
+                        break;
+                    }
+                }
+                if (nextFocus.isEmpty())
+                    nextFocus = *m_selectedThreadIds.constBegin();
+                m_selectedThreadId = nextFocus;
+            }
+            if (m_selectionAnchorId == threadId || !m_selectedThreadIds.contains(m_selectionAnchorId))
+                m_selectionAnchorId = m_selectedThreadId;
+        }
+    } else {
+        m_selectedThreadIds.insert(threadId);
+        m_selectedThreadId = threadId;
+        m_selectionAnchorId = threadId;
+    }
+
+    syncMultiSelectionState();
+    refreshSelectedThread();
+}
+
+void Backend::selectThreadRangeTo(const QString &threadId, bool additive) {
+    if (threadId.isEmpty())
+        return;
+    const int targetRow = m_threadListModel.indexOfThread(threadId);
+    if (targetRow < 0)
+        return;
+
+    int anchorRow = -1;
+    if (!m_selectionAnchorId.isEmpty())
+        anchorRow = m_threadListModel.indexOfThread(m_selectionAnchorId);
+    if (anchorRow < 0 && !m_selectedThreadId.isEmpty()) {
+        anchorRow = m_threadListModel.indexOfThread(m_selectedThreadId);
+        if (anchorRow >= 0)
+            m_selectionAnchorId = m_selectedThreadId;
+    }
+    if (anchorRow < 0) {
+        anchorRow = targetRow;
+        m_selectionAnchorId = threadId;
+    }
+
+    const int lo = std::min(anchorRow, targetRow);
+    const int hi = std::max(anchorRow, targetRow);
+    QSet<QString> nextIds = additive ? m_selectedThreadIds : QSet<QString>{};
+    for (int r = lo; r <= hi; ++r) {
+        const QString rid = m_threadListModel.threadIdAt(r);
+        if (!rid.isEmpty())
+            nextIds.insert(rid);
+    }
+
+    m_selectedWithoutRead = true;
+    m_selectedThreadIds = nextIds;
+    m_selectedThreadId = threadId;
+    syncMultiSelectionState();
+    refreshSelectedThread();
+}
+
+void Backend::selectThreadRangeToIndex(int row, bool additive) {
+    const QString tid = m_threadListModel.threadIdAt(row);
+    if (!tid.isEmpty())
+        selectThreadRangeTo(tid, additive);
+}
+
+void Backend::selectAllVisibleThreads() {
+    const auto &threads = m_threadListModel.threads();
+    if (threads.isEmpty())
+        return;
+    QSet<QString> allIds;
+    allIds.reserve(threads.size());
+    for (const auto &t : threads)
+        allIds.insert(t.id);
+
+    m_selectedWithoutRead = true;
+    m_selectedThreadIds = allIds;
+    if (m_selectedThreadId.isEmpty() || !allIds.contains(m_selectedThreadId))
+        m_selectedThreadId = threads.first().id;
+    if (m_selectionAnchorId.isEmpty() || !allIds.contains(m_selectionAnchorId))
+        m_selectionAnchorId = m_selectedThreadId;
+
+    syncMultiSelectionState();
+    refreshSelectedThread();
+}
+
+void Backend::clearMultiSelection() {
+    const bool focusedVisible = !m_selectedThreadId.isEmpty()
+                                && m_threadListModel.indexOfThread(m_selectedThreadId) >= 0;
+    if (focusedVisible) {
+        m_selectedThreadIds = {m_selectedThreadId};
+        m_selectionAnchorId = m_selectedThreadId;
+    } else {
+        m_selectedThreadIds.clear();
+        m_selectionAnchorId.clear();
+        m_selectedThreadId.clear();
+    }
+    syncMultiSelectionState();
+    refreshSelectedThread();
+}
+
+void Backend::focusThreadWithoutRead(const QString &threadId) {
+    if (threadId.isEmpty() || m_threadListModel.indexOfThread(threadId) < 0)
+        return;
+    m_selectedWithoutRead = true;
+    m_selectedThreadId = threadId;
+    m_selectedThreadIds = {threadId};
+    m_selectionAnchorId = threadId;
+    syncMultiSelectionState();
+    refreshSelectedThread();
 }
 
 void Backend::refreshSelectedThread() {
@@ -693,20 +1063,52 @@ void Backend::refreshSelectedThread() {
 }
 
 void Backend::refreshLabelPicker() {
-    if (!m_db || m_selectedThread.id.isEmpty()) {
+    if (!m_db) {
         m_labelPickerModel.setItems({});
         return;
     }
-    QSet<QString> activeRemote;
-    for (const auto &lb : m_selectedThread.labels)
-        activeRemote.insert(lb.remoteId);
+    const QStringList targets = effectiveTargetThreadIds();
+    if (targets.isEmpty()) {
+        m_labelPickerModel.setItems({});
+        return;
+    }
+
+    QString accountId;
+    QHash<QString, int> labelCounts;
+    int total = 0;
+    for (const QString &tid : targets) {
+        ThreadRecord tr;
+        if (!lookupThreadRecord(tid, &tr))
+            continue;
+        if (total == 0) {
+            accountId = tr.accountId;
+        } else if (tr.accountId != accountId) {
+            m_labelPickerModel.setItems({});
+            return;
+        }
+        ++total;
+        QSet<QString> seenOnThread;
+        for (const auto &rid : customLabelRemoteIds(tr)) {
+            if (!rid.isEmpty() && !seenOnThread.contains(rid)) {
+                seenOnThread.insert(rid);
+                labelCounts[rid] += 1;
+            }
+        }
+    }
+
+    if (total == 0 || accountId.isEmpty()) {
+        m_labelPickerModel.setItems({});
+        return;
+    }
 
     QList<LabelPickerItem> items;
-    for (const auto &mb : m_db->mailboxes(m_selectedThread.accountId)) {
+    for (const auto &mb : m_db->mailboxes(accountId)) {
         if (!mb.role.isEmpty())
             continue;
+        const int count = labelCounts.value(mb.remoteId, 0);
+        const int state = (count == 0) ? 0 : (count == total ? 2 : 1);
         items << LabelPickerItem{mb.id, mb.remoteId, mb.name, mb.fullPath, mb.color,
-                                 activeRemote.contains(mb.remoteId)};
+                                 state == 2, state};
     }
     m_labelPickerModel.setItems(items);
 }
@@ -774,54 +1176,239 @@ void Backend::mutateAndAdvance(const QString &opType) {
 }
 
 void Backend::archiveSelected() {
-    mutateAndAdvance("archive");
+    int count = 0;
+    if (applyBulkOrSingleRemoval(QStringLiteral("archive"), &count))
+        showToast(tr("Archived %Ln conversations", "", count));
 }
 
 void Backend::trashSelected() {
-    if (m_selectedThreadId.isEmpty())
+    const QStringList targets = effectiveTargetThreadIds();
+    if (targets.isEmpty())
         return;
-    mutateAndAdvance(selectedThreadInTrash() ? QString("purge") : QString("trash"));
+    if (targets.size() == 1) {
+        if (m_selectedThreadId != targets.first())
+            m_selectedThreadId = targets.first();
+        mutateAndAdvance(selectedThreadInTrash() ? QString("purge") : QString("trash"));
+        return;
+    }
+    if (selectedThreadsAllInTrash()) {
+        m_inBulkRemoval = true;
+        m_syncEngine->queueAndExecuteBulkMutation(targets, QStringLiteral("purge"));
+        m_inBulkRemoval = false;
+        clearBulkSelectionAfterMutation(targets);
+        showToast(tr("Deleted %Ln conversations forever", "", static_cast<int>(targets.size())));
+        return;
+    }
+    QStringList nonTrashTargets;
+    for (const QString &tid : targets) {
+        ThreadRecord tr;
+        if (lookupThreadRecord(tid, &tr) && !threadInTrash(tr))
+            nonTrashTargets << tid;
+    }
+    if (nonTrashTargets.isEmpty())
+        return;
+    m_inBulkRemoval = true;
+    m_syncEngine->queueAndExecuteBulkMutation(nonTrashTargets, QStringLiteral("trash"));
+    m_inBulkRemoval = false;
+    clearBulkSelectionAfterMutation(nonTrashTargets);
+    showToast(tr("Moved %Ln conversations to Trash", "", static_cast<int>(nonTrashTargets.size())));
 }
 
 void Backend::purgeSelected() {
-    mutateAndAdvance("purge");
+    int count = 0;
+    if (applyBulkOrSingleRemoval(QStringLiteral("purge"), &count))
+        showToast(tr("Deleted %Ln conversations forever", "", count));
 }
 
 void Backend::untrashSelected() {
-    mutateAndAdvance("untrash");
+    int count = 0;
+    if (applyBulkOrSingleRemoval(QStringLiteral("untrash"), &count))
+        showToast(tr("Restored %Ln conversations", "", count));
 }
 
 void Backend::markSpamSelected() {
-    mutateAndAdvance("spam");
+    int count = 0;
+    if (applyBulkOrSingleRemoval(QStringLiteral("spam"), &count))
+        showToast(tr("Marked %Ln conversations as spam", "", count));
+}
+
+void Backend::markSelectedRead() {
+    const QStringList targets = effectiveTargetThreadIds();
+    if (targets.isEmpty())
+        return;
+    QStringList unreadTargets;
+    for (const QString &tid : targets) {
+        ThreadRecord tr;
+        if (lookupThreadRecord(tid, &tr) && tr.unreadCount > 0)
+            unreadTargets << tid;
+    }
+    if (unreadTargets.isEmpty())
+        return;
+    if (targets.size() == 1) {
+        m_syncEngine->queueAndExecuteMutation(unreadTargets.first(), QStringLiteral("mark_read"));
+        return;
+    }
+    m_syncEngine->queueAndExecuteBulkMutation(unreadTargets, QStringLiteral("mark_read"));
+    if (m_selectedThreadIds.isEmpty())
+        selectThread({});
+    showToast(tr("Marked %Ln conversations as read", "", static_cast<int>(unreadTargets.size())));
+}
+
+void Backend::markSelectedUnread() {
+    const QStringList targets = effectiveTargetThreadIds();
+    if (targets.isEmpty())
+        return;
+    QStringList readTargets;
+    for (const QString &tid : targets) {
+        ThreadRecord tr;
+        if (lookupThreadRecord(tid, &tr) && tr.unreadCount == 0)
+            readTargets << tid;
+    }
+    if (readTargets.isEmpty())
+        return;
+    if (targets.size() == 1) {
+        m_syncEngine->queueAndExecuteMutation(readTargets.first(), QStringLiteral("mark_unread"));
+        return;
+    }
+    m_syncEngine->queueAndExecuteBulkMutation(readTargets, QStringLiteral("mark_unread"));
+    if (m_selectedThreadIds.isEmpty())
+        selectThread({});
+    showToast(tr("Marked %Ln conversations as unread", "", static_cast<int>(readTargets.size())));
 }
 
 void Backend::toggleReadSelected() {
-    if (m_selectedThreadId.isEmpty())
+    const QStringList targets = effectiveTargetThreadIds();
+    if (targets.isEmpty())
         return;
-    const QString op = (m_selectedThread.unreadCount > 0) ? "mark_read" : "mark_unread";
-    m_syncEngine->queueAndExecuteMutation(m_selectedThreadId, op);
+    if (targets.size() == 1) {
+        if (m_selectedThreadId != targets.first())
+            m_selectedThreadId = targets.first();
+        const ThreadRecord tr = m_db ? m_db->thread(m_selectedThreadId) : m_selectedThread;
+        const QString op = (tr.unreadCount > 0) ? QStringLiteral("mark_read") : QStringLiteral("mark_unread");
+        m_syncEngine->queueAndExecuteMutation(m_selectedThreadId, op);
+        return;
+    }
+    if (selectedThreadsAnyUnread())
+        markSelectedRead();
+    else
+        markSelectedUnread();
+}
+
+void Backend::starSelected(bool starred) {
+    const QStringList targets = effectiveTargetThreadIds();
+    if (targets.isEmpty())
+        return;
+    QStringList needFlip;
+    for (const QString &tid : targets) {
+        ThreadRecord tr;
+        if (lookupThreadRecord(tid, &tr) && tr.isStarred != starred)
+            needFlip << tid;
+    }
+    if (needFlip.isEmpty())
+        return;
+    if (targets.size() == 1) {
+        m_syncEngine->queueAndExecuteMutation(needFlip.first(), starred ? QStringLiteral("star") : QStringLiteral("unstar"));
+        return;
+    }
+    m_syncEngine->queueAndExecuteBulkMutation(needFlip, starred ? QStringLiteral("star") : QStringLiteral("unstar"));
+    if (m_selectedThreadIds.isEmpty())
+        selectThread({});
+    showToast(starred ? tr("Starred %Ln conversations", "", static_cast<int>(needFlip.size()))
+                      : tr("Removed star from %Ln conversations", "", static_cast<int>(needFlip.size())));
 }
 
 void Backend::toggleStarSelected() {
-    if (m_selectedThreadId.isEmpty())
+    const QStringList targets = effectiveTargetThreadIds();
+    if (targets.isEmpty())
         return;
-    const QString op = m_selectedThread.isStarred ? "unstar" : "star";
-    m_syncEngine->queueAndExecuteMutation(m_selectedThreadId, op);
+    if (targets.size() == 1) {
+        if (m_selectedThreadId != targets.first())
+            m_selectedThreadId = targets.first();
+        const ThreadRecord tr = m_db ? m_db->thread(m_selectedThreadId) : m_selectedThread;
+        const QString op = tr.isStarred ? QStringLiteral("unstar") : QStringLiteral("star");
+        m_syncEngine->queueAndExecuteMutation(m_selectedThreadId, op);
+        return;
+    }
+    starSelected(selectedThreadsAnyUnstarred());
 }
 
 void Backend::toggleLabelOnSelected(const QString &remoteLabelId) {
-    if (m_selectedThreadId.isEmpty() || remoteLabelId.isEmpty())
+    if (!m_db || remoteLabelId.isEmpty())
         return;
-    bool hasLabel = false;
-    for (const auto &lb : m_selectedThread.labels) {
-        if (lb.remoteId == remoteLabelId) {
-            hasLabel = true;
-            break;
-        }
+    const QStringList targets = effectiveTargetThreadIds();
+    if (targets.isEmpty())
+        return;
+
+    QString accountId;
+    QStringList missingTargets;
+    for (const QString &tid : targets) {
+        ThreadRecord tr;
+        if (!lookupThreadRecord(tid, &tr))
+            continue;
+        if (accountId.isEmpty())
+            accountId = tr.accountId;
+        else if (tr.accountId != accountId)
+            return;
+
+        if (!threadHasRemoteLabel(tr, remoteLabelId))
+            missingTargets << tid;
     }
-    m_syncEngine->queueAndExecuteMutation(m_selectedThreadId,
-                                          hasLabel ? QString("remove_label") : QString("add_label"),
-                                          remoteLabelId);
+
+    if (targets.size() == 1) {
+        if (m_selectedThreadId != targets.first())
+            m_selectedThreadId = targets.first();
+        const bool hasLabel = missingTargets.isEmpty();
+        m_syncEngine->queueAndExecuteMutation(m_selectedThreadId,
+                                              hasLabel ? QStringLiteral("remove_label") : QStringLiteral("add_label"),
+                                              remoteLabelId);
+        return;
+    }
+
+    if (missingTargets.isEmpty())
+        m_syncEngine->queueAndExecuteBulkMutation(targets, QStringLiteral("remove_label"), remoteLabelId);
+    else
+        m_syncEngine->queueAndExecuteBulkMutation(missingTargets, QStringLiteral("add_label"), remoteLabelId);
+    if (m_selectedThreadIds.isEmpty())
+        selectThread({});
+}
+
+void Backend::markScopeAllRead(const QString &scope) {
+    if (!m_db || !m_syncEngine || scope.isEmpty())
+        return;
+    if (scope.startsWith(QLatin1String("mailbox:"))) {
+        const MailboxRecord mb = m_db->mailbox(scope.mid(8));
+        if (mb.id.isEmpty())
+            return;
+        m_syncEngine->queueAndExecuteMailboxMarkAllRead(mb.id);
+        refreshSelectedThread();
+        showToast(tr("Marked all in %1 as read").arg(mb.fullPath.isEmpty() ? mb.name : mb.fullPath));
+        return;
+    }
+    if (scope.startsWith(QLatin1String("unified:"))) {
+        const QString role = scope.mid(8);
+        QHash<QString, QStringList> fallbackByAccount;
+        bool queriedFallback = false;
+        for (const auto &acc : m_db->accounts()) {
+            const MailboxRecord mb = m_db->mailboxByRole(acc.id, role);
+            if (!mb.id.isEmpty()) {
+                m_syncEngine->queueAndExecuteMailboxMarkAllRead(mb.id);
+            } else if (role == QLatin1String("starred") || role == QLatin1String("archive")) {
+                if (!queriedFallback) {
+                    queriedFallback = true;
+                    for (const QString &tid : m_db->unreadThreadIdsInScope(scope)) {
+                        const ThreadRecord t = m_db->thread(tid);
+                        if (!t.id.isEmpty() && !t.accountId.isEmpty())
+                            fallbackByAccount[t.accountId] << tid;
+                    }
+                }
+                const QStringList accTids = fallbackByAccount.value(acc.id);
+                if (!accTids.isEmpty())
+                    m_syncEngine->queueAndExecuteBulkMutation(accTids, QStringLiteral("mark_read"));
+            }
+        }
+        refreshSelectedThread();
+        showToast(tr("Marked all in %1 as read").arg(scopeTitleFor(scope)));
+    }
 }
 
 void Backend::copySelectedOtpCode() {
@@ -2284,6 +2871,16 @@ void Backend::calendarStepPeriod(int delta) {
 void Backend::calendarGoToday() {
     if (m_phase2)
         m_phase2->calendarGoToday();
+}
+
+void Backend::refreshCurrentDate() {
+    if (m_phase2)
+        m_phase2->refreshCurrentDate();
+}
+
+void Backend::refreshCurrentDateForTest(const QDate &today) {
+    if (m_phase2)
+        m_phase2->refreshCurrentDate(today);
 }
 
 void Backend::toggleCalendarVisible(const QString &calendarId) {

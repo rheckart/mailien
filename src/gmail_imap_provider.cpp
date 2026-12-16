@@ -122,7 +122,8 @@ QStringList GmailImapProvider::mapGmLabelsToMailboxIds(const QStringList &gmLabe
 
 QList<MailboxRecord> GmailImapProvider::buildMailboxesFromFolders(const QList<ImapFolder> &folders,
                                                                   QString *allMailRaw, QString *trashRaw,
-                                                                  QString *spamRaw, QString *draftsRaw) const {
+                                                                  QString *spamRaw, QString *draftsRaw,
+                                                                  QString *sentRaw) const {
     QList<MailboxRecord> out;
     auto addSys = [&](const QString &rid, const QString &name, const QString &role) {
         MailboxRecord mb;
@@ -151,6 +152,8 @@ QList<MailboxRecord> GmailImapProvider::buildMailboxesFromFolders(const QList<Im
             *spamRaw = f.rawPath;
         if (hasAttr(f, "\\Drafts") && draftsRaw)
             *draftsRaw = f.rawPath;
+        if (hasAttr(f, "\\Sent") && sentRaw)
+            *sentRaw = f.rawPath;
 
         if (!f.selectable)
             continue;
@@ -294,7 +297,8 @@ void GmailImapProvider::syncInitial(std::function<void(const SyncSummary &summar
         QString trashRaw = "[Gmail]/Trash";
         QString spamRaw = "[Gmail]/Spam";
         QString draftsRaw = "[Gmail]/Drafts";
-        const QList<MailboxRecord> mbs = buildMailboxesFromFolders(folders, &allMailRaw, &trashRaw, &spamRaw, &draftsRaw);
+        QString sentRaw = "[Gmail]/Sent Mail";
+        const QList<MailboxRecord> mbs = buildMailboxesFromFolders(folders, &allMailRaw, &trashRaw, &spamRaw, &draftsRaw, &sentRaw);
 
         if (m_db) {
             m_db->upsertMailboxes(m_account.id, mbs, true);
@@ -351,6 +355,7 @@ void GmailImapProvider::syncInitial(std::function<void(const SyncSummary &summar
             m_db->setSyncCursor(m_account.id, "imap_trash_box", trashRaw);
             m_db->setSyncCursor(m_account.id, "imap_spam_box", spamRaw);
             m_db->setSyncCursor(m_account.id, "imap_drafts_box", draftsRaw);
+            m_db->setSyncCursor(m_account.id, "imap_sent_box", sentRaw);
             m_db->updateAccountStatus(m_account.id, "ok", {}, QDateTime::currentMSecsSinceEpoch());
         }
 
@@ -581,7 +586,11 @@ void GmailImapProvider::executeMutation(const OutboxOpRecord &op, std::function<
         const QString draftsBox = m_db && !m_db->syncCursor(m_account.id, "imap_drafts_box").isEmpty()
                                       ? m_db->syncCursor(m_account.id, "imap_drafts_box")
                                       : QString("[Gmail]/Drafts");
-        const QString labelRemote = QJsonDocument::fromJson(op.payloadJson.toUtf8()).object().value("labelRemoteId").toString();
+        const QString sentBox = m_db && !m_db->syncCursor(m_account.id, "imap_sent_box").isEmpty()
+                                    ? m_db->syncCursor(m_account.id, "imap_sent_box")
+                                    : QString("[Gmail]/Sent Mail");
+        const QJsonObject payloadObj = QJsonDocument::fromJson(op.payloadJson.toUtf8()).object();
+        const QString labelRemote = payloadObj.value("labelRemoteId").toString();
 
         auto findUidsInCurrent = [&](const QString &remoteId) -> QList<quint64> {
             QList<quint64> uids;
@@ -665,6 +674,57 @@ void GmailImapProvider::executeMutation(const OutboxOpRecord &op, std::function<
                 const QString action = (op.opType == "add_label") ? "+X-GM-LABELS" : "-X-GM-LABELS";
                 const QString mutf7Lbl = ImapClient::quoteImapString(ImapClient::encodeMutf7(labelRemote));
                 ok = client.uidStore(uidListToSet(uids), action, QString("(%1)").arg(mutf7Lbl), &err);
+            }
+        } else if (op.opType == "mark_mailbox_read") {
+            QString mailboxRemoteId = payloadObj.value("mailboxRemoteId").toString();
+            if (mailboxRemoteId.isEmpty())
+                mailboxRemoteId = op.targetIds.value(0);
+            if (mailboxRemoteId.isEmpty()) {
+                ok = false;
+                err = QStringLiteral("Missing target mailbox for mark_mailbox_read.");
+            } else {
+                QString targetBox;
+                QString criteria = QStringLiteral("UNSEEN");
+                bool allowInboxFallback = false;
+                if (mailboxRemoteId == "INBOX") {
+                    targetBox = QStringLiteral("INBOX");
+                } else if (mailboxRemoteId == "TRASH") {
+                    targetBox = trashBox;
+                } else if (mailboxRemoteId == "SPAM") {
+                    targetBox = spamBox;
+                } else if (mailboxRemoteId == "DRAFT") {
+                    targetBox = draftsBox;
+                } else if (mailboxRemoteId == "SENT") {
+                    targetBox = sentBox;
+                } else if (mailboxRemoteId == "STARRED") {
+                    targetBox = allMailBox;
+                    criteria = QStringLiteral("UNSEEN FLAGGED");
+                    allowInboxFallback = true;
+                } else {
+                    targetBox = ImapClient::encodeMutf7(mailboxRemoteId);
+                }
+
+                bool selected = client.selectMailbox(targetBox, nullptr, &err);
+                if (!selected && allowInboxFallback && targetBox != QLatin1String("INBOX")) {
+                    err.clear();
+                    selected = client.selectMailbox(QStringLiteral("INBOX"), nullptr, &err);
+                }
+                if (!selected) {
+                    ok = false;
+                } else {
+                    QList<quint64> uids;
+                    if (!client.searchUids(criteria, &uids, &err)) {
+                        ok = false;
+                    } else if (!uids.isEmpty()) {
+                        for (int i = 0; i < uids.size(); i += 200) {
+                            const QList<quint64> chunk = uids.mid(i, 200);
+                            if (!client.uidStore(uidListToSet(chunk), "+FLAGS.SILENT", "(\\Seen)", &err)) {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                }
             }
         }
 

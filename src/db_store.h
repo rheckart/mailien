@@ -4,6 +4,7 @@
 #include "contact_types.h"
 #include "mail_types.h"
 
+#include <QHash>
 #include <QJsonObject>
 #include <QRecursiveMutex>
 #include <QSet>
@@ -67,6 +68,9 @@ public:
 
     // Optimistic local state update (reverted automatically by sync on server failure)
     bool applyLocalThreadMutation(const QString &threadId, const QString &opType, const QString &labelRemoteId = {});
+    bool applyLocalThreadsMutation(const QStringList &threadIds, const QString &opType, const QString &labelRemoteId = {});
+    bool markMailboxAllRead(const QString &mailboxId, int *affectedLocalMessagesOut = nullptr);
+    QStringList unreadThreadIdsInScope(const QString &scope) const;
 
     // Drafts
     bool saveDraft(const DraftRecord &draft);
@@ -155,6 +159,11 @@ public:
 private:
     bool initSchema(QString *errorOut);
     bool exec(const QString &sql, QString *errorOut = nullptr) const;
+    bool applyLocalThreadMutationLocked(const QString &threadId, const QString &opType,
+                                        const QString &labelRemoteId,
+                                        QString *affectedAccountOut = nullptr,
+                                        QHash<QString, int> *unreadDeltasOut = nullptr);
+    void applyMailboxUnreadDeltasLocked(const QString &accountId, const QHash<QString, int> &unreadDeltas);
     void recalculateThreadRollup(const QString &threadId);
     QList<MailboxRecord> labelsForMessage(const QString &messageId) const;
     QList<AttachmentRecord> attachmentsForMessage(const QString &messageId) const;

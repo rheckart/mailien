@@ -62,7 +62,10 @@ sudo pacman -U "$(curl -fsSL https://api.github.com/repos/rheckart/mailien/relea
   - **Own Google Cloud Desktop OAuth client:** Import `client_secret.json`, sign in locally over loopback PKCE (Gmail, Calendar, and People API scopes), and sync labels, Send-As aliases, history deltas, and threads without Google app-block screens.
   - **App Password (IMAP + SMTP):** Zero Cloud setup via TLS IMAP (`X-GM-LABELS`, `X-GM-THRID`, `X-GM-MSGID`, `IDLE`) and SMTP, with proper Gmail IMAP archive (`INBOX` `\Deleted` + `UID EXPUNGE`).
 - **Explicit server verification:** Pending operations persist in SQLite (`outbox_ops`). Network errors queue and retry; server rejections roll back local state and surface an error banner.
-- **Privacy & security:** Credentials stored in the OS Secret Service (`libsecret`), HTML sanitized, JavaScript disabled in the reader, and remote images blocked by default with one-click per-thread loading.
+- **Multi-select & bulk actions:** Select multiple conversations (`Ctrl+Click`, `Shift+Click`, `Ctrl+A`, `Shift+J`/`K`) to bulk Archive, Trash/Restore/Delete Forever, Mark Read/Unread, Star/Unstar, toggle tristate Labels, or mark Spam; right-click any sidebar label or mailbox to **Mark all as read** across Fastmail JMAP, Gmail OAuth API, and Gmail IMAP.
+- **One-time verification codes (OTP):** Automatically extracts 2FA/verification codes from incoming emails and surfaces one-click **Copy code** and **Copy & delete email** (or **Copy & delete forever** in Trash) in OS desktop notifications and a sticky reader banner.
+- **Fast scrolling & position indicators:** Snappy wheel and touchpad scrolling across every list, email body, calendar, and dialog, paired with always-visible themed scrollbars, top/bottom overflow fades, a reader progress hairline, and compact position bars with live item range, `Top` / `%` / `Bottom` status, click-to-scrub mini-track, and one-click `↑`/`↓` jumps.
+- **Privacy & security:** Credentials stored in the OS Secret Service (`libsecret`), HTML sanitized, JavaScript disabled in the reader, and remote images blocked by default with one-click per-thread loading or persistent **Always allow sender** rules.
 
 ### Calendar, Contacts & Desktop Integration
 - **Calendar (Day / Week / Month / Agenda):** Synchronizes Fastmail CalDAV (`https://caldav.fastmail.com` with canonical JMAP username discovery) and Google Calendar REST v3, expands recurring `RRULE` events, creates/edits/deletes events, surfaces inline `.ics` email invite cards with RSVP (**Accept / Maybe / Decline / Add / Open Calendar**), and offers a persisted **Deduplicate events** toggle across calendars.
@@ -71,11 +74,11 @@ sudo pacman -U "$(curl -fsSL https://api.github.com/repos/rheckart/mailien/relea
 - **Live Omarchy integration:** Follows `~/.local/state/omarchy/current/theme/colors.toml`, `shell.toml` font settings, Hyprland window rounding, Omarchy language selection, desktop notifications, and `mailto:` links.
 
 ### Scam Shield (Local Heuristics + Optional AI)
-- **Zero-cost local phishing analysis:** Checks known-contact mismatches, display-name lookalikes, SPF/DKIM/DMARC authentication results, and suspicious link hosts locally with automatic `"Scam Check"` labeling and desktop notifications.
-- **BYOK AI triage (free forever):** Escalate flagged messages to your own API key (Google Gemini, OpenAI, OpenRouter, Anthropic) or a local Ollama server.
+- **Zero-cost local phishing analysis:** Checks known-contact mismatches, display-name lookalikes, SPF/DKIM/DMARC authentication results, and suspicious link hosts locally, with automatic `"Scam Check"` server labeling (for mobile visibility), desktop notifications, and one-click **Looks Safe (Trust)** and **Scam** actions.
+- **BYOK AI triage (free forever):** Escalate flagged messages to your own API key (Google Gemini, OpenAI, OpenRouter, Anthropic) or a local Ollama server — or use **Mailien Pro** (hosted or self-hosted).
 
 ### Built-in MCP Server (Antigravity & LLM Integration)
-Mailien ships with a full-service Model Context Protocol (MCP) server (28 tools, plus resources and prompts) for reading, searching, organizing, deleting, drafting, replying, forwarding, syncing mail, and managing calendars and contacts across all configured Fastmail and Gmail accounts.
+Mailien ships with a full-service Model Context Protocol (MCP) server (28 tools, plus resources and prompts) for reading, searching, organizing, deleting, drafting, replying, forwarding, syncing mail, inspecting phishing risk (`check_email_scam`, `list_scam_alerts`), and managing calendars and contacts across all configured Fastmail and Gmail accounts.
 
 - **Stdio transport (Recommended):** Add Mailien to Antigravity, Claude Desktop, Claude Code, Cursor, or T3 Code:
   ```json
@@ -111,6 +114,9 @@ Mailien Desktop stays **100% MIT open-source and free forever** — local Fastma
 | --- | --- |
 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Switch between Mail, Calendar, and Contacts |
 | `j` / `k` | Next / previous conversation |
+| `PgUp` / `PgDn` / `Home` / `End` | Scroll active email by page or jump to top / bottom |
+| `Ctrl+A` | Select all conversations |
+| `Shift+J` / `Shift+K` | Extend selection |
 | `e` | Archive conversation (keeps custom labels) |
 | `#` / `Delete` | Move to Trash (Delete forever when in Trash) |
 | `Shift+Delete` | Delete forever |

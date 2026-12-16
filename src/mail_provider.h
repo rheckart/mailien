@@ -24,6 +24,23 @@ struct SyncSummary {
     QString otpSender;
     QString otpSubject;
     QString otpThreadId;
+
+    SyncSummary() = default;
+    SyncSummary(bool okIn, bool authErrorIn, int newInboxIn,
+                QString latestSenderIn, QString latestSubjectIn, QString errorTextIn,
+                QString latestThreadIdIn = {}, QString otpCodeIn = {},
+                QString otpSenderIn = {}, QString otpSubjectIn = {}, QString otpThreadIdIn = {})
+        : ok(okIn),
+          authError(authErrorIn),
+          newInboxCount(newInboxIn),
+          latestSender(std::move(latestSenderIn)),
+          latestSubject(std::move(latestSubjectIn)),
+          errorText(std::move(errorTextIn)),
+          latestThreadId(std::move(latestThreadIdIn)),
+          otpCode(std::move(otpCodeIn)),
+          otpSender(std::move(otpSenderIn)),
+          otpSubject(std::move(otpSubjectIn)),
+          otpThreadId(std::move(otpThreadIdIn)) {}
 };
 
 class MailProvider : public QObject {

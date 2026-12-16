@@ -39,7 +39,9 @@ Popup {
         LayoutMirroring.childrenInherit: true
 
         Label {
-            text: qsTr("Labels")
+            text: backend.hasMultiSelection
+                  ? qsTr("Labels (%1 selected)").arg(backend.selectedThreadCount)
+                  : qsTr("Labels")
             font.bold: true
             font.pixelSize: theme.textSize + 2
         }
@@ -53,12 +55,29 @@ Popup {
             onTextChanged: backend.setLabelPickerFilter(text)
         }
 
-        ListView {
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            clip: true
-            model: backend.labelPickerModel
-            spacing: 2
+
+            ListView {
+                id: labelPickerList
+                anchors.fill: parent
+                clip: true
+                model: backend.labelPickerModel
+                spacing: 2
+                boundsBehavior: Flickable.StopAtBounds
+                maximumFlickVelocity: 5000
+                flickDeceleration: 1800
+
+                FastWheelHandler {
+                    flickable: labelPickerList
+                    wheelStep: 150
+                    touchpadScale: 1.5
+                }
+
+                ScrollBar.vertical: ThemedScrollBar {
+                    id: labelPickerScrollBar
+                }
 
             delegate: Rectangle {
                 id: itemRow
@@ -66,6 +85,7 @@ Popup {
                 required property string fullPath
                 required property string labelColor
                 required property bool checked
+                required property int checkState
 
                 width: ListView.view.width
                 height: 34
@@ -75,13 +95,18 @@ Popup {
                 RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: 8
-                    anchors.rightMargin: 8
+                    anchors.rightMargin: labelPickerScrollBar.overflows ? 14 : 8
                     spacing: 8
 
                     CheckBox {
-                        checked: itemRow.checked
+                        id: labelCheckBox
+                        tristate: false
+                        checkState: itemRow.checkState
                         focusPolicy: Qt.NoFocus
-                        onClicked: backend.toggleLabelOnSelected(itemRow.remoteId)
+                        onClicked: {
+                            backend.toggleLabelOnSelected(itemRow.remoteId)
+                            labelCheckBox.checkState = Qt.binding(function() { return itemRow.checkState })
+                        }
                     }
 
                     Rectangle {
@@ -105,12 +130,23 @@ Popup {
                     onClicked: backend.toggleLabelOnSelected(itemRow.remoteId)
                 }
             }
+            }
+
+            ScrollEdgeFades {
+                anchors.fill: labelPickerList
+                target: labelPickerList
+                fadeColor: theme.background
+            }
         }
 
         Label {
             visible: backend.selectedThreadId.length === 0
+                     || (backend.hasMultiSelection && !backend.selectedThreadsSameAccount)
             Layout.fillWidth: true
-            text: qsTr("Select a conversation first.")
+            wrapMode: Text.Wrap
+            text: (backend.hasMultiSelection && !backend.selectedThreadsSameAccount)
+                  ? qsTr("Select conversations from one account to edit labels")
+                  : qsTr("Select a conversation first.")
             color: theme.textFaint
             horizontalAlignment: Text.AlignHCenter
         }

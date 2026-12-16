@@ -3,6 +3,14 @@
   "%1  •  Status: %2  •  Last sync: %3": "%1  •  Status: %2  •  Seneste synk.: %3",
   "%1 / %2 checks used (%3)": "%1 / %2 tjek brugt (%3)",
   "%1 — Phase 2": "%1 — Fase 2",
+  "%Ln conversations selected": {
+    "one": "%Ln samtale valgt",
+    "other": "%Ln samtaler valgt"
+  },
+  "%Ln messages": {
+    "one": "%Ln besked",
+    "other": "%Ln beskeder"
+  },
   "%Ln new emails": {
     "one": "%Ln ny e-mail",
     "other": "%Ln nye e-mails"
@@ -10,6 +18,10 @@
   "%Ln pending": {
     "one": "%Ln afventer",
     "other": "%Ln afventer"
+  },
+  "%Ln selected": {
+    "one": "%Ln valgt",
+    "other": "%Ln valgt"
   },
   "(No name)": "(Intet navn)",
   "(no recipients)": "(ingen modtagere)",
@@ -69,6 +81,10 @@
   "Apply or remove labels": "Tilføj eller fjern etiketter",
   "Archive": "Arkivér",
   "Archive conversation (keeps custom labels)": "Arkivér samtale (beholder egne etiketter)",
+  "Archived %Ln conversations": {
+    "one": "Arkiverede %Ln samtale",
+    "other": "Arkiverede %Ln samtaler"
+  },
   "At start": "Ved start",
   "Attach File": "Vedhæft fil",
   "Attach Files": "Vedhæft filer",
@@ -89,6 +105,7 @@
   "Birthday": "Fødselsdag",
   "Block by default (Recommended)": "Blokér som standard (anbefalet)",
   "Bold (Ctrl+B)": "Fed (Ctrl+B)",
+  "Bottom": "Bund",
   "Bulleted list": "Punktopstilling",
   "Calendar": "Kalender",
   "Calendar Invitation": "Kalenderinvitation",
@@ -105,6 +122,7 @@
   "Checking...": "Tjekker...",
   "Checkout opened in your browser. Waiting for confirmation...": "Betaling åbnet i din browser. Venter på bekræftelse...",
   "Clear": "Ryd",
+  "Clear Selection": "Ryd markering",
   "Clear formatting": "Ryd formatering",
   "Clear search": "Ryd søgning",
   "Client Secret": "Klienthemmelighed",
@@ -153,6 +171,10 @@
   "Default mail client restored": "Standard e-mailklient gendannet",
   "Delete": "Slet",
   "Delete Forever": "Slet permanent",
+  "Deleted %Ln conversations forever": {
+    "one": "Slettede %Ln samtale permanent",
+    "other": "Slettede %Ln samtaler permanent"
+  },
   "Deletes cloud vault ciphertext and re-uploads from this device.": "Sletter krypteret data i skyboksen og uploader igen fra denne enhed.",
   "Demo accounts up to date": "Demokonti er opdaterede",
   "Description": "Beskrivelse",
@@ -198,6 +220,7 @@
   "Event title": "Begivenhedstitel",
   "Event title is required.": "Begivenhedstitel er påkrævet.",
   "Events": "Begivenheder",
+  "Extend selection": "Udvid markering",
   "Failed to fetch JMAP messages.": "Kunne ikke hente JMAP-beskeder.",
   "Failed to open billing portal.": "Kunne ikke åbne faktureringsportalen.",
   "Failed to refresh account status.": "Kunne ikke opdatere kontostatus.",
@@ -261,9 +284,12 @@
   "JMAP session does not advertise mail capabilities.": "JMAP-sessionen annoncerer ikke e-mailfunktioner.",
   "JMAP sync failed.": "JMAP-synkronisering mislykkedes.",
   "Job title": "Stillingsbetegnelse",
+  "Jump to bottom": "Hop til bunden",
+  "Jump to top": "Hop til toppen",
   "Keep running in Omarchy system tray on close": "Kør videre i Omarchys statusbakke ved lukning",
   "Keyboard Shortcuts": "Tastaturgenveje",
   "Labels": "Etiketter",
+  "Labels (%1 selected)": "Etiketter (%1 valgt)",
   "Last name": "Efternavn",
   "Link": "Link",
   "Link text": "Linktekst",
@@ -292,6 +318,24 @@
   "Managed AI Scam Shield Quota": "Administreret AI Scam Shield-kvote",
   "Managed AI is not configured on the connected self-hosted server (local heuristics and BYOK AI remain active).": "Administreret AI er ikke konfigureret på den tilsluttede selvhostede server (lokal heuristik og BYOK AI forbliver aktive).",
   "Managed AI is not configured on this self-hosted server (local heuristics and BYOK AI remain active).": "Administreret AI er ikke konfigureret på denne selvhostede server (lokal heuristik og BYOK AI forbliver aktive).",
+  "Mark Read": "Markér som læst",
+  "Mark Unread": "Markér som ulæst",
+  "Mark all as read": "Markér alle som læst",
+  "Mark as read": "Markér som læst",
+  "Mark as unread": "Markér som ulæst",
+  "Marked %Ln conversations as read": {
+    "one": "Markerede %Ln samtale som læst",
+    "other": "Markerede %Ln samtaler som læst"
+  },
+  "Marked %Ln conversations as spam": {
+    "one": "Markerede %Ln samtale som spam",
+    "other": "Markerede %Ln samtaler som spam"
+  },
+  "Marked %Ln conversations as unread": {
+    "one": "Markerede %Ln samtale som ulæst",
+    "other": "Markerede %Ln samtaler som ulæst"
+  },
+  "Marked all in %1 as read": "Markerede alle i %1 som læst",
   "Marked as scam and moved to Spam": "Markeret som svindel og flyttet til Spam",
   "Maybe": "Måske",
   "Message not found.": "Besked ikke fundet.",
@@ -307,7 +351,13 @@
   "Monthly": "Månedligt",
   "Move to Spam": "Flyt til Spam",
   "Move to Trash (Delete forever when in Trash)": "Flyt til Papirkurv (Slet permanent når i Papirkurv)",
+  "Moved %Ln conversations to Trash": {
+    "one": "Flyttede %Ln samtale til Papirkurv",
+    "other": "Flyttede %Ln samtaler til Papirkurv"
+  },
   "Name": "Navn",
+  "Near bottom": "Nær bunden",
+  "Near top": "Nær toppen",
   "Never": "Aldrig",
   "New Contact": "Ny kontakt",
   "New Event": "Ny begivenhed",
@@ -377,6 +427,10 @@
   "Remove": "Fjern",
   "Remove allowed sender": "Fjern tilladt afsender",
   "Remove trusted sender": "Fjern betroet afsender",
+  "Removed star from %Ln conversations": {
+    "one": "Fjernede stjerne fra %Ln samtale",
+    "other": "Fjernede stjerne fra %Ln samtaler"
+  },
   "Repeat": "Gentag",
   "Reply": "Svar",
   "Reply / Reply All / Forward": "Svar / Svar alle / Videresend",
@@ -385,6 +439,10 @@
   "Reset Cloud Sync Vault": "Nulstil skysynkroniseringsboks",
   "Reset to Default": "Nulstil til standard",
   "Restore": "Gendan",
+  "Restored %Ln conversations": {
+    "one": "Gendannede %Ln samtale",
+    "other": "Gendannede %Ln samtaler"
+  },
   "Retry": "Prøv igen",
   "Room, address, or video link": "Lokale, adresse eller videolink",
   "Rotate Recovery Key": "Rotér gendannelsesnøgle",
@@ -410,10 +468,13 @@
   "Search mail": "Søg i post",
   "Search mail (/)": "Søg i post (/)",
   "Secondary Email": "Sekundær e-mail",
+  "Select All": "Vælg alle",
   "Select Google OAuth Client JSON": "Vælg Google OAuth-klient JSON",
   "Select a contact to view details": "Vælg en kontakt for at se detaljer",
   "Select a conversation first.": "Vælg en samtale først.",
   "Select a conversation to read": "Vælg en samtale for at læse",
+  "Select all conversations": "Vælg alle samtaler",
+  "Select conversations from one account to edit labels": "Vælg samtaler fra én konto for at redigere etiketter",
   "Self-Hosted": "Selvhostet",
   "Self-Hosted Server": "Selvhostet server",
   "Self-hosted server active (%1 / %2 AI checks used this month).": "Selvhostet server aktiv (%1 / %2 AI-tjek brugt denne måned).",
@@ -455,9 +516,14 @@
   "Signed out of Mailien Cloud": "Logget ud af Mailien Cloud",
   "Signed-in Account": "Logget ind konto",
   "Spam": "Spam",
+  "Star": "Stjernemarkér",
   "Star (s)": "Stjernemarkér (s)",
   "Star / toggle unread": "Stjernemarkér / skift ulæst",
   "Starred": "Stjernemarkerede",
+  "Starred %Ln conversations": {
+    "one": "Stjernemarkerede %Ln samtale",
+    "other": "Stjernemarkerede %Ln samtaler"
+  },
   "Starts": "Starter",
   "Stdio Client Config (Recommended)": "Stdio-klientkonfiguration (anbefalet)",
   "Strikethrough": "Gennemstreget",
@@ -489,14 +555,17 @@
   "Today": "I dag",
   "Toggle sidebar": "Vis/skjul sidepanel",
   "Toggle sidebar ([)": "Vis/skjul sidepanel ([)",
+  "Top": "Top",
   "Trash": "Papirkurv",
   "Trusted senders (Scam Shield allowlist)": "Betroede afsendere (Scam Shield-tilladelsesliste)",
   "Underline (Ctrl+U)": "Understreget (Ctrl+U)",
   "Unified": "Samlet",
   "Unlock Vault": "Lås boks op",
   "Unread": "Ulæste",
+  "Unstar": "Fjern stjerne",
   "Untitled Event": "Begivenhed uden titel",
   "Upgrade to Mailien Pro for zero-setup Managed AI Scam Shield (1,500 checks/mo) and end-to-end encrypted state sync across devices.": "Opgradér til Mailien Pro for administreret AI Scam Shield uden opsætning (1.500 tjek/md.) og ende-til-ende-krypteret tilstandssynkronisering på tværs af enheder.",
+  "Use Ctrl+Click or Shift+Click to adjust selection, or press Esc to clear.": "Brug Ctrl+Klik eller Shift+Klik for at ændre markeringen, eller tryk på Esc for at rydde.",
   "Use your own Google Cloud Desktop OAuth client JSON so Google never blocks sign-in. Enable Gmail API (and Calendar/People APIs if checked).": "Brug din egen Google Cloud Desktop OAuth-klient JSON, så Google aldrig blokerer login. Aktivér Gmail API (og Calendar/People API'er hvis valgt).",
   "Uses a Fastmail API Token (Settings → Privacy & Security → Manage API tokens) for full labels and instant JMAP push. Add an optional App Password for Phase 2 Calendar/Contacts.": "Bruger et Fastmail API-token (Settings → Privacy & Security → Manage API tokens) til fulde etiketter og øjeblikkelig JMAP-push. Tilføj en valgfri app-adgangskode til Fase 2 Kalender/Kontakter.",
   "Vault unlocked  •  Seq: %1  •  Key version: v%2  •  Last sync: %3": "Boks låst op  •  Sekv: %1  •  Nøgleversion: v%2  •  Seneste synk.: %3",
@@ -533,5 +602,6 @@
   "trash": "papirkurv",
   "you@example.com": "dig@eksempel.dk",
   "you@fastmail.com": "dig@fastmail.com",
-  "you@gmail.com": "dig@gmail.com"
+  "you@gmail.com": "dig@gmail.com",
+  "— End of list —": "— Slut på listen —"
 }

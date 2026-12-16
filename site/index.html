@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Mailien — Native Mail, Calendar &amp; Contacts for Omarchy Linux</title>
-  <meta name="description" content="A native, keyboard-first email, calendar, and contacts client for Omarchy and Arch Linux. MIT open-source C++ and Qt 6 Quick with direct Fastmail &amp; Gmail sync, Scam Shield, local MCP server, and optional Mailien Pro.">
+  <meta name="description" content="A native, keyboard-first email, calendar, and contacts client for Omarchy and Arch Linux. MIT open-source C++ and Qt 6 Quick with direct Fastmail &amp; Gmail sync, Scam Shield, one-click OTP Copy &amp; Delete, fast scrolling with position bars, 28-tool MCP server, and optional Mailien Pro (hosted or self-hosted via Docker).">
   <link rel="canonical" href="https://mailien.caballus.tech/">
   <meta property="og:title" content="Mailien — Native Mail, Calendar &amp; Contacts for Omarchy Linux">
-  <meta property="og:description" content="Keyboard-first Fastmail (JMAP/CalDAV/CardDAV) and Gmail client in C++ &amp; Qt 6 Quick with Scam Shield, 28-tool MCP server, and optional E2EE sync.">
+  <meta property="og:description" content="Keyboard-first Fastmail (JMAP/CalDAV/CardDAV) and Gmail client in C++ &amp; Qt 6 Quick with Scam Shield, OTP Copy &amp; Delete, multi-select bulk actions, 28-tool MCP server, and optional E2EE sync.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://mailien.caballus.tech/">
   <meta property="og:image" content="https://mailien.caballus.tech/assets/screenshots/mail-inbox.png">
@@ -49,17 +49,17 @@
         <img class="hero-icon" src="assets/icon.png" alt="Mailien logo">
         <div class="pill">
           <span class="dot" aria-hidden="true"></span>
-          <span><strong data-version>v0.4.0</strong> · C++ / Qt 6 Quick · MIT Open-Source</span>
+          <span><strong data-version>v0.6.2</strong> · C++ / Qt 6 Quick · MIT Open-Source</span>
         </div>
         <h1>Native email, calendar, and contacts for Omarchy.</h1>
         <p class="lead">
           A fast, keyboard-first desktop client for Fastmail and Gmail with direct server-verified sync,
-          local Scam Shield, a 28-tool MCP server, and live integration with your Omarchy theme and fonts.
+          local Scam Shield, OTP quick actions, fast scroll indicators, a 28-tool MCP server, and live integration with your Omarchy theme and fonts.
         </p>
         <div class="hero-ctas">
           <a class="btn btn-primary" href="#install">Install via Pacman</a>
-          <a class="btn" data-pkg-link href="https://github.com/rheckart/mailien/releases/download/v0.4.0/mailien-0.4.0-1-x86_64.pkg.tar.zst">
-            Download <span data-version>v0.4.0</span> (.pkg.tar.zst)
+          <a class="btn" data-pkg-link href="https://github.com/rheckart/mailien/releases/download/v0.6.2/mailien-0.6.2-1-x86_64.pkg.tar.zst">
+            Download <span data-version>v0.6.2</span> (.pkg.tar.zst)
           </a>
           <a class="btn" href="#pricing">Open-Core &amp; Pro</a>
         </div>
@@ -140,7 +140,7 @@ EOF</code></pre>
           <div class="card">
             <div class="card-header">
               <h3>Direct Release Package</h3>
-              <span class="badge" data-version>v0.4.0</span>
+              <span class="badge" data-version>v0.6.2</span>
             </div>
             <p class="desc">
               Prefer not to add a custom repo? Install the latest prebuilt <code>x86_64</code> package directly from GitHub Releases — <code>pacman</code> still handles all Qt 6, libsecret, and SQLite dependencies.
@@ -148,13 +148,13 @@ EOF</code></pre>
 
             <span class="step-label">Install latest release with pacman -U</span>
             <div class="code-block">
-              <pre><code data-pacman-u>sudo pacman -U https://github.com/rheckart/mailien/releases/download/v0.4.0/mailien-0.4.0-1-x86_64.pkg.tar.zst</code></pre>
+              <pre><code data-pacman-u>sudo pacman -U https://github.com/rheckart/mailien/releases/download/v0.6.2/mailien-0.6.2-1-x86_64.pkg.tar.zst</code></pre>
               <button class="copy-btn" type="button">Copy</button>
             </div>
 
             <div class="inline-links">
-              <a data-pkg-link href="https://github.com/rheckart/mailien/releases/download/v0.4.0/mailien-0.4.0-1-x86_64.pkg.tar.zst">.pkg.tar.zst</a>
-              <a data-sums-link href="https://github.com/rheckart/mailien/releases/download/v0.4.0/SHA256SUMS">SHA256SUMS</a>
+              <a data-pkg-link href="https://github.com/rheckart/mailien/releases/download/v0.6.2/mailien-0.6.2-1-x86_64.pkg.tar.zst">.pkg.tar.zst</a>
+              <a data-sums-link href="https://github.com/rheckart/mailien/releases/download/v0.6.2/SHA256SUMS">SHA256SUMS</a>
               <a href="https://rheckart.github.io/mailien/x86_64/">Browse repo</a>
               <a href="https://github.com/rheckart/mailien/releases" target="_blank" rel="noopener noreferrer">All releases</a>
             </div>
@@ -178,15 +178,15 @@ EOF</code></pre>
 
         <div class="features-grid">
           <article class="feature-card">
-            <span class="feature-tag">FASTMAIL · JMAP</span>
-            <h3>Native JMAP &amp; Real-Time Push</h3>
-            <p>Connect with a Fastmail API token. Full system mailboxes, nested custom labels, Send-As identities, SSE EventSource push, labels-preserving Archive, and atomic Trash/Purge.</p>
+            <span class="feature-tag">FASTMAIL &amp; GMAIL · DIRECT SYNC</span>
+            <h3>JMAP, OAuth PKCE &amp; IMAP IDLE</h3>
+            <p>Connect Fastmail via JMAP API token with real-time SSE push and nested custom labels — or Gmail with your own Google Cloud <code>client_secret.json</code> (loopback PKCE) or an App Password over TLS IMAP IDLE + SMTP.</p>
           </article>
 
           <article class="feature-card">
-            <span class="feature-tag">GMAIL · OAUTH OR IMAP</span>
-            <h3>Gmail Without Friction</h3>
-            <p>Import your own Google Cloud Desktop <code>client_secret.json</code> for local loopback PKCE (Mail, Calendar, People) — or connect in seconds using an App Password via TLS IMAP IDLE + SMTP.</p>
+            <span class="feature-tag">WORKFLOW · BULK &amp; LABELS</span>
+            <h3>Multi-Select &amp; Mark All as Read</h3>
+            <p>Select conversations with <code>Ctrl+Click</code>, <code>Shift+Click</code>, <code>Ctrl+A</code>, or <code>Shift+J</code>/<code>K</code> to bulk Archive, Trash/Delete Forever, Star, toggle Read/Unread, apply tristate Labels, or mark Spam — plus right-click any mailbox or label to <strong>Mark all as read</strong>.</p>
           </article>
 
           <article class="feature-card">
@@ -196,9 +196,15 @@ EOF</code></pre>
           </article>
 
           <article class="feature-card">
+            <span class="feature-tag">SCAM SHIELD &amp; OTP · SAFETY FIRST</span>
+            <h3>Phishing Triage &amp; One-Time Codes</h3>
+            <p>Local heuristics check contacts, display-name lookalikes, SPF/DKIM/DMARC, and links with auto <code>Scam Check</code> labeling and optional BYOK or Pro AI — plus instant <strong>Copy code</strong> and <strong>Copy &amp; delete</strong> actions on 2FA notifications and reader banners.</p>
+          </article>
+
+          <article class="feature-card">
             <span class="feature-tag">CALENDAR · CALDAV + REST</span>
-            <h3>Calendar &amp; Inline .ics RSVPs</h3>
-            <p>Day, Week, Month, and Agenda views across Fastmail CalDAV and Google Calendar v3 with RRULE expansion, one-click Accept/Maybe/Decline on email invites, and event deduplication.</p>
+            <h3>Calendar, RSVPs &amp; Rollover</h3>
+            <p>Day, Week, Month, and Agenda views across Fastmail CalDAV and Google Calendar v3 with RRULE expansion, one-click Accept/Maybe/Decline on email invites, event deduplication, and automatic midnight current-day rollover.</p>
           </article>
 
           <article class="feature-card">
@@ -208,21 +214,15 @@ EOF</code></pre>
           </article>
 
           <article class="feature-card">
-            <span class="feature-tag">OMARCHY &amp; PRIVACY</span>
-            <h3>Live Theme &amp; Hardened Reader</h3>
-            <p>Follows <code>colors.toml</code>, <code>shell.toml</code> fonts, Hyprland window rounding, and <code>mailto:</code> links live. Credentials stay in <code>libsecret</code>; HTML is sanitized with JavaScript disabled and remote images blocked by default.</p>
-          </article>
-
-          <article class="feature-card">
-            <span class="feature-tag">SCAM SHIELD · LOCAL + BYOK</span>
-            <h3>Phishing Detection &amp; AI Triage</h3>
-            <p>Local heuristics check contacts, display-name lookalikes, SPF/DKIM/DMARC, and suspicious links. Escalate flagged mail via your own BYOK key (Gemini, OpenAI, OpenRouter, Anthropic, Ollama) or Mailien Pro.</p>
+            <span class="feature-tag">OMARCHY &amp; FAST SCROLL</span>
+            <h3>Live Theme, Scroll Indicators &amp; Reader</h3>
+            <p>Follows <code>colors.toml</code>, <code>shell.toml</code> fonts, and Hyprland rounding live. Pairs snappy wheel/touchpad scrolling with always-visible scrollbars, overflow fades, progress/position bars (<code>Top</code>/<code>%</code>/<code>Bottom</code>), sanitized JS-free HTML, and persistent <strong>Always allow sender</strong> image rules.</p>
           </article>
 
           <article class="feature-card">
             <span class="feature-tag">MCP SERVER · 28 TOOLS</span>
-            <h3>Built-in Model Context Protocol</h3>
-            <p>Connect Antigravity, Claude, or Cursor over stdio UNIX socket or optional localhost HTTP with safety toggles for sending and permanent deletion — free in the MIT desktop app.</p>
+            <h3>Native Antigravity &amp; LLM Control</h3>
+            <p>Embedded 28-tool Model Context Protocol server (including <code>check_email_scam</code> and <code>list_scam_alerts</code>) over stdio UNIX socket or optional localhost HTTP with guardrails for sending and permanent deletion — free in the MIT desktop app.</p>
           </article>
 
           <article class="feature-card">
@@ -354,6 +354,8 @@ EOF</code></pre>
             <ul class="shortcut-list">
               <li><span>Switch Mail / Calendar / Contacts</span><div class="keys"><kbd>Ctrl+1</kbd><kbd>Ctrl+2</kbd><kbd>Ctrl+3</kbd></div></li>
               <li><span>Next / previous conversation</span><div class="keys"><kbd>j</kbd><kbd>k</kbd></div></li>
+              <li><span>Scroll email / jump to top or bottom</span><div class="keys"><kbd>PgUp</kbd><kbd>PgDn</kbd><kbd>Home</kbd><kbd>End</kbd></div></li>
+              <li><span>Select all / extend selection</span><div class="keys"><kbd>Ctrl+A</kbd><kbd>Shift+J</kbd><kbd>Shift+K</kbd></div></li>
               <li><span>Archive (preserves custom labels)</span><div class="keys"><kbd>e</kbd></div></li>
               <li><span>Move to Trash / delete forever</span><div class="keys"><kbd>#</kbd><kbd>Delete</kbd><kbd>Shift+Delete</kbd></div></li>
               <li><span>Apply or remove labels</span><div class="keys"><kbd>l</kbd></div></li>

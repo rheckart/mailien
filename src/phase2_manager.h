@@ -30,6 +30,7 @@ public:
 
     // Calendar state
     QString calendarViewMode() const { return m_calendarViewMode; }
+    QString calendarTodayDate() const { return m_calendarTodayDate; }
     QString calendarAnchorDate() const { return m_calendarAnchorDate; }
     QString calendarHeaderTitle() const;
     bool calendarDeduplicateEvents() const { return m_deduplicateEvents; }
@@ -42,6 +43,7 @@ public:
     void setCalendarDeduplicateEvents(bool enabled);
     void calendarStepPeriod(int delta);
     void calendarGoToday();
+    void refreshCurrentDate(const QDate &today = QDate::currentDate());
     void toggleCalendarVisible(const QString &calendarId);
     void syncCalendarsNow();
     void openNewEvent(const QString &isoDate, const QString &startTime);
@@ -163,6 +165,7 @@ private:
     int m_activeModule = 0;
 
     QString m_calendarViewMode = QStringLiteral("month");
+    QString m_calendarTodayDate;
     QString m_calendarAnchorDate;
     bool m_deduplicateEvents = false;
     bool m_calendarSyncing = false;
@@ -182,6 +185,7 @@ private:
 
     TrayService m_trayService;
     QTimer m_reminderTimer;
+    QTimer m_dateRolloverTimer;
     QSet<QString> m_firedReminders;
     bool m_keepInTray = true;
     bool m_eventRemindersEnabled = true;
