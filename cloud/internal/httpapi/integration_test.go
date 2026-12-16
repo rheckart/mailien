@@ -21,6 +21,8 @@ import (
 	"github.com/rheckart/mailien/cloud/internal/ai"
 	"github.com/rheckart/mailien/cloud/internal/auth"
 	"github.com/rheckart/mailien/cloud/internal/billing"
+	"github.com/rheckart/mailien/cloud/internal/config"
+	"github.com/rheckart/mailien/cloud/internal/mailer"
 	"github.com/rheckart/mailien/cloud/internal/store"
 	syncsvc "github.com/rheckart/mailien/cloud/internal/sync"
 	"github.com/stripe/stripe-go/v87"
@@ -547,6 +549,349 @@ func TestPostgres16Integration(t *testing.T) {
 	// Logout all devices (204) & delete sync vault (204)
 	mustDoJSON(t, http.MethodDelete, srv.URL+"/v1/sync", sess.AccessToken, "", http.StatusNoContent)
 	mustDoJSON(t, http.MethodPost, srv.URL+"/v1/auth/logout", sess.AccessToken, `{"all_devices":true}`, http.StatusNoContent)
+}
+
+func TestRouter_SelfHostedHealthzAndDisabledBilling(t *testing.T) {
+	ms := store.NewMemoryStore()
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	logger := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))
+
+	authSvc, _ := auth.NewService(auth.Config{
+		Store: ms, Mailer: &testMailer{}, PrivateKey: priv, WebBaseURL: "http://localhost:8080", AIMonthlyQuota: config.DefaultAIMonthlyQuotaSelfHosted, SelfHosted: true, AIDisabled: true, Logger: logger,
+	})
+	aiSvc, _ := ai.NewService(ai.Config{
+		Store: ms, SelfHosted: true, MonthlyQuota: config.DefaultAIMonthlyQuotaSelfHosted, Logger: logger,
+	})
+	syncSvc, _ := syncsvc.NewService(syncsvc.Config{Store: ms, SelfHosted: true, Logger: logger})
+
+	router := NewRouter(Dependencies{
+		Store: ms, Auth: authSvc, Billing: nil, AI: aiSvc, Sync: syncSvc, SelfHosted: true, Logger: logger,
+	})
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) || !strings.Contains(rec.Body.String(), `"self_hosted":true`) {
+		t.Fatalf("self-hosted /healthz failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Stripe webhook disabled -> 501 billing_disabled
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/webhooks/stripe", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusNotImplemented || !strings.Contains(rec.Body.String(), `"code":"billing_disabled"`) {
+		t.Fatalf("expected 501 billing_disabled on webhook, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Unauthenticated billing endpoints still require auth (401)
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/billing/checkout", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated checkout, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	user := ms.SeedUser("billtest@example.com", nil)
+	tok, err := authSvc.SignAccessToken(user, billing.SelfHostedSubscription(user.ID), time.Now().UTC())
+	if err != nil {
+		t.Fatalf("SignAccessToken: %v", err)
+	}
+	for _, ep := range []string{"/v1/billing/checkout", "/v1/billing/portal"} {
+		req := httptest.NewRequest(http.MethodPost, ep, strings.NewReader(`{}`))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec = httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotImplemented || !strings.Contains(rec.Body.String(), `"code":"billing_disabled"`) {
+			t.Fatalf("expected 501 billing_disabled on %s, got %d %s", ep, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestSelfHostedIntegration(t *testing.T) {
+	t.Run("memory", func(t *testing.T) {
+		runSelfHostedIntegrationSuite(t, store.NewMemoryStore(), "selfhost-mem@example.com")
+	})
+
+	t.Run("postgres16", func(t *testing.T) {
+		dsn := os.Getenv("TEST_DATABASE_URL")
+		if dsn == "" {
+			t.Skip("TEST_DATABASE_URL not set; skipping Postgres 16 self-hosted integration suite")
+		}
+		ctx := context.Background()
+		pool, err := pgxpool.New(ctx, dsn)
+		if err != nil {
+			t.Fatalf("pgxpool.New: %v", err)
+		}
+		defer pool.Close()
+
+		st := store.NewPostgresStore(pool)
+		if err := st.Ping(ctx); err != nil {
+			t.Fatalf("Ping: %v", err)
+		}
+		if err := st.Migrate(ctx); err != nil {
+			t.Fatalf("Migrate: %v", err)
+		}
+		runSelfHostedIntegrationSuite(t, st, "selfhost-pg@example.com")
+	})
+}
+
+func runSelfHostedIntegrationSuite(t *testing.T, st store.Store, allowedEmail string) {
+	t.Helper()
+
+	var logBuf bytes.Buffer
+	var logMu sync.Mutex
+	logger := slog.New(slog.NewJSONHandler(&syncWriter{mu: &logMu, buf: &logBuf}, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logMailer := mailer.NewLogMailer(logger)
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+
+	// 1. Sync-only self-hosted server (no AI keys, LogMailer, allowlist, Billing=nil)
+	aiDisabledSvc, err := ai.NewService(ai.Config{
+		Store:        st,
+		SelfHosted:   true,
+		MonthlyQuota: config.DefaultAIMonthlyQuotaSelfHosted,
+		Logger:       logger,
+	})
+	if err != nil {
+		t.Fatalf("aiDisabledSvc: %v", err)
+	}
+	authSvc, err := auth.NewService(auth.Config{
+		Store:          st,
+		Mailer:         logMailer,
+		PrivateKey:     priv,
+		Issuer:         "http://localhost:8080",
+		WebBaseURL:     "http://localhost:8080",
+		AIMonthlyQuota: config.DefaultAIMonthlyQuotaSelfHosted,
+		SelfHosted:     true,
+		AllowedEmails:  []string{allowedEmail},
+		AIDisabled:     !aiDisabledSvc.HasProvider(),
+		Logger:         logger,
+	})
+	if err != nil {
+		t.Fatalf("authSvc: %v", err)
+	}
+	syncSvc, err := syncsvc.NewService(syncsvc.Config{
+		Store:      st,
+		SelfHosted: true,
+		Logger:     logger,
+	})
+	if err != nil {
+		t.Fatalf("syncSvc: %v", err)
+	}
+
+	router := NewRouter(Dependencies{
+		Store:      st,
+		Auth:       authSvc,
+		Billing:    nil,
+		AI:         aiDisabledSvc,
+		Sync:       syncSvc,
+		SelfHosted: true,
+		Logger:     logger,
+	})
+	srv := httptest.NewServer(router)
+	defer srv.Close()
+
+	// Healthz / Readyz
+	hz := mustDoJSON(t, http.MethodGet, srv.URL+"/healthz", "", "", http.StatusOK)
+	if !strings.Contains(string(hz), `"self_hosted":true`) {
+		t.Fatalf("expected self_hosted:true in /healthz, got %s", string(hz))
+	}
+	mustDoJSON(t, http.MethodGet, srv.URL+"/readyz", "", "", http.StatusOK)
+
+	// Disallowed email -> 403 email_not_allowed
+	deniedResp := mustDoJSON(t, http.MethodPost, srv.URL+"/v1/auth/start", "", `{"email":"blocked@example.com"}`, http.StatusForbidden)
+	if !strings.Contains(string(deniedResp), `"email_not_allowed"`) {
+		t.Fatalf("expected email_not_allowed, got %s", string(deniedResp))
+	}
+
+	// Allowed email -> 202, extract 6-digit OTP from LogMailer JSON logs
+	startResp := mustDoJSON(t, http.MethodPost, srv.URL+"/v1/auth/start", "", `{"email":"`+strings.ToUpper(allowedEmail)+`"}`, http.StatusAccepted)
+	var startData struct {
+		ChallengeID string `json:"challenge_id"`
+	}
+	_ = json.Unmarshal(startResp, &startData)
+
+	otpCode := extractOTPFromLogBuffer(t, &logMu, &logBuf, startData.ChallengeID)
+	devID := uuid.NewString()
+	verifyResp := mustDoJSON(t, http.MethodPost, srv.URL+"/v1/auth/verify", "",
+		`{"challenge_id":"`+startData.ChallengeID+`","code":"`+otpCode+`","device_id":"`+devID+`","device_name":"selfhost-client"}`,
+		http.StatusOK,
+	)
+	var sess struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		User         struct {
+			ID     string `json:"id"`
+			Plan   string `json:"plan"`
+			Status string `json:"status"`
+		} `json:"user"`
+	}
+	_ = json.Unmarshal(verifyResp, &sess)
+	if sess.User.Plan != "self_hosted" || sess.User.Status != "active" {
+		t.Fatalf("expected self_hosted/active user, got %+v", sess.User)
+	}
+
+	// /v1/auth/me reports self_hosted + ai_usage.limit=0 when sync-only
+	meBytes := mustDoJSON(t, http.MethodGet, srv.URL+"/v1/auth/me", sess.AccessToken, "", http.StatusOK)
+	var meData struct {
+		Subscription struct {
+			Plan   string `json:"plan"`
+			Status string `json:"status"`
+		} `json:"subscription"`
+		AIUsage struct {
+			Limit int `json:"limit"`
+		} `json:"ai_usage"`
+	}
+	_ = json.Unmarshal(meBytes, &meData)
+	if meData.Subscription.Plan != "self_hosted" || meData.Subscription.Status != "active" || meData.AIUsage.Limit != 0 {
+		t.Fatalf("unexpected /v1/auth/me in sync-only mode: %s", string(meBytes))
+	}
+
+	// /v1/ai/scam-check returns 503 ai_not_configured in sync-only mode
+	aiErr := mustDoJSON(t, http.MethodPost, srv.URL+"/v1/ai/scam-check", sess.AccessToken, `{"context":{"body_text":"hi"}}`, http.StatusServiceUnavailable)
+	if !strings.Contains(string(aiErr), `"ai_not_configured"`) {
+		t.Fatalf("expected ai_not_configured, got %s", string(aiErr))
+	}
+
+	// Sync works without Stripe subscription
+	nonce := base64.StdEncoding.EncodeToString(make([]byte, 24))
+	salt := base64.StdEncoding.EncodeToString(make([]byte, 16))
+	cipher := base64.StdEncoding.EncodeToString([]byte("self-hosted-encrypted-vault"))
+	snapBody, _ := json.Marshal(map[string]any{
+		"kind": "snapshot", "base_seq": 0, "schema_version": 1, "key_version": 1,
+		"kdf_salt_b64": salt, "alg": "xchacha20-poly1305", "nonce_b64": nonce, "ciphertext_b64": cipher,
+	})
+	pushBytes := mustDoJSON(t, http.MethodPost, srv.URL+"/v1/sync", sess.AccessToken, string(snapBody), http.StatusOK)
+	var pushOut struct {
+		NewSeq int64 `json:"new_seq"`
+	}
+	_ = json.Unmarshal(pushBytes, &pushOut)
+	getSyncBytes := mustDoJSON(t, http.MethodGet, srv.URL+"/v1/sync?since_seq=0&include_snapshot=true", sess.AccessToken, "", http.StatusOK)
+	var syncState struct {
+		LatestSeq int64           `json:"latest_seq"`
+		Snapshot  json.RawMessage `json:"snapshot"`
+	}
+	_ = json.Unmarshal(getSyncBytes, &syncState)
+	if pushOut.NewSeq <= 0 || syncState.LatestSeq != pushOut.NewSeq || len(syncState.Snapshot) == 0 || string(syncState.Snapshot) == "null" {
+		t.Fatalf("expected sync latest_seq=%d and snapshot, got %s", pushOut.NewSeq, string(getSyncBytes))
+	}
+
+	// Billing routes return 501 billing_disabled
+	for _, ep := range []string{"/v1/billing/checkout", "/v1/billing/portal"} {
+		bResp := mustDoJSON(t, http.MethodPost, srv.URL+ep, sess.AccessToken, `{}`, http.StatusNotImplemented)
+		if !strings.Contains(string(bResp), `"billing_disabled"`) {
+			t.Fatalf("expected billing_disabled on %s, got %s", ep, string(bResp))
+		}
+	}
+	whResp := mustDoJSON(t, http.MethodPost, srv.URL+"/v1/webhooks/stripe", "", `{}`, http.StatusNotImplemented)
+	if !strings.Contains(string(whResp), `"billing_disabled"`) {
+		t.Fatalf("expected billing_disabled on webhook, got %s", string(whResp))
+	}
+
+	// Refresh preserves self_hosted/active
+	rotBytes := mustDoJSON(t, http.MethodPost, srv.URL+"/v1/auth/refresh", "", `{"refresh_token":"`+sess.RefreshToken+`","device_id":"`+devID+`"}`, http.StatusOK)
+	var rotData struct {
+		AccessToken string `json:"access_token"`
+		User        struct {
+			Plan   string `json:"plan"`
+			Status string `json:"status"`
+		} `json:"user"`
+	}
+	_ = json.Unmarshal(rotBytes, &rotData)
+	if rotData.User.Plan != "self_hosted" || rotData.User.Status != "active" {
+		t.Fatalf("expected self_hosted/active after refresh, got %+v", rotData.User)
+	}
+
+	// 2. Self-hosted with OpenAI-compatible AI endpoint (e.g., Ollama without API key)
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]string{
+					"content": `{"verdict":"safe","confidence":0.94,"red_flags":[],"summary":"Normal message."}`,
+				},
+			}},
+			"usage": map[string]int{"prompt_tokens": 200, "completion_tokens": 40},
+		})
+	}))
+	defer ollamaSrv.Close()
+
+	aiEnabledSvc, err := ai.NewService(ai.Config{
+		Store:             st,
+		SelfHosted:        true,
+		OpenRouterModel:   "llama3.1",
+		OpenRouterBaseURL: ollamaSrv.URL,
+		MonthlyQuota:      config.DefaultAIMonthlyQuotaSelfHosted,
+		Logger:            logger,
+	})
+	if err != nil {
+		t.Fatalf("aiEnabledSvc: %v", err)
+	}
+	authWithAISvc, err := auth.NewService(auth.Config{
+		Store:          st,
+		Mailer:         logMailer,
+		PrivateKey:     priv,
+		Issuer:         "http://localhost:8080",
+		WebBaseURL:     "http://localhost:8080",
+		AIMonthlyQuota: config.DefaultAIMonthlyQuotaSelfHosted,
+		SelfHosted:     true,
+		AllowedEmails:  []string{allowedEmail},
+		AIDisabled:     !aiEnabledSvc.HasProvider(),
+		Logger:         logger,
+	})
+	if err != nil {
+		t.Fatalf("authWithAISvc: %v", err)
+	}
+	aiRouter := NewRouter(Dependencies{
+		Store:      st,
+		Auth:       authWithAISvc,
+		Billing:    nil,
+		AI:         aiEnabledSvc,
+		Sync:       syncSvc,
+		SelfHosted: true,
+		Logger:     logger,
+	})
+	aiSrv := httptest.NewServer(aiRouter)
+	defer aiSrv.Close()
+
+	meWithAI := mustDoJSON(t, http.MethodGet, aiSrv.URL+"/v1/auth/me", rotData.AccessToken, "", http.StatusOK)
+	_ = json.Unmarshal(meWithAI, &meData)
+	if meData.AIUsage.Limit != config.DefaultAIMonthlyQuotaSelfHosted {
+		t.Fatalf("expected ai_usage.limit=%d, got %s", config.DefaultAIMonthlyQuotaSelfHosted, string(meWithAI))
+	}
+
+	scamResp := mustDoJSON(t, http.MethodPost, aiSrv.URL+"/v1/ai/scam-check", rotData.AccessToken,
+		`{"message_fingerprint":"sha256:selfhost1","context":{"body_text":"quarterly update"}}`, http.StatusOK,
+	)
+	if !strings.Contains(string(scamResp), `"verdict":"safe"`) {
+		t.Fatalf("expected safe verdict from OpenAI-compatible AI endpoint, got %s", string(scamResp))
+	}
+
+	// Cleanup vault & logout
+	mustDoJSON(t, http.MethodDelete, aiSrv.URL+"/v1/sync", rotData.AccessToken, "", http.StatusNoContent)
+	mustDoJSON(t, http.MethodPost, aiSrv.URL+"/v1/auth/logout", rotData.AccessToken, `{"all_devices":true}`, http.StatusNoContent)
+}
+
+func extractOTPFromLogBuffer(t *testing.T, mu *sync.Mutex, buf *bytes.Buffer, challengeID string) string {
+	t.Helper()
+	mu.Lock()
+	raw := buf.String()
+	mu.Unlock()
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var entry struct {
+			Msg         string `json:"msg"`
+			Code        string `json:"code"`
+			ChallengeID string `json:"challenge_id"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err == nil &&
+			entry.Msg == "self-hosted auth login code" &&
+			entry.ChallengeID == challengeID {
+			return entry.Code
+		}
+	}
+	t.Fatalf("OTP for challenge %s not found in log output:\n%s", challengeID, raw)
+	return ""
 }
 
 func mustDoJSON(t *testing.T, method, url, bearer, body string, wantStatus int) []byte {

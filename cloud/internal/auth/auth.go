@@ -45,6 +45,9 @@ type Service struct {
 	issuer         string
 	webBaseURL     string
 	aiMonthlyQuota int
+	selfHosted     bool
+	allowedEmails  map[string]struct{}
+	aiDisabled     bool
 	startLimiter   *SlidingWindowLimiter
 	logger         *slog.Logger
 	nowFunc        func() time.Time
@@ -58,6 +61,9 @@ type Config struct {
 	Issuer         string
 	WebBaseURL     string
 	AIMonthlyQuota int
+	SelfHosted     bool
+	AllowedEmails  []string
+	AIDisabled     bool
 	Logger         *slog.Logger
 	NowFunc        func() time.Time
 }
@@ -86,6 +92,17 @@ func NewService(cfg Config) (*Service, error) {
 	if issuer == "" {
 		issuer = "mailien-cloud"
 	}
+	var allowedEmails map[string]struct{}
+	if len(cfg.AllowedEmails) > 0 {
+		allowedEmails = make(map[string]struct{}, len(cfg.AllowedEmails))
+		for _, raw := range cfg.AllowedEmails {
+			if norm, err := normalizeEmail(raw); err == nil {
+				allowedEmails[norm] = struct{}{}
+			} else if trimmed := strings.ToLower(strings.TrimSpace(raw)); trimmed != "" {
+				allowedEmails[trimmed] = struct{}{}
+			}
+		}
+	}
 	return &Service{
 		store:          cfg.Store,
 		mailer:         cfg.Mailer,
@@ -94,6 +111,9 @@ func NewService(cfg Config) (*Service, error) {
 		issuer:         issuer,
 		webBaseURL:     strings.TrimRight(cfg.WebBaseURL, "/"),
 		aiMonthlyQuota: cfg.AIMonthlyQuota,
+		selfHosted:     cfg.SelfHosted,
+		allowedEmails:  allowedEmails,
+		aiDisabled:     cfg.AIDisabled,
 		startLimiter:   NewSlidingWindowLimiter(StartRateLimit, StartRateWindow),
 		logger:         logger,
 		nowFunc:        nowFn,
@@ -187,6 +207,10 @@ func (s *Service) HandleStart(w http.ResponseWriter, r *http.Request) {
 	email, err := normalizeEmail(req.Email)
 	if err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "invalid_email", "Please provide a valid email address.", 0)
+		return
+	}
+	if !s.isEmailAllowed(email) {
+		writeEmailNotAllowed(w)
 		return
 	}
 
@@ -335,6 +359,14 @@ func (s *Service) HandleVerify(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthStoreError(w, err)
 		return
 	}
+	if !s.isEmailAllowed(user.Email) {
+		_ = s.store.RevokeRefreshToken(r.Context(), user.ID, sha256Bytes(refreshPlain), false, now)
+		writeEmailNotAllowed(w)
+		return
+	}
+	if s.selfHosted {
+		sub = billing.SelfHostedSubscription(user.ID)
+	}
 
 	accessJWT, err := s.SignAccessToken(user, sub, now)
 	if err != nil {
@@ -414,6 +446,14 @@ func (s *Service) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to refresh session.", 0)
 		}
 		return
+	}
+	if !s.isEmailAllowed(user.Email) {
+		_ = s.store.RevokeRefreshToken(r.Context(), user.ID, sha256Bytes(newPlain), false, now)
+		writeEmailNotAllowed(w)
+		return
+	}
+	if s.selfHosted {
+		sub = billing.SelfHostedSubscription(user.ID)
 	}
 
 	accessJWT, err := s.SignAccessToken(user, sub, now)
@@ -514,6 +554,13 @@ func (s *Service) HandleMe(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to load account.", 0)
 		return
 	}
+	if !s.isEmailAllowed(user.Email) {
+		writeEmailNotAllowed(w)
+		return
+	}
+	if s.selfHosted {
+		sub = billing.SelfHostedSubscription(user.ID)
+	}
 
 	periodYM := now.UTC().Format("2006-01")
 	usage, err := s.store.GetAIUsageMonthly(r.Context(), userID, periodYM)
@@ -531,7 +578,7 @@ func (s *Service) HandleMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	limit := 0
-	if billing.CanUseAI(sub, now) {
+	if !s.aiDisabled && billing.CanUseAI(sub, now) {
 		limit = s.aiMonthlyQuota
 	}
 
@@ -558,6 +605,22 @@ func (s *Service) HandleMe(w http.ResponseWriter, r *http.Request) {
 			SnapshotBytes: syncMeta.SnapshotBytes,
 		},
 	})
+}
+
+func (s *Service) isEmailAllowed(email string) bool {
+	if len(s.allowedEmails) == 0 {
+		return true
+	}
+	norm, err := normalizeEmail(email)
+	if err != nil {
+		norm = strings.ToLower(strings.TrimSpace(email))
+	}
+	_, ok := s.allowedEmails[norm]
+	return ok
+}
+
+func writeEmailNotAllowed(w http.ResponseWriter) {
+	httpx.WriteError(w, http.StatusForbidden, "email_not_allowed", "This email address is not authorized on this Mailien server.", 0)
 }
 
 func (s *Service) writeAuthStoreError(w http.ResponseWriter, err error) {

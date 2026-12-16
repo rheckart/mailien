@@ -32,6 +32,7 @@ const scamShieldSystemPrompt = `You are Mailien Scam Shield, an email security a
 // Service implements POST /v1/ai/scam-check.
 type Service struct {
 	store             store.Store
+	selfHosted        bool
 	geminiAPIKey      string
 	geminiModel       string
 	geminiBaseURL     string
@@ -47,6 +48,7 @@ type Service struct {
 // Config configures the AI Service.
 type Config struct {
 	Store             store.Store
+	SelfHosted        bool
 	GeminiAPIKey      string
 	GeminiModel       string
 	GeminiBaseURL     string
@@ -81,6 +83,7 @@ func NewService(cfg Config) (*Service, error) {
 	}
 	return &Service{
 		store:             cfg.Store,
+		selfHosted:        cfg.SelfHosted,
 		geminiAPIKey:      cfg.GeminiAPIKey,
 		geminiModel:       cfg.GeminiModel,
 		geminiBaseURL:     strings.TrimRight(cfg.GeminiBaseURL, "/"),
@@ -92,6 +95,21 @@ func NewService(cfg Config) (*Service, error) {
 		logger:            logger,
 		nowFunc:           nowFn,
 	}, nil
+}
+
+// HasProvider reports whether at least one managed AI upstream is configured.
+func (s *Service) HasProvider() bool {
+	return s.geminiAPIKey != "" || s.hasOpenAICompatibleProvider()
+}
+
+func (s *Service) hasOpenAICompatibleProvider() bool {
+	if s.openRouterAPIKey != "" {
+		return true
+	}
+	return s.selfHosted &&
+		s.openRouterBaseURL != "" &&
+		!strings.EqualFold(s.openRouterBaseURL, "https://openrouter.ai/api/v1") &&
+		s.openRouterModel != ""
 }
 
 // ScamContext mirrors the sanitized contextObj built by desktop ScamShield.
@@ -153,8 +171,21 @@ func (s *Service) HandleScamCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.selfHosted {
+		sub = billing.SelfHostedSubscription(userID)
+	}
 	if !billing.CanUseAI(sub, now) {
 		httpx.WriteError(w, http.StatusPaymentRequired, "subscription_inactive", "Active Mailien Pro subscription required for Managed AI Scam Shield.", 0)
+		return
+	}
+	if !s.HasProvider() {
+		httpx.WriteError(
+			w,
+			http.StatusServiceUnavailable,
+			"ai_not_configured",
+			"Managed AI is not configured on this self-hosted server. Set GEMINI_API_KEY, OPENROUTER_API_KEY, or an OpenAI-compatible endpoint, or use local BYOK in Mailien Settings.",
+			0,
+		)
 		return
 	}
 
@@ -303,7 +334,7 @@ func (s *Service) inferWithFallback(ctx context.Context, userPrompt string) (sto
 			return v, inTok, outTok, nil
 		}
 	}
-	if s.openRouterAPIKey != "" {
+	if s.hasOpenAICompatibleProvider() {
 		v, inTok, outTok, err := s.callOpenRouter(ctx, userPrompt)
 		if err == nil {
 			return v, inTok, outTok, nil
@@ -388,19 +419,22 @@ func (s *Service) callGemini(ctx context.Context, userPrompt string) (store.AIVe
 
 func (s *Service) callOpenRouter(ctx context.Context, userPrompt string) (store.AIVerdict, int64, int64, error) {
 	endpoint := s.openRouterBaseURL + "/chat/completions"
+	isOpenRouter := !s.selfHosted || strings.Contains(strings.ToLower(s.openRouterBaseURL), "openrouter.ai")
 	payload := map[string]any{
 		"model":       s.openRouterModel,
 		"temperature": 0.1,
 		"response_format": map[string]string{
 			"type": "json_object",
 		},
-		"provider": map[string]string{
-			"data_collection": "deny",
-		},
 		"messages": []map[string]string{
 			{"role": "system", "content": scamShieldSystemPrompt},
 			{"role": "user", "content": userPrompt},
 		},
+	}
+	if isOpenRouter {
+		payload["provider"] = map[string]string{
+			"data_collection": "deny",
+		}
 	}
 
 	rawReq, err := json.Marshal(payload)
@@ -413,9 +447,13 @@ func (s *Service) callOpenRouter(ctx context.Context, userPrompt string) (store.
 		return store.AIVerdict{}, 0, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+s.openRouterAPIKey)
-	req.Header.Set("HTTP-Referer", "https://mailien.caballus.tech")
-	req.Header.Set("X-Title", "Mailien Scam Shield")
+	if s.openRouterAPIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+s.openRouterAPIKey)
+	}
+	if isOpenRouter {
+		req.Header.Set("HTTP-Referer", "https://mailien.caballus.tech")
+		req.Header.Set("X-Title", "Mailien Scam Shield")
+	}
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {

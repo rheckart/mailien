@@ -15,7 +15,9 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/mailien
 FROM alpine:3.21
 
 RUN apk add --no-cache ca-certificates tzdata \
- && adduser -D -u 10001 -H -s /sbin/nologin mailien
+ && adduser -D -u 10001 -H -s /sbin/nologin mailien \
+ && mkdir -p /data \
+ && chown mailien:mailien /data
 
 COPY --from=builder /out/mailien-api /usr/local/bin/mailien-api
 

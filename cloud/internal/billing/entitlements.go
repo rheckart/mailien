@@ -3,10 +3,20 @@ package billing
 import (
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/rheckart/mailien/cloud/internal/store"
 )
 
 const readOnlyGraceAfterCancel = 30 * 24 * time.Hour
+
+// SelfHostedSubscription returns the synthetic active subscription used in self-hosted mode.
+func SelfHostedSubscription(userID uuid.UUID) store.Subscription {
+	return store.Subscription{
+		UserID:   userID,
+		PlanTier: "self_hosted",
+		Status:   "active",
+	}
+}
 
 // CanUseAI returns true when the subscription entitles the user to Managed AI Scam Shield.
 // Matches Section 5.5: active, trialing, or past_due within the 7-day grace window.

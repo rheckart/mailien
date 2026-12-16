@@ -238,3 +238,51 @@ func TestSyncLifecycle_ConflictCompactionAndEntitlements(t *testing.T) {
 		t.Fatalf("expected empty vault after delete, got %+v", getResp)
 	}
 }
+
+func TestSync_SelfHostedBypassesSubscription(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	ms := store.NewMemoryStore()
+	freeUser := ms.SeedUser("selfhost@example.com", nil)
+	expiredUser := ms.SeedUser("expired@example.com", &store.Subscription{
+		PlanTier:  "pro_monthly",
+		Status:    "canceled",
+		UpdatedAt: now.Add(-60 * 24 * time.Hour),
+	})
+
+	svc, err := NewService(Config{
+		Store:      ms,
+		SelfHosted: true,
+		NowFunc:    func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	devID := uuid.NewString()
+	snapBody := `{"kind":"snapshot","base_seq":0,"schema_version":1,"key_version":1,"kdf_salt_b64":"` + b64Bytes(16) + `","alg":"xchacha20-poly1305","nonce_b64":"` + b64Bytes(24) + `","ciphertext_b64":"` + b64Bytes(48) + `"}`
+	for _, uid := range []uuid.UUID{freeUser.ID, expiredUser.ID} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/sync", strings.NewReader(snapBody))
+		req.Header.Set("X-Device-Id", devID)
+		req = req.WithContext(httpx.WithUserID(req.Context(), uid))
+		rec := httptest.NewRecorder()
+		svc.HandlePostSync(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 POST /v1/sync in self-hosted mode for user %s, got %d: %s", uid, rec.Code, rec.Body.String())
+		}
+		var pushed pushSyncResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &pushed)
+
+		req = httptest.NewRequest(http.MethodGet, "/v1/sync?since_seq=0&include_snapshot=true", nil)
+		req = req.WithContext(httpx.WithUserID(req.Context(), uid))
+		rec = httptest.NewRecorder()
+		svc.HandleGetSync(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 GET /v1/sync in self-hosted mode for user %s, got %d: %s", uid, rec.Code, rec.Body.String())
+		}
+		var out getSyncResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		if out.LatestSeq != pushed.NewSeq || out.LatestSeq <= 0 || out.Snapshot == nil {
+			t.Fatalf("expected snapshot at seq %d in self-hosted sync response, got %+v", pushed.NewSeq, out)
+		}
+	}
+}
